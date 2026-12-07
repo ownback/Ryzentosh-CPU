@@ -217,9 +217,12 @@ Both repos overwrite `hv_support_available` in place. They find its address by d
   - It only runs if the frontend is enabled (`amdhv_hv`).
 
 ### Baseline, for contrast (Code/Doc)
-- RyzenHV wrote the sysctl only with `rhv_hv_sysctl=1`, which defaults to 0 (`RyzenHV@99627c6:kext/Source/HvFrontend.cpp:1689-1704`).
-- It shipped `scripts/hv-sysctl-daemon.sh`, a launchd daemon that runs `rhv-info hv sysctl 1`.
-- Both repos dropped that daemon.
+- RyzenHV already decodes `hv_get_support()` the same way, frame form only (`addressFromCode`, `RyzenHV@99627c6:kext/Source/HvFrontend.cpp:1459-1470`). It stores through `setSysctl`, with the same 0/1 and OID checks (:1483-1530).
+  - The front end runs only with boot-arg `rhv_hv=1`, and the store only with `rhv_hv_sysctl=1`. Both are off by default (:1696-1704).
+  - So option F's decode starts in RyzenHV.
+- It releases AppleHV's registration before registering its own, the same sequence as both forks (:1388-1420; the comment is at :1390-1394).
+- It shipped `scripts/hv-sysctl-daemon.sh`, a launchd daemon that runs `rhv-info hv sysctl 1`. Both forks dropped that daemon.
+- These RyzenHV facts were added on 2026-12-07 after the Orchestrator's #15 verdict. The Lead checked them in the clone.
 
 ### Install docs
 - **AMDVirt:** Kernel→Add only, "no boot-args", and it "does not depend on Lilu" (`AMDVirt@84c6a49:docs/INSTALL.md:27-41`).
@@ -482,6 +485,9 @@ The doc says VZ issues no in-kernel APIC, IOAPIC, PIO-notifier or address-space 
 ### Run during suspend
 - **AMDVirt** returns `kIOReturnNotReady`, which ends the client's run (`Vm.cpp:1258-1284`).
 - **amdhv** waits with an `IOSleep(20)` poll and honours kicks (`VmRun.cpp:156-181`). The epoch and ordering rules are in `policy/SleepPolicy.hpp`.
+  - The wait exists because amdhv tears SVM down from IOKit's WillSleep, while user threads still run.
+  - Its earlier answer there, `kIOReturnNotReady`, made VZ kill its guest with SIGILL (`docs/SLEEP_S3.md:89`, `CHANGELOG.md:53`, `docs/COMPATIBILITY_CHECKLIST.md:317`).
+  - ADR-0004 §4.4 uses xnu's own `suspend`/`resume` callbacks instead, which run with every other CPU off.
 
 ### amdhv-only host protections
 - Requires EFER.NXE (`core/Vm.cpp:150-156`).

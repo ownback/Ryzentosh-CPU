@@ -320,13 +320,23 @@ shadow and correct cap words; UTM/QEMU needs `kern.hv_support` (only RyzenHV's h
 ## Open questions (next checks)
 
 1. VZ entitlement path (`com.apple.private.hypervisor` vs Q3 check): full entitlements + string search.
-2. Bodies of dispatch / preempt / thread_destroy / volatile_state callbacks (E1).
-3. `vmx_cap_constraints` semantics; how restricted caps (cfg+0x28..0x48) derive from them.
-4. Public name of 0xfae94008.
-5. NPT page lifetime given the EPT pmap is unusable and `pmap_create_options` is unexported.
+   **Closed** by A0c Q2: a codesign dump of the VZ XPC on the bench shows `com.apple.security.hypervisor`, the
+   entitlement AppleHV's `vm_create` checks for SDK > 10.15. `com.apple.private.hypervisor` is unused on x86.
+2. Bodies of dispatch / preempt / thread_destroy / volatile_state callbacks (E1). **Closed** by A0b B2.
+3. `vmx_cap_constraints` semantics; how restricted caps (cfg+0x28..0x48) derive from them. **Closed** by A0b B9.
+4. Public name of 0xfae94008. **Closed** by A0c Q4: `HV_FAULT` in the MacOSX26.5.sdk Hypervisor headers. amdhv
+   @627b9f1 uses the same name (`kext/Source/core/Frontend.cpp:119`).
+5. NPT page lifetime given the EPT pmap is unusable and `pmap_create_options` is unexported. **Answered by design**
+   in ADR-0004 §4.7: our own NPT pages, guest pages pinned lazily at first touch through `IOMemoryDescriptor`, a
+   global budget, and the downgrade protocol before any pin is dropped. Prior art: AMDVirt @84c6a49
+   (`kext/Source/Vm.cpp:84-124`) pins 2 MiB chunks at first touch under a global limit of half of RAM, with clock
+   eviction. Reclaim under pressure is A3.
 6. How an AMD backend should set `hv_support_available` (not exported; xnu sets it from CPUID.VMX) without a
-   workaround: needs an architect decision.
-7. QEMU hvf facts from public source; RyzenHV items marked PARTIAL above.
+   workaround: needs an architect decision. **Decided** in ADR-0004 §3.2 and §3.2.1 (reviewed: platform enablement,
+   under conditions).
+7. QEMU hvf facts from public source; RyzenHV items marked PARTIAL above. **Partly closed:** QEMU master calls
+   `hv_vm_create(HV_VM_DEFAULT)` (`target/i386/hvf/hvf.c`, direct fetch, 2026-12-07; ADR-0004 §2, §4.3). The
+   RyzenHV PARTIAL items stay open.
 
 ## A0b (2026-12-07): callbacks, call sites, EPT on AMD, symbols, mitigations
 

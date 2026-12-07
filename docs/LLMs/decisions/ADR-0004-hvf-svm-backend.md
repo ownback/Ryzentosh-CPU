@@ -1,13 +1,15 @@
 # ADR-0004: Hypervisor.framework on AMD SVM: RyzentoshCPUHV on Apple's `hv_support_kext` path (A1/A2)
 
-- Status: **Proposed; revision 3, after Fable reviews 1 and 2 (2026-12-07).**
+- Status: **Proposed; revision 4, reviewed (2026-12-07).**
   - Review 1 (claude-fable-5-2/high) requested changes and ruled on §3.
   - Revision 2 took prior art (AMDVirt, amdhv) into account: §3.2's address now comes from Apple's exported
     `hv_get_support()` in our own `start()`, with no Lilu.
   - Review 2, the re-check, carried the §3.2 ruling over to that design and requested two small blocking fixes (the
-    root-mount guard, INVD) plus should-fix items. Revision 3 addresses them.
+    root-mount guard, INVD) plus should-fix items. Revision 3 addressed them.
+  - The reviewer approved revision 3 with nits. Revision 4 applies its three text fixes as written, which needs no
+    further round. It also records the #15 survey: A1's code base is now amdhv, after a licence audit (§3.3).
   - Rulings, conditions and the finding-to-section maps are in §12.
-  - Next: the reviewer confirms revision 3. The ADR is accepted after that and the A1 candidate boot.
+  - Next: the ADR is accepted after the A1 candidate boot. The Orchestrator still has O15 to answer.
 - Date: 2026-12-07
 - Deciders: Ryzentosh-CPU Lead (claude-opus-5-5/max), Root Orchestrator. Parity rulings on §3: the reviewer (§12).
 - Issue: ownback/Ryzentosh#14, track A. Plan: [PHASE2-PLAN.md](../PHASE2-PLAN.md) (A1/A2).
@@ -19,8 +21,8 @@
   service (disassembly and imports; binaries in the control plane's gitignored `temp/cpu-re/`), the public IOPCIFamily
   and xnu sources, the bench boot log of 2026-12-07, and Lilu's `kern_start.cpp`/`kern_api.hpp` for the rejected
   option A-L. For §4.2 and §4.13: the bench's native CPUID (read-only `tools/pcheck/cpuidump`, 2026-12-07 20:30Z).
-  Prior art (§1, §3.2, §7): AMDVirt @84c6a49 and amdhv @627b9f1 (`repositories/`, read only, nothing copied; survey
-  in [the prior-art note](../../Research/notes/2026-12-07-prior-art-amdvirt-amdhv.md)).
+  Prior art (§1, §3.2, §3.3, §7): AMDVirt @84c6a49, amdhv @627b9f1 and RyzenHV @99627c6 (`repositories/`, read
+  only, nothing copied yet; survey in [the prior-art note](../../Research/notes/2026-12-07-prior-art-amdvirt-amdhv.md)).
 - Order: A1 code starts after B1 (ADR-0002) has passed its candidate boot. One EFI change at a time.
 
 ## 1. Context
@@ -269,7 +271,7 @@ VMX), because Apple's test is vendor-specific code that never knew AMD.
      only shows that the store landed, since it reads the address the decode came from;
    - the writer sweep (kernel and kexts);
    - the reader sweep (kexts and remoted);
-   - the publish order of §3.2.1.
+   - the publish order of §3.2.1, including that the only NULL store to `rootvnode` precedes `bsd_utaskbootstrap`.
 8. The root-mount guard: no store once `vfs_rootvnode()` returns a vnode, and `HVSupportOrdered` recorded from the
    second call (mechanism steps 1 and 5).
 9. The store is a single atomic, sequentially consistent store, so it is globally visible before the step-5 read.
@@ -324,10 +326,22 @@ our libraries; Sandbox is the only one that isn't already loaded at that point (
 
 **Per-boot proof (condition 8): the root-mount guard.**
 - xnu's `bsd_init()` sets `rootvnode` when it mounts the root, and only later starts launchd, the first user process.
+  In 25G241 it sets `rootvnode` at `bsd_init.c:934` (0xffffff80007790ec, inlined `set_rootvnode`) and starts launchd
+  through `bsd_utaskbootstrap` at `bsd_init.c:1093` (0xffffff800077a1c7). The kernel has six stores to `rootvnode`.
+  The only NULL store is in `imageboot_mount_ramdisk` (`imageboot.c:958`, 0xffffff8000779a9e). It is reached from
+  `bsd_init.c:1033`, before line 1093, and sets the root again at `imageboot.c:987`. The other writers store a
+  referenced vnode: `set_rootvnode` (also called from `vfs_switch_root`), `checkdirs` (`vfs_syscalls.c:2814`) and
+  `imageboot_mount_image` (`imageboot.c:502`). So `rootvnode` is never NULL once launchd exists (review 2
+  confirmation, from the dSYM).
 - `vfs_rootvnode()` (kpi.bsd) tests `rootvnode` for NULL before it takes any lock (25G241: 0xffffff80004b0980–098f,
-  review 2).
-- The store is a full barrier (condition 9). So "NULL before the store, NULL again after it" orders the store before
-  the root mount, and so before launchd and every user-space reader.
+  review 2). It returns with an iocount from `vnode_get` (0xffffff80004b09ac), so every non-NULL result is released
+  with `vnode_put`. It also returns NULL when `vnode_get` fails (0xffffff80004b09b1–09b5). By the reviewer's reading
+  of `vnode_get`, that needs a dead root vnode, which only happens at shutdown.
+- Our store is a full barrier (condition 9). On `bsd_init`'s side, the `rootvnode` store is followed by locked
+  instructions (lock releases, creating launchd's thread) long before any user process runs. A user process reading
+  a stale 0 would need that store to still sit in its CPU's store buffer across all of them. So "NULL before the
+  store, NULL again after it" orders the store before the root mount, and so before launchd and every user-space
+  reader (review 2 confirmation).
 - No kernel reader exists (the sweep, fact 4).
 
 This proof doesn't depend on remoted being the first reader, and it holds on every boot, not only on tested ones. A
@@ -346,12 +360,66 @@ pid hash is zeroed (`bsd/kern/kern_proc.c`).
 
 O15 now only asks the Orchestrator to accept that a boot whose `start()` comes after the root mount runs as D.
 
-### 3.3 What is not taken from RyzenHV
+### 3.3 Code base: amdhv, and what is not taken
 
-The shim mode, `HvPatch.cpp` (client memory patching), the per-process special cases by `p_comm`, the user-space
-`kern.hv_support` decoder and its LaunchDaemon (§3.2's in-kernel decode is our own code), run-time eviction of AppleHV, the boot-arg switches (`rhv_*`), its
-IOUserClient and tools, the 16-entry trap tables, and keeping `EFER.SVME` set on every core while no VM runs (which is
-also what breaks VirtualBox 6's own driver, RyzenHV issue 2).
+**Base (decided after the #15 survey, 2026-12-07).** A1's code starts from **amdhv @627b9f1** (nofendian17/amdhv).
+amdhv is a native-only rewrite of RyzenHV ("simplified rewrite of the RyzenHV project", `README.md:8`) and carries
+RyzenHV's MIT notice unchanged (`LICENSE:3`, Illia Haidai). RyzenHV @99627c6 stays the lineage. Its code shows why
+amdhv is the better start (paths under `kext/Source/`):
+- It wires task and thread traps 0–13, AppleHV's 14 per table (`core/Frontend.cpp:1852-1862`). RyzenHV lacks
+  address spaces and the APIC family (F-0002), and AMDVirt stubs spaces, PIO notifiers, `vm_request` and MSI (§7).
+- It honours `run_until` deadlines (`core/Frontend.cpp:1381-1386`, `policy/RunDeadline.hpp:26-32`).
+- It derives its VMX capability words from what it implements (`vmcs/VmcsCaps.hpp:85-222`), the rule of §4.8.
+- It always checks the entitlement (`core/Frontend.cpp:417-430`).
+- It keeps the GIF order (`svm/SvmRun.S`: CLGI at line 59, STGI at line 127).
+- It validates XCR0 (`policy/FpuState.hpp:44-56`) and always intercepts #DB, #AC and #MC (`vmcs/VmcsState.hpp:116-117`).
+- It has 23 host tests (`tests/`) and no shim, client patcher or app.
+
+The author's validation host is a Ryzen 5 3600 (Zen 2) on macOS 15.8.3, re-validated on 26.7.3 from 2026-11-28. The
+records include a 32-minute VZ guest and host S3 with a live VZ guest (`docs/COMPATIBILITY_CHECKLIST.md:51,
+384-392`). Those rows don't name the OS, so "VZ on 26.7.3" is inferred from the dates. Nothing covers Zen 4 or 26.7.1.
+
+**Licence (license-auditor, 2026-12-07): OK to copy, with conditions.** No third-party-licensed code was found. amdhv
+shares only three trivial lines with AMDVirt alone (the Ho Hoang Nam notice), and none is copyrightable. Before any
+file is copied:
+1. Each copied file gets `SPDX-License-Identifier: MIT` and `Copyright (c) 2026 Illia Haidai`, since amdhv has no
+   per-file headers. amdhv's LICENSE ships with the kext.
+2. PROVENANCE gets a row per file (source path @627b9f1, what changed), plus a "studied, not copied" row for bhyve
+   and KVM, which amdhv's comments cite.
+3. The Apple-derived tables (`vmcs/VmcsFields.def`, `memory/HvSlots.hpp`, `svm/HvMsrs.hpp`) are re-derived in our
+   tree from the SDK header and A0's tables, not copied.
+4. Open: amdhv's committer (nofendian17) has no copyright line of their own. Asking upstream is an outward-facing
+   step, so it needs the Orchestrator's approval.
+
+**Not taken from amdhv.** Each item has its replacement in this ADR:
+- The boot-args (`amdhv_enable_svm`, `amdhv_hv`, `amdhv_hv_sysctl`, `amdhv_apic`, `amdhv_tpr_shadow`,
+  `amdhv_fpu_check`, `-amdhv_off`). Replacement: no switches. The PlugIn registers when `probe()` passes (§4.2) and
+  enables SVM per CPU at the first VM (§4.6).
+- Run-time eviction: `registerTraps` releases AppleHV's tables and callbacks before registering
+  (`core/Frontend.cpp:1922-1961`), and `setMode` can unregister. Replacement: §3.1's category hold, and tables that
+  are never released (§4.2).
+- The `kern.hv_support` store without a bounds check or root-mount guard (`core/Frontend.cpp:2001-2111`).
+  Replacement: §3.2.
+- The IOKit sleep notifier (`core/AMDHV.cpp:128-159`) and the `IOSleep(20)` suspend wait (`core/VmRun.cpp:156-181`).
+  Replacement: the kernel's own `suspend`/`resume` callbacks (§4.4).
+  - amdhv tears SVM down from IOKit's WillSleep while user threads still run, so a run can meet a half-suspended
+    backend.
+  - Its first answer there, `kIOReturnNotReady`, killed a VZ guest with SIGILL (`docs/SLEEP_S3.md:89`); its fix is a
+    polling wait.
+  - xnu calls `suspend` with every other CPU off (A0b B2), so no run can observe that state and nothing waits.
+- The 10 ms run slice. Replacement: §4.8's deadline thread call.
+- Thread traps that don't check that the VM is alive. Replacement: the dead-VM rule (§4.4, task_destroy).
+- Pinning at map time. Replacement: lazy pinning (§4.7).
+- The 16-entry tables (replaced by AppleHV's 14), its IOUserClient and its tools.
+
+**Not taken from RyzenHV.** amdhv already lacks most of it:
+- the shim mode, `HvPatch.cpp` (client memory patching) and the per-process special cases by `p_comm`;
+- its `kern.hv_support` store (an in-kernel decode of `hv_get_support()`, `kext/Source/HvFrontend.cpp:1459-1530`,
+  behind boot-arg `rhv_hv_sysctl=1`) and the LaunchDaemon that triggers it;
+- run-time eviction of AppleHV (`HvFrontend.cpp:1388-1420`) and the boot-arg switches (`rhv_*`);
+- its IOUserClient and tools, and the 16-entry trap tables;
+- keeping `EFER.SVME` set on every core while no VM runs (which is also what breaks VirtualBox 6's own driver,
+  RyzenHV issue 2).
 
 ## 4. Design
 
@@ -570,25 +638,31 @@ a vCPU outlives its VM as an inert object until its thread dies.
 - **Downgrade protocol.** It covers unmap, protect to fewer rights, space destroy, and a map over a GPA that is already
   mapped (which downgrades the old pages first).
   1. Unmapper, under `spacesLock`: clear the NPT entries (single aligned stores) → increment the VM's `tlbGen` with a
-     LOCK'd read-modify-write (a full barrier) → read every vCPU's `inGuestCpu` → `mp_cpus_kick` each CPU found in
-     guest mode, recording each one's `exitEpoch` → wait (an `assert_wait`/`thread_block` event the vCPU thread
-     signals after its exit, not a spin) until each of those vCPUs' `exitEpoch` differs from the recorded value → only
-     then drop the pins (`complete()`). Waiting for an exit since the scan, and not for "out of the guest now", means a
-     vCPU that re-enters at once can't starve the unmapper while it holds `spacesLock`. The re-entry already runs on
-     the new generation (step 2). The wait is bounded by one kicked exit per vCPU.
+     LOCK'd read-modify-write (a full barrier) → for each vCPU, record its `exitEpoch`, **then** read its
+     `inGuestCpu` → `mp_cpus_kick` each CPU found in guest mode → for each of those vCPUs, wait while its `inGuestCpu`
+     is still set **and** its `exitEpoch` still equals the recorded value. The wait is an `assert_wait`/`thread_block`
+     event the vCPU thread signals after its exit, not a spin. The condition is checked again after `assert_wait` and
+     before `thread_block`, so a signal in between isn't lost → only then drop the pins (`complete()`).
   2. vCPU, with interrupts disabled, before each VMRUN: store this CPU's number into `inGuestCpu` with XCHG (a full
      barrier) → then read `tlbGen` → if it differs from the generation this vCPU last flushed for, set `TLB_CONTROL` =
-     flush this guest's ASID and record the new generation → VMRUN. After #VMEXIT: increment `exitEpoch`, clear
-     `inGuestCpu` and signal any waiter.
+     flush this guest's ASID and record the new generation → VMRUN. After #VMEXIT: clear `inGuestCpu`, **then**
+     increment `exitEpoch`, then signal any waiter.
 
   The order is the point. A vCPU that publishes `inGuestCpu` after the unmapper's scan necessarily reads the new
   `tlbGen` and flushes; a vCPU the scan sees is kicked and waited for. So no guest can use a translation to a page
-  after its pin is dropped.
+  after its pin is dropped. Any entry after an observed increment follows the `tlbGen` bump and flushes.
+
+  The wait ends at the first of "out of the guest" or "exited since the scan", so it is bounded by one kicked exit per
+  vCPU. A vCPU that re-enters at once can't starve the unmapper while it holds `spacesLock`. Nor can a vCPU that exits
+  and then blocks on `spacesLock` (a nested page fault), or one the client never runs again, hang it. Both orders are
+  needed (review 2 confirmation, C1). If the unmapper read `inGuestCpu` before recording the epoch, or the vCPU
+  incremented before clearing, an exit between the unmapper's two reads would leave it waiting for a second increment.
+  That increment never comes while the vCPU waits for `spacesLock`.
 
 ### 4.8 VMX on SVM
 
 The x86 framework speaks VMX: VMCS fields by encoding/slot, VMX capability words, VMX exit reasons and
-qualifications. The backend emulates a VMCS on a VMCB (RyzenHV's approach, §6).
+qualifications. The backend emulates a VMCS on a VMCB (RyzenHV's approach, kept by amdhv; §6).
 
 - **Capabilities.** The 0x100-byte `vcpu_if_config` (A0 Q5) is synthesized, never copied from a VMX MSR (there are
   none): VMX_BASIC, pin/proc/proc2/exit/entry allowed-0/allowed-1 and their TRUE forms, MISC, CR0/CR4 fixed bits,
@@ -615,11 +689,14 @@ qualifications. The backend emulates a VMCS on a VMCB (RyzenHV's approach, §6).
   `thread_call`:
   - **Arming.** The call is armed at the deadline, or at the client's preemption-timer value converted with the
     advertised timer frequency.
-  - **Firing.** It sets the vCPU's `deadlineHit` flag, then reads `inGuestCpu` and runs `mp_cpus_kick` on that CPU.
-    The kick forces an INTR #VMEXIT.
-  - **Checking.** The run loop checks `deadlineHit` and the deadline only after it has published `inGuestCpu` (§4.10
-    step 2), and again after each exit. This is the §4.7 handshake: either the loop sees the flag and doesn't enter,
-    or the thread call sees the vCPU in guest mode and kicks it. A deadline can't slip through between the two.
+  - **Firing.** It sets the vCPU's `deadlineHit` flag with a sequentially consistent store, then reads `inGuestCpu`
+    and runs `mp_cpus_kick` on that CPU. The kick forces an INTR #VMEXIT.
+  - **Checking.** The run loop reads `deadlineHit` only after it has published `inGuestCpu` (§4.10 step 2), and again
+    after each exit. This is the §4.7 handshake: either the loop sees the flag and doesn't enter, or the thread call
+    sees the vCPU in guest mode and kicks it. A deadline can't slip through between the two. A set flag only prompts
+    a time check: the loop clears it and compares `mach_absolute_time()` with this run's deadline, and reports exit 52
+    only if that deadline has passed. So a stale callout from an earlier `run_until` can't end a later run early
+    (review 2 confirmation, nit a).
   - **Reporting.** VMX exit 52 (VMX-preemption timer expired), with "save preemption timer" semantics for the
     remaining count. `HV_DEADLINE_FOREVER` arms nothing.
   - **Lifetime.** The call is allocated with the vCPU (`thread_call_allocate_with_options`, kpi.mach). At vCPU
@@ -629,20 +706,28 @@ qualifications. The backend emulates a VMCS on a VMCB (RyzenHV's approach, §6).
   - **Precision** is the thread call's latency (tens of µs), not the VMX timer's cycle granularity; T2 measures it.
 - **NMI window (exit 8).** vNMI tracks the guest's NMI blocking (`V_NMI_BLOCKING` in `int_ctl`), but it has no
   NMI-window exit. So with NMI-window exiting on, the backend produces exit 8 itself, in VMX's order:
-  1. An event in the entry-interruption field is injected first, as VMX delivers it before any window exit. The window
-     is evaluated again at the next exit.
+  1. An event in the entry-interruption field is injected first, as VMX delivers it before any window exit. The
+     backend also pends a self-IPI before that VMRUN (interrupts are off, so it is held until the guest is entered). The
+     event is delivered, the IPI then forces an INTR #VMEXIT before the guest's next instruction, and the window is
+     evaluated at that exit. That is VMX's order, without waiting for an unrelated exit that can be milliseconds away
+     (review 2 confirmation, nit b). The self-IPI call is chosen at implementation, from the KPIs §4.1 links.
   2. If NMI blocking is clear and the interruptibility state has no MOV-SS blocking, exit 8 is reported without
      entering the guest. With MOV-SS blocking the window opens one instruction later, so that instruction is
      single-stepped first (as in 3).
   3. If NMI blocking is set, IRET is intercepted. The backend always single-steps the IRET:
-     - it sets TF and RF in the guest RFLAGS, remembering the guest's own values;
-     - the forced #DB intercept (§4.9) catches the trap after the IRET retires;
-     - it restores the guest's TF and RF, clears DR6.BS so the guest never sees the step, and reports exit 8.
+     - it sets TF and RF in the guest RFLAGS, remembering whether the guest's own TF was set, and intercepts every
+       exception vector while the step is armed;
+     - when the IRET retires, the RFLAGS it popped are the guest's own, and the forced #DB intercept (§4.9) catches
+       the single-step trap;
+     - the backend leaves RFLAGS alone. It clears DR6.BS only if the guest's own TF was clear before arming; otherwise
+       the trap is the guest's own and is delivered as usual. Then it disarms and reports exit 8.
 
      It never relies on the guest's IF.
-  4. If the IRET faults instead, the exception frame the guest's handler sees carries the TF the backend set. The step
-     stays armed, and the #DB that follows the handler's return is absorbed the same way. That TF bit in a faulting
-     IRET's frame is guest-visible and documented; it needs an IRET that faults inside an NMI handler.
+  4. If the IRET faults instead (#GP, #NP, #SS, #PF), the all-vectors intercept catches the fault before delivery.
+     The backend strips its own TF/RF from the saved RFLAGS, restoring the guest's values. It then re-injects the
+     fault, or reports it as VMX exit 0 if the client's exception bitmap asks for that vector. The IRET intercept stays
+     armed, since NMI blocking is still set. No TF of the backend's ever reaches a guest frame (review 2 confirmation,
+     C3: it removes the leak revision 3 documented, the same wart as KVM's NMI single-step).
 - **TPR shadow vs `V_TPR`.** CR8 reads and writes behave identically: VMX's TPR shadow and SVM's `V_TPR` with
   `V_INTR_MASKING` both virtualize them without an exit. The backend copies the value between the client's TPR
   register (rw region) and `V_TPR` (bits 7:4) around VMRUN.
@@ -711,21 +796,25 @@ Whatever the client writes, the backend enforces these invariants. They are chec
   reserved bit is set. XSETBV is always intercepted and emulated with the same rules (#GP into the guest otherwise).
   The kernel loads XCR0 only from the validated copy.
 - **PKRU.** The host never saves or restores PKRU: the bench's host XCR0 is 0x7 (x87, SSE, AVX; `xgetbv` from user
-  space, 2026-12-07), and SVM doesn't switch PKRU either. So the backend switches it per vCPU on a CPU with PKU:
-  - every guest entry loads the vCPU's own PKRU: from its validated image when its XCR0 has bit 9, else 0;
-  - every exit saves it, then sets PKRU to 0 before host XCR0 is restored.
+  space, 2026-12-07), and SVM doesn't switch PKRU either. So on a CPU with PKU the backend keeps a **kernel-held PKRU
+  per vCPU**, 0 at vCPU reset:
+  - every guest entry loads that value, and every exit saves the guest's PKRU back into it, then sets PKRU to 0 before
+    host XCR0 is restored. This happens **whatever the guest's XCR0 says**: a guest with CR4.PKE = 1 and XCR0 bit 9
+    clear can still execute WRPKRU, and its keys must survive every exit (review 2 confirmation, C2);
+  - the value is mirrored into the vCPU's XSAVE image, and taken from a client write of that image, only when the
+    guest's XCR0 has bit 9, where an XSAVE with that XCR0 would put it.
 
-  Both go through XSAVE/XRSTOR of component 9 under a temporary XCR0 that includes bit 9. So no vCPU can see a PKRU
-  another context wrote, including a guest with CR4.PKE = 1 and XCR0 bit 9 clear. Which XCR0 values AppleHV accepts
-  stays O14.
+  Both go through XSAVE/XRSTOR of component 9 under a temporary XCR0 that includes bit 9. XSAVE and XRSTOR manage PKRU
+  whatever CR4.PKE says. So no vCPU can see a PKRU another context wrote, and no guest loses its own. Which XCR0
+  values AppleHV accepts stays O14.
 - **XRSTOR image.** Before XRSTOR from the validated copy: XSTATE_BV ⊆ guest XCR0; the header's reserved bytes are
   zero; XCOMP_BV fits the form used (standard form: 0; compacted: bit 63 set and XSTATE_BV ⊆ XCOMP_BV ⊆ XCR0 | bit
-  63); MXCSR has no bit outside MXCSR_MASK. A #GP from XRSTOR in ring 0 is a kernel panic. RyzenHV's `FpuState.hpp`
-  has the XCR0 rules (lines 44–56) and checks the area in place (`validArea()`, line 73); the backend keeps the rules
-  and moves the check onto the copy.
+  63); MXCSR has no bit outside MXCSR_MASK. A #GP from XRSTOR in ring 0 is a kernel panic. amdhv's
+  `policy/FpuState.hpp` has the XCR0 rules (`validXcr0()`, line 45) and checks the area in place (`validArea()`, line
+  78), as RyzenHV's did (lines 44–56 and 73). The backend keeps the rules and moves the check onto the copy.
 - **GIF.** CLGI comes before `VMLOAD` of guest state, and STGI only after `VMLOAD` of host state, so no NMI or SMI can
-  run xnu's handler on a guest-controlled GS base or other guest-loaded state. RyzenHV's `SvmRun.S` (lines 60 and 123)
-  does this; the invariant binds any edit of that file.
+  run xnu's handler on a guest-controlled GS base or other guest-loaded state. amdhv's `svm/SvmRun.S` (lines 59 and 127)
+  does this, as RyzenHV's did (lines 60 and 123); the invariant binds any edit of that file.
 - `EFER.SVME` = 1 in the guest save area (architectural requirement), hidden from the guest's view of EFER.
 
 No kernel pointer or physical address is ever copied out. The RO region and commpage are mapped read-only into the
@@ -735,11 +824,13 @@ task.
 
 - One run iteration, with interrupts disabled from before the FPU swap until after it:
   1. ensure SVM on this CPU (§4.6);
-  2. ASID/TLB decisions and the `inGuestCpu`/`tlbGen` handshake (§4.7). Only then check `deadlineHit` and the deadline
-     (§4.8); if either fires, clear `inGuestCpu` and report exit 52 without entering;
+  2. ASID/TLB decisions and the `inGuestCpu`/`tlbGen` handshake (§4.7). Only then read `deadlineHit` (§4.8). A set
+     flag only prompts the time check; if this run's deadline has passed, clear `inGuestCpu` and report exit 52
+     without entering;
   3. save the live host XCR0 (XGETBV). xnu promotes threads to AVX-512 on first use, so on this AVX-512 CPU XCR0 is
-     per thread. Then XSAVE host state, XSETBV the validated guest XCR0 (with bit 9 added while PKRU is loaded,
-     §4.9), XRSTOR the validated guest image;
+     per thread. Then XSAVE host state. XSETBV the validated guest XCR0, with bit 9 added while the image and the
+     kernel-held PKRU are restored (§4.9), and XRSTOR. Finally XSETBV the **exact** guest XCR0 before VMRUN: XGETBV
+     isn't intercepted, so the guest must read its own value;
   4. save host DR6/DR7; swap TSC_AUX;
   5. CLGI, VMSAVE host, VMLOAD guest, `sti; vmrun; cli` (physical interrupts exit the guest through `V_INTR_MASKING`),
      VMSAVE guest, VMLOAD host, STGI;
@@ -747,8 +838,8 @@ task.
   7. restore host DR7 and DR6. #VMEXIT sets DR7 to 0x400 and leaves the guest's DR6, so an lldb hardware watchpoint on
      the vCPU thread would otherwise die after the first VMRUN. Restore the host's DR0–3 too if the guest's were
      loaded;
-  8. refill the return-stack buffer; save guest FPU state and PKRU, set PKRU to 0 (§4.9); restore host FPU state,
-     host XCR0 and TSC_AUX; interrupts on.
+  8. refill the return-stack buffer; save guest FPU state, and the guest's PKRU into the kernel-held value (under the
+     temporary XCR0), then set PKRU to 0 (§4.9); restore host FPU state, host XCR0 and TSC_AUX; interrupts on.
 
   After the iteration the CPU holds no guest state, which is why `dispatch`/`preempt` have nothing to save.
 - Debug registers: guest DR6/DR7 live in the VMCB. When the client lets the guest own the DRs (MOV-DR exiting off)
@@ -821,33 +912,37 @@ framework-level test of every `hv_vm_lapic_*`/`ioapic_*`/`atpic_*` call).
 
 ## 6. Reuse and provenance
 
-RyzenHV (MIT, © 2026 Illia Haidai, @99627c6). After a license-auditor pass on the exact files, with SPDX headers and
-PROVENANCE rows:
+amdhv (MIT, © 2026 Illia Haidai, @627b9f1; ported from RyzenHV @99627c6, same notice; §3.3). The licence audit is
+done (§3.3). Each file is copied only with SPDX headers and its PROVENANCE row, and reviewed against
+apple-driver-quality.md as it comes in. Paths are under amdhv's `kext/Source/`.
 
 | Taken as the starting point | Then |
 |---|---|
-| `VmcsFields.def`, `HvSlots.hpp` (slot ↔ field table; identical to Apple's `vmcs_rlut` except slot 0, A0) | fix slot 0 to Apple's value |
-| `VmxMap.hpp`, `VmcsState.hpp`, `VMCB.hpp` (VMCS-on-VMCB translation, VMCB layout) + `tests/vmx_map_test.cpp`, `vmcs_state_test.cpp` | extend to the capability rule of §4.8; one host test per advertised control and exit |
-| `Npt.hpp` + `tests/npt_test.cpp` | add lazy pinning, the downgrade protocol, ASIDs, spaces |
-| `FpuState.hpp` + `tests/fpu_state_test.cpp` | move the area check onto the kernel copy (§4.9 single fetch); add the XCR0/XCOMP_BV/MXCSR rules of §4.9 if missing |
-| `SvmRun.S` | add RSB refill, SPEC_CTRL handling, host DR6/DR7 and XCR0 restore; keep the CLGI/STGI order (§4.9) |
+| `vmcs/VmcsFields.def`, `memory/HvSlots.hpp`, `svm/HvMsrs.hpp` (field, slot and MSR tables) | not copied: re-derived from the SDK header and A0's `vmcs_rlut`/`msr_rlut` (licence condition 3); slot 0 as Apple's |
+| `memory/VmxMap.hpp`, `vmcs/VmcsState.hpp`, `svm/VMCB.hpp`, `vmcs/VmcsCaps.hpp` (VMCS-on-VMCB translation, VMCB layout, capability synthesis) + `tests/vmx_map_test.cpp`, `vmcs_state_test.cpp` | check against the capability rule of §4.8 (AppleHV's restricted words ∩ implemented); one host test per advertised control and exit |
+| `memory/Npt.hpp`, `svm/Asid.hpp`, `svm/CleanBits.hpp` + `tests/npt_test.cpp`, `asid_test.cpp`, `clean_bits_test.cpp` | add lazy pinning, the downgrade protocol, a fresh ASID on migration, spaces (§4.7) |
+| `policy/FpuState.hpp` + `tests/fpu_state_test.cpp` | move the checks onto the kernel copy (§4.9 single fetch); add the XCOMP_BV/MXCSR rules and the kernel-held PKRU (§4.9) |
+| `svm/SvmRun.S` | add RSB refill, SPEC_CTRL handling, host DR6/DR7 and XCR0 restore; keep the CLGI/STGI order (§4.9) |
+| `svm/TscOffset.hpp` + `tests/tsc_offset_test.cpp` | check against §4.10's TSC rules and the clock commpage; sleep compensation comes from the `suspend`/`resume` callbacks (§4.4) |
+| `core/Frontend.cpp`, `core/Vm.cpp`, `core/VmShared.cpp`, `core/VmRun.cpp` (trap handlers, VM objects, run loop) | a reference for the handlers' logic only: the front end is rewritten (below) |
 
-Rewritten for Apple's ABI and this ADR: the front end (traps, callbacks, policy, lifecycle; RyzenHV's
-`HvFrontend.cpp` has 16-entry tables, stubs and no policy), SVM enable (lazy, no boot-args), memory lifetime. Not
-taken: §3.3. bhyve's APIC files for A2 (§5). Nothing from Linux KVM (GPL-2.0): facts only, confirmed against the AMD
-APM. Nothing from AppleHV beyond interface facts.
+Rewritten for Apple's ABI and this ADR: the front end (traps, callbacks, policy, lifecycle). amdhv's has 16-entry
+tables, boot-args, run-time eviction and an IOKit sleep path (§3.3). Also rewritten: SVM enable (lazy, no boot-args)
+and memory lifetime. Not taken: §3.3. bhyve's APIC files for A2 (§5). Nothing from Linux KVM (GPL-2.0): facts only,
+confirmed against the AMD APM. Nothing from AppleHV beyond interface facts. §3.2's decoder is our own code from the
+25G241 bytes.
 
-AMDVirt (MIT, © 2026 Ho Hoang Nam and Illia Haidai, @84c6a49) and amdhv (MIT, © 2026 Illia Haidai, @627b9f1) are
-prior art only: facts with citations in §1, §3.2 and §7, and nothing copied. §3.2's decoder is our own code from the
-25G241 bytes. Taking any of their code (candidates: amdhv's capability synthesis `vmcs/VmcsCaps.hpp`, its TSC sync
-cell `svm/TscOffset.hpp`, AMDVirt's pin eviction for A3) needs the same license-auditor pass and PROVENANCE rows
-first.
+AMDVirt (MIT, © 2026 Ho Hoang Nam and Illia Haidai, @84c6a49) and RyzenHV @99627c6 itself are prior art only: facts
+with citations in §1, §3.2, §3.3 and §7. Taking AMDVirt's pin eviction for A3 would need its own licence pass, and
+both names in the notice.
 
 ## 7. Alternatives considered
 
 - **RyzenHV native mode as shipped:** rejected, §3.3 and F-0002.
-- **AMDVirt or amdhv as shipped (prior art, §1).** Both are MIT forks of RyzenHV on the native path. Paths below are
-  under `kext/Source/` unless stated.
+- **AMDVirt or amdhv as shipped (prior art, §1).** Both are MIT forks of RyzenHV on the native path. amdhv's code is
+  A1's starting point (§3.3, §6), but not as shipped. All three, RyzenHV included, release AppleHV's registration at
+  run time and decode `hv_get_support()` to set `kern.hv_support` (the #15 survey; RyzenHV: `HvFrontend.cpp:1388-1420`
+  and `:1459-1530`). Paths below are under `kext/Source/` unless stated.
 
   **What they confirm.** The `hv_support_kext` path carries VZ, Docker Desktop, Lima, UTM and QEMU on AMD. This is
   self-reported, on Zen 2 only. amdhv records counters, e.g. a 32-minute, 6-vCPU VZ guest with 36.7 M exits
@@ -901,8 +996,12 @@ first.
       case (out); the underlying question is O16.
     - amdhv has no process-name cases and always checks the entitlement (`core/Frontend.cpp:417-422`).
 - **A shim or a replacement Hypervisor.framework:** a framework replacement; out of bounds.
-- **Our own core from scratch:** possible, but RyzenHV's MIT translation layer and its tests save months and already
-  match Apple's slot table; we keep the parts that are logic and rewrite the parts that are policy.
+- **Our own core from scratch:** possible, but the MIT translation layer (RyzenHV's, carried on by amdhv) and its
+  tests save months and already match Apple's slot table. We keep the parts that are logic and rewrite the parts that
+  are policy.
+- **RyzenHV @99627c6 as the base instead of amdhv:** the same lineage and notice, but it lacks the trap coverage,
+  deadline handling, derived capability words and tests listed in §3.3, and carries the shim and patcher that would
+  have to be removed. Rejected (§3.3).
 - **bhyve's SVM backend as the core:** mature, BSD-licensed, but built around FreeBSD's VM and vmm ioctl ABI, not the
   VMX-shaped framework ABI. Used for A2's APIC and as a reference for ASID/TLB handling.
 - **DriverKit:** impossible; VMRUN and MSRs need ring 0.
@@ -948,9 +1047,11 @@ first.
   attribute conversion;
 - NPT build/unmap/protect incl. fragmented descriptors and lazy pinning with the budget; ASID allocator (migration,
   wrap, space switch); the downgrade protocol and the `inGuestCpu`/`tlbGen` handshake (every interleaving of the two
-  sides), including the `exitEpoch` wait against a vCPU that re-enters at once; the deadline flag against
-  `inGuestCpu` (every interleaving with the thread call); the exit-8 state machine (pending injection, MOV-SS
-  blocking, the IRET step, a faulting IRET);
+  sides), including the `exitEpoch` wait against a vCPU that re-enters at once, one that exits between the
+  unmapper's two reads and then blocks on `spacesLock`, and one that is never run again; the deadline flag against
+  `inGuestCpu` (every interleaving with the thread call), and a stale callout from an earlier `run_until` that must
+  not end a later run; the exit-8 state machine (pending injection with the self-IPI, MOV-SS blocking, the IRET step
+  with and without the guest's own TF, a faulting IRET, with no backend TF in any guest frame);
 - XCR0 validity rules; XSAVE image validation (bad header, XSTATE_BV ⊄ XCR0, both XCOMP_BV forms, MXCSR reserved
   bits); single fetch (the validators run on a copy while a second thread mutates the source);
 - the policy function (each entitlement/SDK/sandbox/hv_disable/mitigation case); trap argument validation tables;
@@ -972,7 +1073,7 @@ sandbox library), plus a read-only check that the build's KDK still has the §3.
 | T5 | A Virtualization.framework Linux guest (Apple's sample, ad-hoc signed with `com.apple.security.virtualization`) boots. Runs only after O4 and O9 are closed | boots |
 | T6 | Docker Desktop (VZ backend) `docker run hello-world` (install needs the owner's OK). Runs only after O4 and O9 are closed | runs |
 | T7 | `kill -9` a VM process with 4 vCPUs and 4 GiB mapped and touched: wired memory returns to its baseline (`vm_stat`); 100 create/destroy cycles: no growth; a VM that touches past the pin budget gets HV_NO_RESOURCES and the host stays responsive | all |
-| T8 | Guest isolation: a guest triple fault, a guest `out 0xcf9`, a guest `invd`, a guest `hlt` loop, a guest storm of `cpuid`; a PKRU probe (one VM sets PKRU, a second VM with CR4.PKE = 1 and XCR0 bit 9 clear reads 0 on the same CPU); an #AC-loop and a #DB-loop guest; garbage fpstate (bad XCR0, XSTATE_BV, MXCSR); a second client thread mutating the RW region and the XSAVE areas during runs; unmap while a vCPU runs; `mach_vm_protect` to RW on the RO region and on the commpage mapping; `exec` with a live VM | host unaffected, exits reported, protect refused, no panic |
+| T8 | Guest isolation: a guest triple fault, a guest `out 0xcf9`, a guest `invd`, a guest `hlt` loop, a guest storm of `cpuid`; a PKRU probe (one VM sets PKRU, a second VM with CR4.PKE = 1 and XCR0 bit 9 clear reads 0 on the same CPU) and a PKRU persistence case (a guest with CR4.PKE = 1 and XCR0 bit 9 clear writes PKRU, takes a forced exit, reads it back unchanged); an #AC-loop and a #DB-loop guest; garbage fpstate (bad XCR0, XSTATE_BV, MXCSR); a second client thread mutating the RW region and the XSAVE areas during runs; unmap while a vCPU runs; `mach_vm_protect` to RW on the RO region and on the commpage mapping; `exec` with a live VM | host unaffected, exits reported, protect refused, no panic |
 | T9 | Sleep/wake ×3 with a running VM. Blocked while the firmware framebuffer prevents system sleep (TESTPLAN P7); until it runs, the matrix shows parity item 6 as unproven | VM continues |
 | T10 | Regression: sensors (P3–P5), MCE block (P2), idle power with no VM equals B1's number (SVM off) | unchanged |
 | T11 | Fuzzing from user space: random and mutated arguments to all 28 traps, and random RW-region contents between and during runs, for at least an hour | no panic, no leak, only documented error codes |
@@ -1108,8 +1209,51 @@ review-1 condition is met: every boot that publishes carries its own proof, and 
 - An IOResources driver blocking in `start()` now costs D, never a late publish (§3.2.1).
 - O15 is narrowed.
 
+### Confirmation of revision 3 (claude-fable-5-2/high, 2026-12-07, on 019f9bb): approve with nits
+
+N1, N2, F1–F8 and review 2's nits are closed, and the §3.2.1 per-boot proof is sound. The reviewer checked the KPI
+symbols, `_PE_init_iokit`, `_load_security_extensions_function` and `_mac_late` against the 25G241 binaries. Both
+rulings of review 2 stand unchanged, and O15 as narrowed is the right question for the Orchestrator. The reviewer
+asked for three text fixes (C1–C3), to land before code; applied as written, they need no further round. Revision 4
+applies them:
+- **C1.** The `exitEpoch` wait could deadlock: the epoch was recorded after reading `inGuestCpu`, and the vCPU
+  incremented it before clearing `inGuestCpu`. Fixed in §4.7 (both orders, and a wait condition that ends at the first
+  of "out of the guest" or "exited since the scan"); host tests in §9.
+- **C2.** "Else 0" for PKRU reset the keys of a guest with CR4.PKE = 1 and XCR0 bit 9 clear at every exit. Fixed in
+  §4.9 (kernel-held PKRU per vCPU) and §4.10 steps 3 and 8 (XCR0 at VMRUN is exactly the guest's); persistence case in
+  T8.
+- **C3.** The exit-8 IRET step overwrote the flags the IRET popped, and its faulting case let a TF into a guest
+  frame. Fixed in §4.8 step 3 (RFLAGS left alone; DR6.BS cleared only for the backend's own step) and step 4
+  (all-vectors intercept while armed; strip and re-inject). The leak revision 3 documented is gone.
+- **Nit a** (a stale callout ending a later run: §4.8 "Checking", §4.10 step 2) and **nit b** (the self-IPI after an
+  injected event: §4.8 step 1) are applied.
+- **Citations** for §3.2.1: `bsd_init`'s `rootvnode` store and `bsd_utaskbootstrap` call, the six writers, the
+  memory-order clause on `bsd_init`'s side, `vnode_get`'s NULL case. Condition 7 now re-verifies that the only NULL
+  store precedes `bsd_utaskbootstrap`.
+
+### Prior art 2: the #15 survey (Orchestrator, 2026-12-07), checked by the Lead
+
+The Orchestrator forwarded the #15 investigators' verdict. The Lead checked each point in the clones (`repositories/`,
+read only) before using it:
+- All three backends release AppleHV's registration at run time and decode `hv_get_support()`. Confirmed, RyzenHV
+  included (§7). The category hold (§3.1) and §3.2 stay the parity path.
+- amdhv as A1's base: taken (§3.3, §6), after a license-auditor pass (OK with conditions, §3.3).
+  - Its trap coverage, deadline, capability words, entitlement check and tests are as stated.
+  - Its handling of host sleep with a live VM rests on an IOKit notifier and a polling wait. Neither is taken: §4.4's
+    callbacks need neither.
+  - Its VZ records are on Zen 2. 26.7.3 is inferred from the dates.
+- VZ needs no in-kernel APIC. This was already §4.3. QEMU creates its VMs with `HV_VM_DEFAULT` too (§4.3), so
+  QEMU/UTM is an A1 target as well. A2 (the in-kernel APIC and VMCS shadowing) closes parity gaps that no exit
+  target uses.
+- The VZ XPC's `com.apple.security.hypervisor` entitlement was already confirmed by a codesign dump on the bench
+  (A0c Q2).
+- 0xfae94008 is HV_FAULT. A0c Q4 already closed this from the 26.5 SDK header; amdhv's `kHvFault`
+  (`core/Frontend.cpp:119`) agrees.
+- AMDVirt's lazy pinning (`kext/Source/Vm.cpp:84-124`: 2 MiB chunks, a global limit of half of RAM, clock eviction)
+  is the model §4.7's lazy pinning already follows. Its eviction stays a reference for A3.
+
 Models: design by claude-opus-5-5/max (Lead); RE by claude-opus-5-5/high (reverse-engineer ×2) and by the Lead (the
 §3.2.1 evidence, the CPUID dump, revision 2's and 3's 25G241 facts); web facts by claude-haiku-5-5/medium
-(web-researcher); reviews 1 and 2 by claude-fable-5-2/high (reviewer); the revision after review 1 by
-claude-opus-5-5/max (a fork of the Lead); the prior-art survey by claude-opus-5-5/high (worker, citations spot-checked
-by the Lead); revisions 2 and 3 by the Lead.
+(web-researcher); reviews 1 and 2 and the confirmation by claude-fable-5-2/high (reviewer); the revision after review 1
+by claude-opus-5-5/max (a fork of the Lead); the prior-art survey by claude-opus-5-5/high (worker, citations
+spot-checked by the Lead); the licence audit of amdhv by the license-auditor agent; revisions 2, 3 and 4 by the Lead.

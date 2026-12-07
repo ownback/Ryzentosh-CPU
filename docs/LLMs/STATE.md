@@ -1,12 +1,12 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 21:55Z by the Ryzentosh-CPU Lead (top-level thread `mcp:launch:93e39b…`, claude-opus-5-5 / max
+Updated: 2026-12-07 22:2xZ by the Ryzentosh-CPU Lead (top-level thread `mcp:launch:93e39b…`, claude-opus-5-5 / max
 while designing), branch `research/14-cpu-phase2` (issue ownback/Ryzentosh#14).
 
 ## Phase
-**Phase 2: ADR-0004 at revision 3 (after Fable reviews 1 and 2, and prior art); waiting for the reviewer's
-confirmation. ADR-0002 waits for bridge 0008.** This thread replaced the
-delegated CPU Lead at bfbbaa7 (its handoff is in git history of this file).
+**Phase 2: ADR-0004 at revision 4, reviewed (Fable approved revision 3 with nits; the nits are applied as written).
+CPU#6 goes to ready-for-merge. ADR-0002 waits for bridge 0008.** This thread replaced the delegated CPU Lead at
+bfbbaa7 (its handoff is in git history of this file).
 
 ## Merged
 - **CPU#2** (205e641): v0.1 (TCXc/PCPT sensors + MCE block). rc1 live on the bench, 12h27 soak clean.
@@ -16,45 +16,28 @@ delegated CPU Lead at bfbbaa7 (its handoff is in git history of this file).
 - **CPU#5** (bfbbaa7): `make pcheck` in CI, the A0 RE notes, the handoff STATE.
 
 ## In flight (branch `research/14-cpu-phase2`, pushed; **draft PR [CPU#6](https://github.com/ownback/Ryzentosh-CPU/pull/6)**)
-- **[ADR-0004](decisions/ADR-0004-hvf-svm-backend.md) (proposed)**: RyzentoshCPUHV on `hv_set_traps`/`hv_set_callbacks`.
-  The ADR itself is the record of every finding and ruling (§12).
-  - **87b9df3, first draft.** Fable review 1 (claude-fable-5-2/high) asked for changes: blocking B1–B3,
-    should-fix S1–S10. Its rulings: §3.1 is the parity path; §3.2 is platform enablement, under conditions.
-  - **0c2bec7, revision after review 1** (a fork of this Lead). All findings addressed; §12 maps each finding to its
-    section. A0c open item 3 is closed (remoted), and F-0002 now points to ADR-0004.
-  - **Revision 2, for prior art (this session; Orchestrator ask 2026-12-07).** AMDVirt @84c6a49 and amdhv @627b9f1
-    are MIT forks of RyzenHV on the native path; the facts are in ADR §1/§7 and
-    `docs/Research/notes/2026-12-07-prior-art-amdvirt-amdhv.md`.
-    - §3.2 now finds the address by decoding Apple's exported `hv_get_support()`, as the last step of `start()`. On
-      25G241 the whole function is `55 48 89 e5 8b 05 d32 5d c3`, pointing at `_hv_support_available` in
-      `__DATA,__common`. The bounds check uses `_mh_execute_header` (kpi.private) and `getsectdatafromheader`
-      (kpi.unsupported).
-    - So no Lilu, no two-event latch, no TooLate. A-L (the Lilu variant) and F (the forks' form) are recorded as
-      rejected.
-    - §3.2.1: "IOKit" is published by `IOService::publishPMRootDomain()`, called from `IOPMrootDomain::start`. The one
-      residual assumption is that our `start()` runs before launchd; T1 measures it.
-    - New 25G241 facts: only `kernel_bootstrap` writes the variable (startup.c:785), and no KDK kext references it
-      or `_hv_support_init`. The VZ XPC service imports 20 HVF calls, none from A2, so VZ needs only A1 (plus
-      O4/O9/O16).
-    - New O16: VZ and MSR 0x49 (AMDVirt's IBPB report).
-  - **Review 2** (Fable re-check of 3336bbe, claude-fable-5-2/high, 21:3xZ): **REQUEST CHANGES**, two small
-    blocking fixes. The §3.2 ruling carries over to A (platform enablement). §3.2.1 meets review 1's condition only
-    with a root-mount guard.
-    - N1: `vfs_rootvnode()` must be NULL before the store and is re-read after the fenced store, giving
-      `HVSupportOrdered`. A late `start()` then means D instead of a silent late publish.
-    - N2: INVD always intercepted.
-    - F1–F8: deadline race, `thread_call_cancel_wait` lifetime, the exit-8 state machine, LbrVirt gate, PKRU
-      switching, `exitEpoch` downgrade wait, binding at first touch (O17), O16 not absorbing the exit.
-    - Review text: scratchpad `adr0004-review2.md`; the record is in ADR §12.
-  - **Revision 3 (this commit): all of review 2 addressed.** Bench facts behind it (read-only):
-    - host XCR0 = 0x7;
-    - `vfs_rootvnode`/`vnode_put` in kpi.bsd, `thread_call_cancel_wait` in kpi.private;
-    - Sandbox (Boot KC, depends on AMFI) loads right after `PE_init_iokit()` via `load_security_extensions_function()`
-      (bench tags AMFI 28, Sandbox 46, Lilu 57);
-    - AppleHV uses `kernel_debug`, not `hv_trace_guest_*`.
-  - **Next:** ask the same reviewer (agent `ab372f2a3baa60da9`, while it exists) to confirm revision 3. Then mark
-    CPU#6 ready and tell the Orchestrator. O15 for the Orchestrator is now: wired guest memory, and D on boots where
-    `start()` comes after the root mount.
+- **[ADR-0004](decisions/ADR-0004-hvf-svm-backend.md) (proposed, revision 4, reviewed)**: RyzentoshCPUHV on
+  `hv_set_traps`/`hv_set_callbacks`. The ADR is the record of every finding and ruling (§12); earlier steps are in git
+  (87b9df3 draft → 0c2bec7 after review 1 → 3336bbe prior art → 019f9bb after review 2).
+  - **Confirmation of 019f9bb** (Fable, claude-fable-5-2/high): APPROVE WITH NITS. Both §3 rulings stand. C1
+    (`exitEpoch` wait deadlock), C2 (PKRU reset) and C3 (exit-8 IRET flags) plus nits a/b and the §3.2.1 citations
+    are applied as written in revision 4, which needs no further round.
+  - **#15 survey (Orchestrator, checked in the clones):** all three backends (RyzenHV too) evict AppleHV and decode
+    `hv_get_support()`. **A1's code base is now amdhv @627b9f1** (§3.3, §6). The license-auditor said OK with
+    conditions: SPDX and the Illia Haidai notice per file; PROVENANCE rows; the Apple-derived tables re-derived; and
+    the open question that amdhv's committer has no copyright line (asking upstream needs the Orchestrator's
+    approval). Not taken from amdhv: boot-args, eviction, unguarded store, IOKit sleep notifier with an
+    `IOSleep(20)` wait (that path is what SIGILLed VZ guests), pin-at-map.
+  - Corrections sent back: A2 is not "QEMU/UTM only". QEMU uses `HV_VM_DEFAULT` too, so every exit target is A1's,
+    and A2 (APIC, VMCS shadowing) closes parity gaps that no exit target uses. The VZ entitlement and 0xfae94008 =
+    HV_FAULT were already closed in A0c. AMDVirt-style lazy pinning was already §4.7.
+  - Also in this commit: PHASE2-PLAN (A1 bullets were still the Lilu design; amdhv base; A1/A2 split; SMU mailbox
+    candidates), F-0003 (trulyspinach: HWCR bit 30 at start and bit 25 only from the boost switch; none of its three
+    idle variants is enabled; DrogaBox row, study-only), the A0 open-question list (1–6 closed or decided), the
+    prior-art note (RyzenHV's decode/eviction; amdhv's SIGILL history).
+  - **Open for the Orchestrator:** O15 (wired guest memory within a budget, and D on boots where `start()` follows
+    the root mount); approval to ask amdhv upstream about the copyright line; the SMU bridge reads (sent with the
+    status message).
 - 5c9e3e8 (pushed, in CPU#6): [ADR-0002 draft](decisions/ADR-0002-cstates-pmkextregister.md), the CHANGELOG
   "Documentation" entry, `tools/pcheck/cpuidump.c` + Makefile (`make pcheck`; bench build with the WARN flags OK).
   The Orchestrator asked for the early push (20:4xZ) and wants no reply until CPU#6 is ready for merge.

@@ -67,8 +67,9 @@ Dell's gitignored `temp/`):
 
 | Project | Licence | What the code really does | Zen 4 evidence |
 |---|---|---|---|
-| trulyspinach/SMCAMDProcessor (AMDRyzenCPUPowerManagement) | BSD-3-Clause | `pmKextRegister` with only `MachineIdle`/`exitIdle`/`pmChooseCPU`; idle is a compile-time choice of MWAIT 0x50, `hlt` or an I/O read of port 0xF2; steps P-states by writing PStateCtl from a 50–1200 ms timer; writes HWCR bit 25 (CPB); writes 0xF0 to the C-state base-address MSR (C001_0073). Symbols resolved by its own kernel symbol walker. No `_CST`, no CPPC, no SMU | none (Zen 1–3 era; Dortania calls it unstable) |
+| trulyspinach/SMCAMDProcessor (AMDRyzenCPUPowerManagement) @029ef3a | BSD-3-Clause | `pmKextRegister` with only `MachineIdle`/`exitIdle`/`pmChooseCPU`, after unregistering any existing dispatch (`pmAMDRyzen.c:160-162`). At start, on every core with interrupts off, it writes 0xF0 to the C-state base-address MSR (C001_0073) and **sets HWCR bit 30** (IRPerfEn, for the instructions-retired counter C000_00E9 it reads) (`AMDRyzenCPUPowerManagement.cpp:127, 137-141, 555`). HWCR bit 25 (CpbDis) is written only from its boost switch (`setCPBState`, `:585-605`). `MachineIdle` has three compile-time variants (`pmAMDRyzen.c:263-295`): MWAIT hint 0x50, `sti; hlt`, and `sti; in ax, 0xF2; cli`, which is base + 2 once the base is 0xF0. None of the three macros is defined in any source file or Xcode build setting of the repo (`project.pbxproj`), so a build from the checked-in project has no halting instruction in `MachineIdle`. It steps P-states by writing PStateCtl from a 50–1200 ms timer. Symbols are resolved by its own kernel symbol walker. No `_CST`, no CPPC, no SMU | none (Zen 1–3 era; Dortania calls it unstable) |
 | somestupidgirl/SMCAMDProcessor-personal (Droga fork) | BSD-3-Clause | README says Zen 1–5, CPPC "Yes". Code: `hlt` only, PM dispatch off, CPPC read-only (CAP1), EPP write is a no-op; writes 0xF0 to C001_0073 on every core ("disables C6 and deeper"); Zen 4 SMU mailbox addresses marked unverified in its own code | README claim **not backed by code** |
+| DrogaBox/ryzenstatus-utils @ba44362 (`SMCAMDProcessor_Source/`) | BSD-3-Clause folder (trulyspinach + Droga) in a GPL-3.0 repo: **study-only** until audited | CC6 idle by an I/O read of the firmware's C-state base + 1, which a comment calls `_CST`'s CC6 port, without reading `_CST` (`AMDRyzenCPUPowerManagement.cpp:743-749`); takes over PM dispatch through `_pmUnRegister` (`:83`); MSR CPPC: CPPC_ENABLE, then CPPC_REQ with the user's EPP and limits (`:1430-1495`); AM5 SMU mailbox triples credited to ryzen_smu and ZenMaster (`:2199-2239`, PHASE2-PLAN) | none shown for idle savings; mailbox addresses unverified on Zen 4 |
 | acidanthera/CPUFriend | BSD-3-Clause | Lilu hook feeding frequency vectors to X86PlatformPlugin/ACPI_SMC_PlatformPlugin | Intel-only |
 | FlyGoat/RyzenAdj | LGPL-3.0 | SMU STAPM/PPT tuning for Ryzen Mobile on Linux/Windows | n/a (not macOS) |
 | AppleOSX/UXTU4Unix | GPL-3.0 | user-space SMU access through DirectHW | n/a |
@@ -78,6 +79,12 @@ Dell's gitignored `temp/`):
 - The C001_0073 write in both SMCAMDProcessor variants moves the C-state I/O base. It isn't a documented "enable"
   path. Our design takes the C-state entry method from the firmware's own ACPI `_CST` (bridge 0008), not from these
   projects.
+- **Correction (2026-12-07, Orchestrator's #15 investigators, checked by the Lead in the clones).** This finding said
+  trulyspinach writes HWCR bit 25 and that its idle is a choice of MWAIT, `hlt` or port 0xF2. It writes bit 30 at
+  start on every core, and bit 25 only from its boost switch. The I/O variant reads port 0xF2 after the base is moved to
+  0xF0, but the repo defines none of the three idle macros. The investigators' wording, "bit 30, not 25" and "idles
+  by reading 0xF2", goes further than the code: bit 25 is written too, and the 0xF2 path is one of three variants,
+  none enabled in the checked-in build. The table row now says what the code does.
 
 **Clean-room boundary (written before any study of non-copyable code):**
 - Apple binaries (kernel, KDK kexts, frameworks): interface facts only (exported symbols, struct offsets, short
