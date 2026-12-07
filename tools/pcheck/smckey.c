@@ -2,7 +2,7 @@
 // Copyright (c) 2026 ownback and the Ryzentosh contributors.
 //
 // smckey: read SMC keys through AppleSMC's user client, read-only, and print each key's type, attributes, size, raw
-// bytes and (for sp78/spa5) the decoded value. For the RyzentoshCPU bench checks (tools/pcheck/p-checks.sh).
+// bytes and, for spXY types (sp78, spa5, ...), the decoded value. For the RyzentoshCPU bench checks (tools/pcheck/p-checks.sh).
 //
 // Interface facts (not code) from public SMC tools, e.g. VirtualSMC Tools/smcread (BSD-3-Clause): AppleSMC user
 // client, struct method selector 2, an 80-byte parameter block, command 9 = key info, command 5 = read bytes. The key
@@ -104,9 +104,14 @@ static int readKey(io_connect_t con, const char *name) {
 	for (uint32_t i = 0; i < info.size; i++)
 		snprintf(hex + 2 * i, 3, "%02x", out.bytes[i]);
 	printf("%s type=%s attr=0x%02x size=%u raw=%s", name, type, info.attributes, info.size, hex);
-	if (info.size == 2 && (!strcmp(type, "sp78") || !strcmp(type, "spa5"))) {
+	// spXY: signed fixed point, Y (hex) fraction bits (sp78, sp96, spa5, ...).
+	int fracBits = -1;
+	if (info.size == 2 && type[0] == 's' && type[1] == 'p') {
+		char y = type[3];
+		fracBits = (y >= '0' && y <= '9') ? y - '0' : (y >= 'a' && y <= 'f') ? y - 'a' + 10 : -1;
+	}
+	if (fracBits >= 0 && fracBits <= 15) {
 		int16_t code = (int16_t)(((uint16_t)out.bytes[0] << 8) | out.bytes[1]);
-		int fracBits = !strcmp(type, "sp78") ? 8 : 5;
 		printf(" value=%.3f", (double)code / (double)(1 << fracBits));
 		if (!strcmp(type, "sp78") && (uint16_t)code == 0x8000)
 			printf(" note=cant-be-read");

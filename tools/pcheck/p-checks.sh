@@ -30,7 +30,7 @@ info() { echo "INFO  $*"; }
 fcmp() { awk -v a="$1" -v b="$3" "BEGIN { exit !(a $2 b) }"; }
 
 echo "RyzentoshCPU v0.1 P-checks on $(sw_vers -productVersion) ($(sw_vers -buildVersion)), $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-BOOT=$(sysctl -n kern.boottime | sed -E 's/.*sec = ([0-9]+).*/\1/')
+BOOT=$(sysctl -n kern.boottime | sed -E 's/^\{ sec = ([0-9]+),.*/\1/')
 echo "boot: $(date -u -r "$BOOT" +%Y-%m-%dT%H:%M:%SZ), uptime $(( $(date +%s) - BOOT )) s"
 
 # --- P0: one boot, no panic -----------------------------------------------------------------------------------------
@@ -148,7 +148,7 @@ fi
 
 # --- Log lines from the kext ----------------------------------------------------------------------------------------
 info "kext log lines this boot:"
-log show --last boot --style compact --predicate 'eventMessage CONTAINS "RyzentoshCPU"' 2>/dev/null | grep "RyzentoshCPU" | sed 's/^/      /' | head -20
+log show --last boot --style compact --predicate 'eventMessage CONTAINS "RyzentoshCPU"' 2>/dev/null | grep "RyzentoshCPU: " | sed 's/^/      /' | head -20
 
 info "not covered here: P6 (no CPU time without readers; by design), P7 sleep/wake (N/A for 0.1: the firmware framebuffer blocks system sleep), P2b (post-0.1)"
 echo "summary: $FAILS failed"
