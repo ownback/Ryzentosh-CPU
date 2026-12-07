@@ -327,3 +327,184 @@ shadow and correct cap words; UTM/QEMU needs `kern.hv_support` (only RyzenHV's h
 6. How an AMD backend should set `hv_support_available` (not exported; xnu sets it from CPUID.VMX) without a
    workaround: needs an architect decision.
 7. QEMU hvf facts from public source; RyzenHV items marked PARTIAL above.
+
+## A0b (2026-12-07): callbacks, call sites, EPT on AMD, symbols, mitigations
+
+Read-only RE on the Dell with `llvm-objdump -d`/`llvm-nm -m` (LLVM 23) on E1 (AppleHV 3D8ED9BA-...) and E2 (KDK kernel
+1291D44A-..., equal to the bench `kern.uuid`). Kernel function names come from `kernel.dSYM` (E2d), because many
+callers are static. AppleHV offsets are file offsets; kernel addresses are unslid VMAs. External call targets in
+AppleHV were resolved from its extern relocations. No Apple bytes copied; pseudocode is paraphrased.
+
+### B1. AppleHVClient (E1): it does not exist, so the property is vestigial
+
+- AppleHV defines no `AppleHVClient` class: no symbol, no metaclass, and no `AppleHVClient` string in the binary. The
+  string occurs only in the Info.plist personality. The kernel has no such string either.
+- Vtable `AppleHV` (0x143c0) overrides only `free` (+0x90, 0x2cf0), `start` (+0x5c0, 0xf9b0) and `stop` (+0x5c8,
+  0x2d2c). `newUserClient` (+0x770 and +0x778) are extern relocations to `IOService::newUserClient`, i.e. inherited.
+  The default `IOService::newUserClient` reads `IOUserClientClass` and allocates the class by name, which fails, so
+  `IOServiceOpen` on AppleHV cannot succeed (the return code is the generic xnu path; not traced, **OPEN**, low value).
+- No externalMethod selectors and no open-time checks exist. All policy sits in task trap 0 (Q3).
+- Clients: HVF (E4) imports no IOKit at all. VZ (E5) uses `IOServiceOpen`, but its matching strings are USB, PCI,
+  HID and AES classes, never AppleHV. **Conclusion:** the HV API never needs a user client, so a replacement may keep
+  or drop the `IOUserClientClass` key. Keeping it gives the same observable result.
+
+### B2. Callback bodies (E1)
+
+| Callback (offset) | Does | Locks |
+|---|---|---|
+| `hv_callback_dispatch(target)` (0x6c86) | `VMPTRLD` vcpu+0x90 (VMCS PA). If `dr_mode` (vcpu+0x390) == 1: `save_host_load_guest_dr_state` (0x3ffc) | none |
+| `hv_callback_preempt` (0x6cb2) -> `preempt()` (0x409a) | `VMCLEAR` vcpu+0x90, plus the shadow VMCS vcpu+0xb8 if set. Clears the launched flag vcpu+0x385 (next entry uses VMLAUNCH). If `dr_mode` == 1: `save_guest_load_host_dr_state` (0x40e2) | none |
+| `hv_callback_thread_destroy` (0x6cbc) -> `thread_destroy()` (0x419e) | `VMCLEAR` VMCS and shadow; `vm->remove_vcpu(id)` (0x200e); `release()` (vtable +0x28) | `remove_vcpu` takes the VM IOLock (vm+0x2e0): clears slot vm+0x250[id], sets vm+0x40[id] = -1, decrements vm+0x258, clears the active bit vm+0x2d8 |
+| `hv_callback_volatile_state(target, state)` (0x6cc6) | Only `HV_DEBUG_STATE` (0): host DRs volatile (vcpu+0x38d = 1); `dr_mode = (vcpu+0x38e & 1) ? 2 : 0` | none; writes vCPU fields from whichever thread calls `thread_set_state` |
+| `hv_vmx_vm_t::hv_callback_task_destroy(target)` (0x1bf0) | If registered (vm+0x1c bit0): under the AppleHV lock `deregister_vm(get_id())`, `vm_free()`; then `release()` | AppleHV global IOLock (`_hv->lock`) |
+| suspend: `AppleHV::suspend_handler` (0x28ea) | Clock update (Q2), then each active VM `hv_vmx_vm_t::suspend(tsc)` (0x1fb2): atomically zeroes vm+0x2a0 (meaning **OPEN**). For each active vCPU, `hv_vmx_vcpu_t::suspend` (0x6068): unless TSC_RELATIVE (vcpu+0x18 bit1) or already suspended (vcpu+0x38c), it saves guest TSC = tsc + offset(vcpu+0x190) to vcpu+0x188, then marks the vCPU suspended | no lock taken (correct: runs with interrupts off, see B3) |
+
+- DR model: `dr_mode` 0 means guest DRs are not live (MOV-DR exits). 1 means a lazy swap at dispatch/preempt:
+  host DR0-3/6/7 go to vcpu+0x140..0x178 and guest DR0-3 come from rw+0xdc8..0xde0. Writes are skipped when the
+  value is unchanged; DR7 is restored only if != 0x400. On preempt the guest DRs are copied back to rw+0xdc8.., DR6
+  to rw+0xdf8 and vcpu+0x180, and ro+0xe8 bit0 is set. Mode 2 is used when the host thread owns DR state
+  (`validate_dr_state` 0x420c: mode = guest-DR-enabled ? 1 + host-volatile : 0).
+- **None of the callbacks touch FPU/XSAVE, MSRs or VMCS host-state fields.** Those are handled per entry inside
+  `run` (A0 Q5). Callbacks handle only VMCS currency (load/clear) and debug registers. SVM translation: dispatch and
+  preempt only need a DR swap (no per-CPU VMCS currency on AMD). The VMSAVE/VMLOAD host state and the per-CPU
+  host-save area are per entry. thread_destroy and task_destroy need lifetime handling only.
+
+### B3. Kernel call sites of `hv_callbacks` (E2, slot = `_hv_callbacks` 0xffffff8000dfce50 + 8*i)
+
+| Slot | Call site (dSYM name + offset) | Caller chain | Context | NULL check of slot |
+|---|---|---|---|---|
+| dispatch (+0x00) | `machine_switch_context+0xc3`, `machine_stack_handoff+0xa7` | `thread_invoke+0x4b8` / `stack_handoff+0x5` | Current CPU, during the context switch, after `fpu_switch_context` and `act_machine_switch_pcb`, before `Switch_context`. Interrupts and preemption disabled (splsched in `thread_invoke`, xnu sched_prim.c; not re-proved in the binary) | **no**: only `new_thread->hv_thread_target` (thread+0x6f0) != NULL is tested |
+| preempt (+0x08) | `machine_switch_context+0x22`, `machine_stack_handoff+0x19` | same | Same CPU, first action of the switch, before the FPU switch. Runs on **every** switch-out (block, yield, preemption) | no (target test only) |
+| suspend (+0x10) | `acpi_sleep_kernel+0x119`; also `hv_suspend` (0xffffff80003ffff0, tail jump, no callers) | platform sleep | Boot CPU. Before it: every other CPU forced off via `pmDispatch->exitHaltToOff` (+0x98) in a loop, `lapic_shutdown`, `kptimer_stop_curcpu`, `pmDispatch->pmTimerStateSave` (+0x80). Interrupts off per the xnu acpi.c contract (no `cli` inside this function, **OPEN** in the binary) | **no**: only `hv_callbacks_enabled` (static 0xffffff8000ebae40) == 1 |
+| thread_destroy (+0x18) | `machine_thread_destroy+0x1d`, then target cleared | `thread_deallocate_complete+0x1ca`, `thread_create_internal+0x3c2` (error path) | Any thread and CPU, preemptible (last reference drop) | no (target test only) |
+| task_destroy (+0x20) | `machine_task_terminate+0x23`, then task+0x5e8 cleared | `task_deallocate_internal+0x11a`, `task_complete_halt+0x5b` (exec) | Any thread, preemptible | no (task target test only) |
+| volatile_state (+0x28) | `set_debug_state64+0x5b`, arg `HV_DEBUG_STATE` | `machine_thread_set_state+0x1b8` (x86_DEBUG_STATE64, first allocation of `machine.ids`) | Thread doing `thread_set_state`; the target thread may be another one and may be running. Preemptible (after `zalloc`, before the pcb spinlock) | no (target test only) |
+| resume (+0x30) | `acpi_sleep_kernel+0x29f`; also `hv_resume` (no callers) | wake | Boot CPU after `init_fpu`/`xcpm_init`, before `IOCPURunPlatformActiveActions`; other CPUs still off | **yes**: `enabled && resume != NULL` |
+| memory_pressure (+0x38) | **no call site anywhere.** Only written by `hv_set_callbacks` (+0x28) and zeroed by `hv_release_callbacks` (+0x15; the 25G241 build also zeroes +0x38, unlike the public source) | - | - | n/a: NULL is safe |
+
+Consequences for a backend: dispatch, preempt, thread_destroy, task_destroy and volatile_state must be non-NULL once
+any thread or task target is set. suspend must be non-NULL whenever callbacks are registered. resume and
+memory_pressure may be NULL. `hv_set_callbacks` stores the struct only if not already enabled (mutex `hv_support_lck_mtx`).
+
+### B4. EPT pmap on AMD (E2): an SVM backend must never create one
+
+- `hv_ept_pmap_create` itself runs no VMX instruction (`pmap_create_options(..., 3)`). On AMD `pmap_init+0x490`
+  sees `vmx_hv_support() == 0`, skips MSR 0x48c and uses the default EPT PTE template 0x1e (no A/D).
+- The kernel's only INVEPT is static `invept` (0xffffff80003c66c0, INVEPT type 1, descriptor `{eptp, 0}`). Its only
+  user is `pmap_flush_tlbs` (0xffffff80003c5e30). On entry it tests `pmap+0x40` (pm_cr3). If 0 (an EPT pmap) it
+  jumps to +0x5f2 and calls `mp_cpus_call1(all CPUs, ASYNC, invept, pmap+0x60 eptp)` (+0x614), whatever the flush
+  options.
+- `pmap_flush_tlbs` callers: `pmap_enter_options` (3), `pmap_page_protect_options` (4), `pmap_protect_options`,
+  `pmap_remove_range_options`, `phys_attribute_clear`, `pmap_unnest`, `pmap_update_cache_attributes_locked`,
+  `pmap_map_bd`, and `pmap_destroy` (on the last reference, unconditional, `pmap_destroy+0x69`).
+- **Conclusion:** on AMD any remove, protect or replace of a mapping, or even destroying an empty EPT pmap (its
+  `vm_map` teardown), IPIs every CPU to INVEPT, which raises #UD -> panic. A backend that creates an EPT pmap is
+  unsafe. NPT tables must be backend-owned (A0 Q8 open item 5 stands).
+
+### B5. VMX state the kernel touches by itself (E2)
+
+- `vmx_cpu_init` (0xffffff80003ff460; from `cpu_start+0x69`, `cpu_machine_init+0x5f`): MSR 0x3a and CR4.VMXE only
+  if CPUID.1:ECX.VMX (bit 37). Otherwise it just sets the per-CPU `specs` flags (+0x1548, +0x154c = 0). Inert on AMD.
+- `vmx_suspend` (0xffffff80003ff910; from `processor_offline+0xad`, `machine_processor_shutdown+0x13`,
+  `acpi_hibernate+0x1d2`): returns if `vmx_use_count == 0` or per-CPU `vmx_on` (+0x1550) != 1. Inert without
+  `host_vmxon`.
+- `vmx_resume` (0xffffff80003ff970; from `do_init_slave+0xac`, `acpi_sleep_kernel+0x206`): MSR 0x3a and CR4 only
+  under CPUID.VMX; VMXON only if `vmx_use_count != 0`. Inert on AMD.
+- `host_vmxon` (0xffffff80003ff550) on AMD returns 1 (VMX_UNSUPPORTED) before any VMXON: it scans per-CPU
+  `vmx_present` (+0x154c, 0 on AMD). An SVM backend must not call it.
+- Every VMX/SVM opcode in the kernel: `__vmxon`/`__vmxoff` (above only); `invept` (B4); `vmread` in
+  `dtrace_getvmreg` (only from `dtrace_dif_variable` for a DTrace `vmregs[]` read, fault-tolerant per xnu
+  dtrace_isa.c, not checked in the binary); `vmcall` in `hvg_hcall_*`, `hw_lck_ticket_unlock_kick_pv`,
+  `sysctl_get_bootsessionuuid`, `dtrace_livedump`, gated by `hvg_is_hcall_available` (CPUID hypervisor bit) or by
+  paravirt-lock enablement. None run unprompted on bare-metal AMD. No SVM opcodes at all.
+- `hv_support_available` is written once, in `kernel_bootstrap_thread+0x4b5` (inlined `hv_support_init`) from
+  `vmx_hv_support()` (CPUID.VMX && 0x480 bit55 && 0x48e/0x48b checks). It stays 0 on AMD.
+
+### B6. Symbols and KPIs
+
+| Symbol | Kernel nlist (E2) |
+|---|---|
+| `_hv_support_available` 0xffffff8000e296d0, `_hv_disable` 0xffffff8000e296d4, `_pmDispatch` 0xffffff8000e01ba8, `_pmInitDone` 0xffffff8000e01bb0, `_hv_callbacks` 0xffffff8000dfce50 | all `(__DATA,__common) external` |
+| `_hv_get_support`, `_hv_set_traps`, `_hv_set_callbacks`, `_hv_release_traps`, `_hv_release_callbacks`, `_mp_cpus_call`, `_mp_cpus_kick`, `_vm_fault`, `_pmap_find_phys`, `_cpu_number`, `_thread_call_allocate_with_options`/`_enter_delayed`/`_cancel_wait`/`_free`, `_thread_set_no_smt`, `_sysctl_register_oid` | `(__TEXT,__text) external`; `_sysctl__kern_children` `(__DATA_CONST,__const) external` |
+
+- "external" in the kernel nlist is not KPI export; the symbol sets decide that. **The KDK System.kext symbol sets
+  are not on the Dell** (`temp/cpu-re` holds only kernel, dSYM, AppleHV, IOPlatformPluginFamily). The set-level
+  facts in A0 Q8 (E6, read on the Mac) stand: Private has `hv_*`, `mp_cpus_call/kick`, `vm_fault`,
+  `thread_set_no_smt`, `hv_disable`; Unsupported has `pmap_find_phys`. **OPEN:** the set for `_cpu_number` and
+  `_thread_call_*` (expected Unsupported and Mach), and whether `_hv_support_available`, `_pmDispatch` and
+  `_pmInitDone` are in any set (A0 says `hv_support_available` is not). Check with `nm` on the Mac's
+  `/System/Library/Extensions/System.kext/PlugIns/{Private,Unsupported,Mach,BSDKernel}.kext`, or with the public
+  xnu `config/{Private,Unsupported,Mach,BSDKernel}.exports` (not fetched).
+- Proof by linkage: AppleHV (libraries bsd, iokit, libkern, mach, private, unsupported 14.0, sandbox 300.0)
+  imports `cpu_number`, `thread_call_allocate_with_options`, `thread_call_cancel_wait`,
+  `thread_call_enter_delayed`, `thread_call_free`, `mp_cpus_call`, `mp_cpus_kick`, `mp_rendezvous_no_intrs`,
+  `vm_fault`, `hv_release_traps`, `hv_release_callbacks`, `hv_get_volatile_state`, `hv_ast_pending`,
+  `thread_set_no_smt`, `tsc_get_info`, `cpuid_features`, `cpuid_info`. Each therefore resolves in that union. Not
+  imported: `hv_get_support`, `pmap_find_phys`, `mp_cpus_call1`.
+- `kern.hv` sysctl: AppleHV defines its own node `_sysctl__kern_hv` (0x16220) with parent `sysctl__kern_children`
+  (extern reloc at 0x16220), children lists `_sysctl__kern_hv_children` and `_hv_clock_children`. It registers each
+  OID with `sysctl_register_oid` (0x2ca2..), removes them with `sysctl_unregister_oid`, and uses the handlers
+  `sysctl_handle_int`/`_quad`. Imports: `_sysctl__kern_children`, `_sysctl_register_oid`, `_sysctl_unregister_oid`,
+  `_sysctl_handle_int`, `_sysctl_handle_quad` (bsd KPI per xnu BSDKernel.exports, set not verified here). The kernel
+  has no `kern.hv` node of its own, so the kext name is free once AppleHV is absent. It does have
+  `kern.hv_support`, `kern.hv_disable` (`_sysctl__kern_hv_disable` 0xffffff8000f083c8), `kern.hv_vmm_present` and
+  `kern.hvg.*`.
+
+### B7. Mitigations (E1)
+
+`AppleHV::init_mitigations` (0x2bd2) reads CPUID.7.0:EDX:
+
+| Bit | Supported if | Effect (where) |
+|---|---|---|
+| 0x01 | EDX[28] L1D_FLUSH, and not ARCH_CAPABILITIES (0x10a) bit3 SKIP_L1DFL_VMENTRY | VM-entry MSR-load entry `IA32_FLUSH_CMD (0x10b) = 1`: **L1D flush on every VM entry** (L1TF) (`init_msrs_for_mitigations` 0x6b44) |
+| 0x02 | EDX[26] IBRS/IBPB | VM-exit MSR-load `IA32_PRED_CMD (0x49) = 1`: **IBPB on every VM exit** (0x6c11) |
+| 0x04 | EDX[27] STIBP | Guest-entry `SPEC_CTRL (0x48) = host \| STIBP(bit1)`; the exit load restores host & ~bit (0x6b81) |
+| 0x08 | EDX[26] IBRS/IBPB | Same with `IBRS (bit0)` while in the guest. **Off by default:** the boot-arg default 0x3f masks bit 3 out (`& ~8`) |
+| 0x10 | ARCH_CAPABILITIES bit1 IBRS_ALL (enhanced IBRS) | **informational only:** never consumed per VM. Cleared by the 0x2f client mask and ignored by the disable-entitlement check |
+| 0x20 | always | `thread_set_no_smt(true)` on the vCPU thread in `init_with_options` (0x10d34): **no SMT sibling co-scheduling** |
+
+- Global `hv_vmx_mitigations` = boot-arg `hv_migs` (default 0x3f -> supported & ~0x8) & supported. A negative
+  boot-arg value skips the supported mask. `hv_vmx_supported_mitigations` = detected | 0x20. No MDS/VERW or RSB bit
+  exists. Per-VM copy at vm+0x2a8 (A0 Q3).
+- AMD mapping (design note, not Apple behaviour): CPUID.7 EDX[26..29] are Intel-only, so AppleHV logic on AMD would
+  give supported = 0x20. AMD exposes IBPB/STIBP/IBRS in CPUID 0x80000008 EBX. A backend must decide its own
+  supported mask (architect).
+
+### B8. `hv_disable` and `thread_set_no_smt` (E1)
+
+- `hv_disable`: one GOT slot (0x14028), one reader: `TASK_TRAP_vm_create` 0x8cb. After the entitlement policy it
+  returns HV_DENIED 0xfae94007 if nonzero (A0 Q3). The kernel exposes it as `kern.hv_disable`.
+- `thread_set_no_smt`: one call, `hv_vmx_vcpu_t::init_with_options` 0x10d34, argument 1, when vm+0x2a8 & 0x20,
+  on the creating (vCPU) thread right after `init_vmcs`.
+
+### B9. `vmx_cap_constraints` semantics (resolves A0 open item 3)
+
+`restrict_capabilities` (0x1b48)(out, true_msr, legacy_msr, c). With hi = c>>32 and lo = (u32)c, per bit:
+- in hi and lo: hardware value kept (client-configurable);
+- in hi only: allowed0 |= bit (**forced 1**);
+- in neither: pinned to the legacy MSR default-1 value (pin/proc/exit/entry). For proc2 (inline at 0xf56d) the bit
+  is forced 0. In every word lo is a subset of hi.
+- It fails (vm_create HV_ERROR) if the result has allowed0 & ~allowed1. On the CPU models in
+  `ERRATA_preemption_timer` (0x13da, CPUID.1 signature>>4 in {0x106a, 0x106e, 0x2065, 0x206e}: Nehalem/Westmere) pin bit 6
+  and exit bit 22 (preemption timer) are masked first.
+
+| Word (MSR) | forced 1 | configurable |
+|---|---|---|
+| pin (0x481/0x48d) | 0 ext-int exit, 3 NMI exit, 5 virtual NMI (+ legacy default1 bits 1,2,4) | 6 preemption timer |
+| proc (0x482/0x48e) | 3 TSC offset, 11 RDPMC exit, 24 uncond. I/O exit, 28 MSR bitmaps, 31 secondary | 2,7,9,10,12,15,16,19-23,27,29,30 |
+| proc2 (0x48b) | 1 EPT, 5 VPID, 7 unrestricted guest | 0,2,3,6,8,10,11,12,14,16,20,22,25 |
+| exit (0x483/0x48f) | 2 save debug, 9 host 64-bit, 21 load EFER | 12 load PERF_GLOBAL_CTRL, 20 save EFER, 22 save preemption timer |
+| entry (0x484/0x490) | 2 load debug, 15 load EFER | 9 IA-32e guest, 13 load PERF_GLOBAL_CTRL |
+
+**Correction to Q5:** `vcpu_if_config` +0x28..+0x48 is pin, proc, proc2, **entry (+0x40), exit (+0x48)**, matching
+the HV_VMX_CAP index order (static_init 0xf65d..0xf69c). The internal `vmx_capabilities`/constraints arrays use the
+order pin, proc, proc2, exit, entry.
+
+### A0b open items
+
+1. Interrupt state at the suspend call site: no `cli` in `acpi_sleep_kernel`; check its caller in the binary.
+2. KPI set membership of `cpu_number`, `thread_call_*`, `sysctl_*`, and confirm that `hv_support_available`,
+   `pmDispatch` and `pmInitDone` are not exported (needs the Mac symbol sets or the public xnu `config/*.exports`).
+3. Meaning of vm+0x2a0 (zeroed at suspend) and vcpu+0x188 consumer on resume (expected: TSC offset re-base on next run).
+4. Exact `IOService::newUserClient` failure code when `IOUserClientClass` names a missing class (does not matter
+   for parity).
