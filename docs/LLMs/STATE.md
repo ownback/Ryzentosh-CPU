@@ -1,37 +1,69 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 evening by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/b0-vecload`.
+Updated: 2026-12-07 evening by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `ci/pcheck-build` (handoff).
 
 ## Phase
-**Phase 2: B0 done, A0 (RE) running** (brief from the Root Orchestrator 2026-12-07: CPU before GPU; track A hypervisor, track B power
-management). v0.1 is done: PR #2 merged 2026-12-07 05:10Z (205e641, squash), rc1 live on the bench, 12h27 soak clean.
+**Phase 2, handoff (2026-12-07 ~20:00Z).** This Lead ran as a delegated child of the control-plane thread by mistake;
+the Orchestrator replaces it with a top-level CPU Lead thread in the Ryzentosh-CPU project. Everything below is the
+complete state; nothing lives only in chat.
 
-## Phase 2 (in flight)
-- **Plan:** [PHASE2-PLAN.md](PHASE2-PLAN.md), merged as CPU#3 (0a5d175), all accepted by the Orchestrator. Recommended order: **B first** (B0 measurement tooling, then B1 C-states
-  through `pmKextRegister`), A's RE (A0) in parallel, A's code after B1's candidate boot.
-- **Findings:** [F-0002](FINDINGS.md) (RyzenHV native mode = Apple's `hv_support_kext` path; its extras are
-  workarounds) and [F-0003](FINDINGS.md) (the PM interface on 25G241, XCPM off, no x86 favoured-core scheduling, survey
-  and licences of the AMD PM projects, clean-room boundary).
-- **Bridge task 0008** is committed on control-plane main (2ebf80b); Part B is pre-approved. The Orchestrator schedules
-  the Omarchy boot and collects the outbox.
-- **B0 done** ([F-0004](FINDINGS.md)): `tools/pcheck/vecload.c` + `b0-measure.sh`. Idle 28.3 W / 48 °C; AVX-512
-  load about 105 W, AVX2 about 112 W, both about 4.8 GHz all-core, 78 °C. Below the 162 W PPT; Linux comparison in 0008.
-  **Bench session 2026-12-07 19:07–19:17Z** (read-only, as the user; three load runs of 60 s), bench /tmp cleaned.
-- **A0 running:** a reverse-engineer subagent (claude-opus-5-5) on AppleHV's trap ABI and client policy and on
-  Hypervisor/Virtualization.framework, output `docs/LLMs/re/A0-applehv-hvf-abi.md`.
-- **Bench use:** read-only, approved by the Orchestrator 2026-12-07. The KDK kernel/dSYM, AppleHV.kext and
-  IOPlatformPluginFamily.kext are copied to the Dell's gitignored `~/Projects/Ryzentosh/temp/cpu-re/`, never committed.
-  Bench /tmp is clean.
+## Merged
+- **CPU#2** (205e641): v0.1 (TCXc/PCPT sensors + MCE block). rc1 live on the bench, 12h27 soak clean.
+- **CPU#3** (0a5d175): [PHASE2-PLAN.md](PHASE2-PLAN.md), FINDINGS F-0002 (RyzenHV = Apple's `hv_support_kext` path,
+  its extras are workarounds) and F-0003 (PM interface on 25G241, XCPM off, idle = `hlt`, no x86 favoured-core
+  scheduler, survey + licences of AMD PM projects, clean-room boundary). All accepted by the Orchestrator: **B first,
+  A0 in parallel, X3D CCD steering dropped for parity.**
+- **CPU#4** (2775e28): B0, `tools/pcheck/vecload.c` + `b0-measure.sh`, FINDINGS F-0004 (idle 28.3 W / 48 °C; 24-thread
+  AVX-512 about 105 W, AVX2 about 112 W, both about 4.8 GHz all-core, 78 °C, below the 162 W PPT).
 
-## Next step
-1. Merge the B0 PR.
-2. A0 result → commit the RE notes, then ADR-0004 draft (A1/A2), with the parity-vs-workaround argument for taking
-   AppleHV's match category and writing `hv_support_available` (Orchestrator: reviewer must rule on it).
-3. ADR-0002 (B1 C-states) once 0008 returns `_CST`; its review before any candidate.
-4. Still open from v0.1: the kext's `os_log` lines missing from `log show --last boot`.
+## Open PR
+- **CPU#5** `ci/pcheck-build`: `make pcheck` (smckey/cpufreq/vecload for x86_64, -Werror -Wshadow) in `tools/ci.sh`,
+  `bash -n` on the scripts, this handoff STATE and the A0 RE notes. Bench build with the same flags: clean.
+  **GitHub Actions creates no runs** in this repo after 19:04:52Z (account-level hold, the Orchestrator is taking it to
+  the owner); the Orchestrator merges on a CI run or on the bench evidence.
 
-## Blockers
-None. Bridge 0008 gates B1's design (the `_CST` entry method).
+## A0 (hypervisor RE) status
+- A reverse-engineer subagent (claude-opus-5-5) worked on AppleHV's trap tables, callbacks, client policy, commpage,
+  shared vCPU state, Hypervisor.framework's checks and Virtualization.framework's needs. It was stopped at the handoff;
+  its notes, with OPEN items marked, are in [re/A0-applehv-hvf-abi.md](re/A0-applehv-hvf-abi.md).
+- Inputs (Dell, gitignored, never commit): `~/Projects/Ryzentosh/temp/cpu-re/` holds the KDK 25G241 `kernel` +
+  `kernel.dSYM`, `AppleHV.kext`, `IOPlatformPluginFamily.kext`, xnu `pmCPU.{c,h}` / `hv_support_kext.{c,h}`, and
+  anything A0 extracted.
+
+## Next steps (Orchestrator-approved order)
+1. Merge CPU#5.
+2. **ADR-0004 (A1/A2, SVM backend)** from A0: PlugIn `RyzentoshCPUHV.kext` taking IOMatchCategory "AppleHV" on
+   IOResources above AppleHV's score 0; traps/callbacks registered once at start; lazy SVME per CPU; AppleHV's client
+   policy; RyzenHV's MIT core after a license-auditor pass; AppleHV's extra traps (addrspace, io notifiers, MSI,
+   in-kernel APIC) for VZ. **The Orchestrator requires the ADR to argue, for the reviewer to rule on, whether taking
+   AppleHV's match category and writing the unexported `hv_support_available` through its symbol is a parity path
+   or a workaround.**
+3. **ADR-0002 (B1, C-states via `pmKextRegister`)** once bridge 0008 returns (`_CST` entry method, idle W all-states vs
+   C1-only, ARAT). Bridge 0008 is committed on control-plane main (2ebf80b), Part B pre-approved; the Omarchy boot
+   waits on the owner, and the Orchestrator passes the outbox. ADR review before any candidate; the Orchestrator
+   schedules candidate boots under the EFI lock.
+4. Then B2 (CPPC/EPP), B3 (topology, fewer AMD_Vanilla cache patches, per-CCD keys), the SMU single-owner interface
+   for RyzentoshGPU.
+
+## Open questions
+- Is `pmDispatch` NULL at run time on this machine (expected: `xcpm_mode` 0)? B1 must read it via its symbol and
+  refuse otherwise (`pmKextRegister` panics on re-registration).
+- Is SVM enabled in the BIOS (VM_CR.SVMDIS, bridge 0008)? A needs it.
+- Why does the package stop at about 112 W / 4.8 GHz under vector load (TDC/EDC or X3D cap)? Linux comparison in 0008.
+- Which AppleHV traps/APIC options does Virtualization.framework need on x86 (A0 OPEN items)?
+- From v0.1: the kext's `os_log` lines don't show in `log show --last boot`.
+
+## Bench access notes
+- `ssh -o HostKeyAlias=10.0.0.64 -i ~/.ssh/ryzentosh_mac ryzentosh@100.116.172.65` (Tailscale); never `ryzentosh-mac`
+  (the owner's daily). `/usr/bin/log` (`log` is a zsh function there); zsh does not word-split `$VAR`.
+- Read-only plus running our tools as the user is approved; load runs ≤ 2 min; note bench sessions here; no sudo,
+  kextload, reboots or writes outside /tmp without asking the Orchestrator; clean /tmp afterwards. Apple binaries stay
+  in the Dell's gitignored `temp/`, findings quote symbols/offsets only, redact identity from ioreg/sysctl output.
+- Sessions so far (2026-12-07): ~19:00Z KDK/ioreg/sysctl reads; 19:07–19:17Z B0 runs; ~19:40Z pcheck build check.
+  Bench /tmp clean after each.
+
+Models used this phase: claude-opus-5-5/high (Lead), claude-sonnet-5-5/medium (web-researcher survey),
+claude-opus-5-5 (reverse-engineer A0).
 
 ## v0.1 record
 ### rc1
