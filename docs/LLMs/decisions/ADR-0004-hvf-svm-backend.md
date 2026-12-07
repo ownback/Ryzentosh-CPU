@@ -71,7 +71,9 @@ A real Intel Mac whose CPU has VT-x with EPT and unrestricted guest (every Intel
    `VZErrorInvalidVirtualMachineConfiguration` otherwise, in the app's process, before the VZ XPC service starts (A0c
    Q1). So with 0 no VZ guest can start at all. macOS reads it at boot too: `remoted` decides once per process whether
    to set up its virtual-machine device from it (§3.2.1). libvirt's HVF probe reads it, and Docker's user docs name it
-   as the check; RyzenHV's author found QEMU builds and Parallels refusing without it (NATIVE.md).
+   as the check; RyzenHV's author found QEMU builds and Parallels refusing without it (NATIVE.md). UTM's QEMU
+   backend reports "Virtualisation is not supported" until it reads 1 (RyzenHV issue 4,
+   OverlordDev/ryzen-hypervisor.framework#4, resolved by setting it).
    Hypervisor.framework itself never reads it, and current QEMU master calls `hv_vm_create` directly
    (`target/i386/hvf/hvf.c`, verified by a direct fetch of QEMU master on 2026-12-07).
 2. **Unmodified Hypervisor.framework works** for clients that pass AppleHV's policy (§4.12): VM/vCPU lifecycle,
@@ -82,12 +84,23 @@ A real Intel Mac whose CPU has VT-x with EPT and unrestricted guest (every Intel
    the 0x118-byte create info, the shared RW/RO vCPU regions with Apple's offsets, the clock commpage, `kern.hv.*`.
 4. **Unentitled or disabled use is refused** (HV_DENIED), and a VM's resources go away when its task exits.
 5. **Virtualization.framework Linux guests run**, QEMU/UTM `-accel hvf` runs a Linux guest, Docker Desktop's VZ
-   backend runs.
+   backend runs, **at a speed a Mac user would accept** (T15). "Boots" isn't enough. One user report of Docker on a
+   5900X under RyzenHV calls the performance "abysmal" (r/Ryzentosh, via the #15 survey, ownback/Ryzentosh#16).
 6. VMs survive system sleep/wake.
 
 Out of reach for hardware reasons (F-0002, hardware locked): apps that refuse a non-Intel CPUID before they ever call
 the API (HyperKit, Parallels, VMware). Making them work would mean patching them, which is a workaround. They stay
 unsupported and the matrix says so.
+
+User reports confirm that cost on this macOS build (r/Ryzentosh threads 1xiafzq, 1xjh342 and 1xioa07, read by the #15
+survey; notes in ownback/Ryzentosh#16):
+- On 25G241 (a 5900XT as MacPro7,1), Parallels 26.5.0 runs Windows 11 only with RyzenHV's kext-plus-shim mode. That
+  needs the boot-args `rhv_enable_svm=1 rhv_allow_users=1 amfi_get_out_of_my_way=0x1` and patches the author makes
+  per app. "The Parallels patches only match build 57613."
+- Turning AMFI off breaks DRM playback (Netflix is named). Turning it back on loses the hypervisor.
+
+This backend patches no client, so AMFI stays on. The native path is the only one that keeps both DRM and the
+hypervisor (F-0002).
 
 ## 3. The two questions for the reviewer
 
@@ -945,9 +958,17 @@ both names in the notice.
   and `:1459-1530`). Paths below are under `kext/Source/` unless stated.
 
   **What they confirm.** The `hv_support_kext` path carries VZ, Docker Desktop, Lima, UTM and QEMU on AMD. This is
-  self-reported, on Zen 2 only. amdhv records counters, e.g. a 32-minute, 6-vCPU VZ guest with 36.7 M exits
-  (`docs/COMPATIBILITY_CHECKLIST.md:385`). AMDVirt's results are statements (`docs/TESTING.md`). Neither covers Zen 4
-  or 26.7.1.
+  self-reported, on Zen 2 only. More user reports, none reproduced here (r/Ryzentosh, via the #15 survey,
+  ownback/Ryzentosh#16):
+  - amdhv's author (2026-11-21) lists VZ working natively, plus Docker Desktop 4.100, Colima, Kiri, VirtualBox
+    7.2.22, the Android emulator and QEMU hvf. VirtualBox 7 uses Hypervisor.framework (NEM). Whether it needs the
+    in-kernel APIC, which amdhv only offers behind a boot-arg, decides whether it's an A1 or an A2 client (§5).
+  - The one Zen 4 report is a 7700X (Raphael, like the bench's CPU) on 26.7.2. It ran the Android emulator on
+    RyzenHV "with several tweaks", which aren't described.
+
+  amdhv records counters, e.g. a 32-minute, 6-vCPU VZ guest with 36.7 M exits, 30.5 M of them nested page faults
+  (`docs/COMPATIBILITY_CHECKLIST.md:385`). AMDVirt's results are statements (`docs/TESTING.md`). Neither fork covers
+  Zen 4 or 26.7.1.
 
   **What they change here.** §3.2: their in-kernel decode, with our bounds check added and AMDVirt's repeated store
   removed, is option A (their form is F).
@@ -1080,6 +1101,7 @@ sandbox library), plus a read-only check that the build's KDK still has the §3.
 | T12 | SMP migration stress: 8 vCPU threads unpinned across all 24 CPUs for 10 minutes while another thread maps, unmaps and protects | no stale-translation access (guest-side checksums), no panic |
 | T13 | SVM-off fallback: a test build whose `probe()` declines | AppleHV attaches as today, `kern.hv_support` 0, nothing else changes |
 | T14 | `EFER.SVME` clear on every CPU with no VM: a read-only diagnostic sysctl counts the CPUs with SVME set | 0 after boot and after the last VM exits |
+| T15 | Speed, after T5/T6 pass (§2 item 5). One Linux guest image, the same vCPU count and RAM, run under VZ on the bench and under Linux KVM on the same machine (a bridge task). Workloads: CPU-bound (a kernel build); memory-bound (a large `memcpy`/page-touch run, which exercises lazy pinning); exit-heavy (`docker build` of a fixed Dockerfile with Docker Engine inside the same guest, so disk and network go through virtio). Recorded from AppleHV's kdebug codes (§4.1): exits per second by reason, nested page faults, and mean host cycles per exit. KVM is the closest reference we can run, since no Intel Mac is available. | CPU-bound within 10% of KVM. The other two are recorded against KVM; a gap above 2× is analysed by exit reason and fixed or explained before A1 ships |
 
 ## 10. Rollback
 
@@ -1251,6 +1273,18 @@ read only) before using it:
   (`core/Frontend.cpp:119`) agrees.
 - AMDVirt's lazy pinning (`kext/Source/Vm.cpp:84-124`: 2 MiB chunks, a global limit of half of RAM, clock eviction)
   is the model §4.7's lazy pinning already follows. Its eviction stays a reference for A3.
+
+### Field reports (the #15 survey's read of r/Ryzentosh, 2026-12-07, after CPU#6 merged)
+
+Evidence and one test, no design change:
+- §2 item 1: UTM's QEMU backend refuses while `kern.hv_support` is 0 (RyzenHV issue 4, read by the Lead).
+- §2 item 5: the guests must also run at usable speed, so T15 is new. It compares against KVM on the same machine, and
+  CPU-bound work must be within 10% of KVM.
+- §2: Parallels on 25G241 needs RyzenHV's shim, `amfi_get_out_of_my_way` and build-locked patches. AMFI off breaks
+  DRM, so a native backend with AMFI on is the only path that keeps both (F-0002).
+- §7: amdhv's author's list of working clients (VirtualBox 7.2.22 among them, a possible A2 client) and a Zen 4 report
+  (7700X, 26.7.2, RyzenHV with undescribed tweaks).
+These are user reports and nothing was reproduced. They change no section the reviewer approved; T15 adds a test.
 
 Models: design by claude-opus-5-5/max (Lead); RE by claude-opus-5-5/high (reverse-engineer ×2) and by the Lead (the
 §3.2.1 evidence, the CPUID dump, revision 2's and 3's 25G241 facts); web facts by claude-haiku-5-5/medium

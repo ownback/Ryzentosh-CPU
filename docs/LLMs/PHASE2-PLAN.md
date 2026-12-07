@@ -73,6 +73,9 @@ A's hardest targets (Virtualization.framework, UTM) need RE that nobody has done
   3. QEMU/UTM with `-accel hvf` boots a Linux guest.
   4. A VZ Linux guest boots.
   5. Docker Desktop with its VZ backend runs.
+  6. Speed (ADR-0004 T15): the same Linux guest under VZ and under Linux KVM on this machine. CPU-bound work must be
+     within 10% of KVM; memory- and exit-heavy work is recorded against KVM, and a gap above 2× is explained or
+     fixed. One user report calls Docker under RyzenHV "abysmal", so a boot alone doesn't pass.
   - Apps that refuse a non-Intel CPUID (HyperKit, Parallels) stay unsupported (F-0002).
 
 ## Bridge tasks
