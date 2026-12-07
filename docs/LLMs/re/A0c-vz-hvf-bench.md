@@ -64,8 +64,8 @@ if sysctl failed || v == 0 -> populate_virtualization_support_error_if_needed(0,
 | Where | Image | Use |
 |---|---|---|
 | cache `.03` 0x7ffb19ab2aec | Virtualization.framework | isSupported + validateWithError (above) |
-| cache `.01` 0x7ff91240d199 | PrivateFrameworks/Install.framework/Frameworks/DistributionKit.framework | **OPEN** (probably the installer-script sysctl allowlist) |
-| on disk | `/usr/libexec/remoted` | **OPEN** |
+| cache `.01` 0x7ff91240d199 | PrivateFrameworks/Install.framework/Frameworks/DistributionKit.framework | not analysed: installer framework, not a boot reader (Open 3) |
+| on disk | `/usr/libexec/remoted` | reader at boot, closed (Open 3) |
 | on disk | VZ XPC `.sb` sandbox profile | sysctl-read allow |
 
 Hypervisor.framework: no string, no sysctl import (C2, as A0 found). Live values on the bench: `kern.hv_support: 0`,
@@ -191,10 +191,23 @@ unsupported/private 14.0.0 and `com.apple.security.sandbox` 300.0.
    validate entitlement branch (PARTIAL; needs a live process or a cache extractor).
 2. Bit mapping of `VirtualizationEntitlements` (PARTIAL).
 3. Why DistributionKit, `remoted` and AppleVirtualPlatformIdentity reference `kern.hv_support` /
-   `com.apple.private.hypervisor` (OPEN; probably irrelevant to the backend).
+   `com.apple.private.hypervisor`:
+   - `remoted`: **CLOSED** (2026-12-07, Lead, disassembly of its 25G241 x86_64 slice, copied from the bench). It is a
+     LaunchDaemon with KeepAlive true and ProcessType Interactive (`com.apple.remoted.plist`).
+     `sysctlbyname("kern.hv_support")` at 0x10003c3fb, in the function at 0x10003c3de, runs in a block (literal at
+     0x1000645d0) passed to `dispatch_once` (stub 0x10004e639), so it reads once per process. It caches `value != 0`,
+     ORed with a second check at 0x10003a68d, in the flag at 0x10006e340, which gates the log line "initializing
+     virtualmachine device" and that device's setup. Outside a VM guest that line means it read 1. It is the first
+     reader at boot ([ADR-0004 §3.2.1](../decisions/ADR-0004-hvf-svm-backend.md)).
+   - DistributionKit: not analysed. It is an installer framework, not a boot reader.
+   - AppleVirtualPlatformIdentity and `com.apple.private.hypervisor`: still OPEN, and irrelevant to the backend (the
+     entitlement is unused on x86, see above).
 4. VZ XPC error built on `hv_vm_create` failure (PARTIAL).
 
 ## Bench sessions (UTC)
 
 2026-12-07 19:35:35Z – 19:46:55Z (ssh, read-only; `/tmp/a0c` created and removed). SDK headers and nothing else were
 copied to `~/Projects/Ryzentosh/temp/cpu-re/a0c/sdk-hv/` (gitignored).
+
+2026-12-07 20:02Z – 20:22Z (Lead, ssh, read-only): `ioreg`, `log` and `nm` reads. `/usr/libexec/remoted` and the KDK's
+IOPCIFamily binary were copied to the control plane's gitignored `temp/cpu-re/`; `/tmp` cleaned.

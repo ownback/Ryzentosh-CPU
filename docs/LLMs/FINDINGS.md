@@ -154,7 +154,7 @@ Hypervisor.framework and its clients work, or does it ship a replacement framewo
 `reuse: copy`). Its shim mode, client patching, per-process special cases, the code-decoding `hv_support` write, the
 LaunchDaemon and the run-time eviction of AppleHV are **not** taken over.
 
-The parity-way replacements (to be decided in ADR-0002):
+The parity-way replacements (to be decided in ADR-0004):
 - **Stop AppleHV from starting** with a personality in its IOMatchCategory "AppleHV" on IOResources at a higher probe
   score, the same mechanism as the v0.1 MCE block.
 - **Register the traps once at start.**

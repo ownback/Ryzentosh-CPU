@@ -1,13 +1,18 @@
 # ADR-0004: Hypervisor.framework on AMD SVM: RyzentoshCPUHV on Apple's `hv_support_kext` path (A1/A2)
 
-- Status: **proposed**. §3 needs a parity ruling by the reviewer (a different model: claude-fable-5-2) before any
-  code. Accepted after that review and the A1 candidate boot.
+- Status: **Proposed; revised after Fable review 1 (2026-12-07).** Review 1 (claude-fable-5-2/high) requested changes
+  (blocking B1–B3, should-fix S1–S10, nits) and ruled on §3. The rulings and their conditions are in §12. Next: the
+  reviewer's re-check of this revision. Accepted after that and the A1 candidate boot.
 - Date: 2026-12-07
-- Deciders: Ryzentosh-CPU Lead (claude-opus-5-5/max), Root Orchestrator. Parity ruling on §3: the reviewer.
+- Deciders: Ryzentosh-CPU Lead (claude-opus-5-5/max), Root Orchestrator. Parity rulings on §3: the reviewer (§12).
 - Issue: ownback/Ryzentosh#14, track A. Plan: [PHASE2-PLAN.md](../PHASE2-PLAN.md) (A1/A2).
 - Evidence: [F-0002](../FINDINGS.md), [A0/A0b](../re/A0-applehv-hvf-abi.md) (kernel + AppleHV),
   [A0c](../re/A0c-vz-hvf-bench.md) (frameworks on the bench),
   [kern.hv_support consumers](../../Research/notes/2026-12-07-kern-hv-support-consumers.md) (web, cited).
+  For §3.2.1: Lilu's `kern_start.cpp`/`kern_api.hpp` (`repositories/Lilu`), the 25G241 kernel, the KDK's IOPCIFamily
+  binary and `/usr/libexec/remoted` (disassembly; binaries in the control plane's gitignored `temp/cpu-re/`), the
+  public IOPCIFamily and xnu sources, and the bench boot log of 2026-12-07. For §4.2 and §4.13: the bench's native
+  CPUID (read-only `tools/pcheck/cpuidump`, 2026-12-07 20:30Z).
 - Order: A1 code starts after B1 (ADR-0002) has passed its candidate boot. One EFI change at a time.
 
 ## 1. Context
@@ -46,12 +51,15 @@ A real Intel Mac whose CPU has VT-x with EPT and unrestricted guest (every Intel
    depends on it: `+[VZVirtualMachine isSupported]` is true only if `sysctlbyname("kern.hv_support")` returns non-zero,
    and `-[VZVirtualMachineConfiguration validateWithError:]` repeats the check and fails every configuration with
    `VZErrorInvalidVirtualMachineConfiguration` otherwise, in the app's process, before the VZ XPC service starts (A0c
-   Q1). So with 0 no VZ guest can start at all. libvirt's HVF probe and Docker's diagnostics read it too; RyzenHV's
-   author found QEMU builds and Parallels refusing without it (NATIVE.md). Hypervisor.framework itself never reads it,
-   and current QEMU master calls `hv_vm_create` directly (`target/i386/hvf/hvf.c`).
+   Q1). So with 0 no VZ guest can start at all. macOS reads it at boot too: `remoted` decides once per process whether
+   to set up its virtual-machine device from it (§3.2.1). libvirt's HVF probe reads it, and Docker's user docs name it
+   as the check; RyzenHV's author found QEMU builds and Parallels refusing without it (NATIVE.md).
+   Hypervisor.framework itself never reads it, and current QEMU master calls `hv_vm_create` directly
+   (`target/i386/hvf/hvf.c`, verified by a direct fetch of QEMU master on 2026-12-07).
 2. **Unmodified Hypervisor.framework works** for clients that pass AppleHV's policy (§4.12): VM/vCPU lifecycle,
-   memory map/unmap/protect, address spaces, register/VMCS/MSR access, run and run-until, interrupts from other
-   threads, TSC sync, PIO notifiers, and with `HV_VM_ACCEL_APIC` the in-kernel APIC.
+   memory map/unmap/protect, address spaces, register/VMCS/MSR access, run and run-until with deadlines, interrupts
+   from other threads, TSC sync, PIO notifiers, VMCS shadowing (thread trap 8), and with `HV_VM_ACCEL_APIC` the
+   in-kernel APIC.
 3. **The exact kernel ABI** recorded in A0: 14 task + 14 thread traps with Apple's argument structs and error codes,
    the 0x118-byte create info, the shared RW/RO vCPU regions with Apple's offsets, the clock commpage, `kern.hv.*`.
 4. **Unentitled or disabled use is refused** (HV_DENIED), and a VM's resources go away when its task exits.
@@ -66,7 +74,8 @@ unsupported and the matrix says so.
 ## 3. The two questions for the reviewer
 
 The Orchestrator asked for the parity-vs-workaround argument to be written out for these two mechanisms, for the
-reviewer to rule on. The Lead's position is stated at the end of each; the reviewer decides.
+reviewer to rule on. Review 1's rulings are recorded in §12. The Lead's positions at the end of each subsection are
+restated to match them.
 
 ### 3.1 Holding AppleHV's match category on IOResources
 
@@ -88,8 +97,9 @@ reviewer to rule on. The Lead's position is stated at the end of each; the revie
 
 **Mechanism.** `RyzentoshCPUHV` (§4.1) matches IOResources with the same `IOResourceMatch` and `IOMatchCategory`
 and `IOProbeScore` 1000. OpenCore injects it into the Boot KC, so it is in the catalogue for the first matching pass.
-Its `probe()` accepts only an AMD CPU with usable SVM (§4.2). AppleHV then never starts and never loads. Nothing is
-evicted, released or patched at run time.
+Its `probe()` accepts only an AMD CPU with usable SVM and every CPUID feature the design relies on (§4.2). AppleHV
+then never starts and never loads. Nothing is evicted, released or patched at run time, and `start()` takes nothing
+from another driver.
 
 **Alternatives.**
 | | Mechanism | Verdict |
@@ -111,10 +121,13 @@ evicted, released or patched at run time.
 - None of the parity rule's listed workarounds applies: no script, daemon, timing, boot-arg or run-time patch.
 
 **Residual risks.** A future AppleHV with a higher `IOProbeScore` or the replacement opt-in would win; macOS is
-pinned to 25G241 and the test plan checks the attached driver on every candidate (§9 T1). If both are ever started in
-one pass, AppleHV's `probe()` may run (it has none of its own) but it is not started.
+pinned to 25G241 and the test plan checks, on every candidate, that RyzentoshCPUHV is attached in the category and
+AppleHV is not attached (§9 T1). If both are ever matched in one pass, AppleHV's `probe()` may run (it has none of its
+own) but it is not started.
 
 **Lead's position: a parity path**, the same class of decision the reviewer accepted for the MCE block.
+**Ruling (review 1): parity path**, with conditions (§12): T1 on every candidate, no `start()`-time stealing, and the
+strict `probe()` of §4.2.
 
 ### 3.2 Publishing `kern.hv_support` (writing `hv_support_available`)
 
@@ -126,51 +139,134 @@ one pass, AppleHV's `probe()` may run (it has none of its own) but it is not sta
   decide anything else; the trap path doesn't check it (A0).
 - It is **not exported** to kexts; it is an external symbol in the kernel's symbol table, in `(__DATA,__common)`,
   i.e. ordinary writable data (A0b B6; the running kernel's UUID equals the KDK's).
-- Who reads it: Apple's documentation tells every client to (§2 item 1), and **Virtualization.framework refuses every
-  configuration while it is 0** (A0c Q1), so Docker Desktop's and UTM's VZ backends can't start either. Docker's
-  troubleshooting and libvirt's probe read it; RyzenHV's author reports QEMU builds and Parallels refusing without it.
+- Who reads it. In the kernel, nobody: no kext in the 25G241 KDK (886 binaries) imports `_hv_get_support` or
+  `_hv_support_available`, and only AppleHV imports `_hv_set_traps`. In user space: Apple's documentation tells every
+  client to (§2 item 1); **Virtualization.framework refuses every configuration while it is 0** (A0c Q1), so Docker
+  Desktop's and UTM's VZ backends can't start either; and **`remoted`**, a KeepAlive LaunchDaemon, reads it once per
+  process at boot (§3.2.1). libvirt's probe reads it and Docker's user docs name the check; RyzenHV's author reports
+  QEMU builds and Parallels refusing without it.
 - There is no KPI, boot-arg or sysctl write path for it (`CTLFLAG_RD`).
+- Lilu hands a kext its `KernelPatcher` only through `onPatcherLoad` callbacks. `requestAccess` returns TooLate once
+  Lilu has finalised its requests (`kern_api.cpp:55-57`, set at 236-240). On macOS 11 and later Lilu finalises inside
+  its hook of `PE_initialize_console(kPEEnableScreen)` and runs the callbacks afterwards from a thread call
+  (`kern_start.cpp:92-113`). `onPatcherLoadForce` panics when registration fails (`kern_api.hpp:142-146`).
 
-**Mechanism.** At `start()`, after the BSP's SVM probe passed (§4.2) and both trap tables and the callbacks are
-registered, the kext resolves `_hv_support_available` **by name from the kernel's own symbol table** (Lilu
-`KernelPatcher::solveSymbol`, data only: no routing, no code patching), stores 1, and verifies through the exported
-reader that `hv_get_support() == 1`. It runs once, in the kernel, during IOKit matching, so the value is 1 before
-launchd starts. `stop()` stores 0 before it releases the traps. If the symbol can't be resolved, or the read-back
-disagrees, the kext stores nothing (or restores 0), logs one fault and publishes `HVSupportPublished = false`; the
-backend still serves clients that don't check.
+**Mechanism.** Two events, no waits.
+- The PlugIn's kmod start calls `lilu.requestAccess()`, `lilu.onPatcherLoad(callback)` (never the `Force` variant)
+  and `lilu.releaseAccess()`, as Lilu's own plugin template does from kmod start (`plugin_start.cpp:55-74`). If Lilu
+  answers TooLate, or Offline (`-liluoff`, safe mode, Lilu disabled), the boot runs as D (below) with one `os_log`
+  fault.
+- The callback resolves `_hv_support_available` **by name from the kernel's own symbol table**
+  (`KernelPatcher::solveSymbol`; data only: no routing, no code patching), validates the address (condition 3),
+  records it, then sets PATCHER_READY with an atomic `fetch_or` on a static state word. A failed solve or check logs
+  one fault and leaves the boot on D.
+- `start()` sets BACKEND_READY the same way, as its last step after every registration succeeded (callbacks,
+  commpage, sysctls, and the trap tables last, §4.2).
+- The event whose `fetch_or` completes both bits publishes, exactly once: check `hv_get_support() == 0`, store 1,
+  check `hv_get_support() == 1` (on mismatch store 0 and log a fault), log the publish with `mach_absolute_time()`
+  for T1, set the property `HVSupportPublished = true`. No lock, no timer; nothing waits, and `start()` never blocks
+  on the callback.
 
-This mirrors what xnu does on a real Mac: one boot-time store of a capability bit into this variable, computed from
-what the CPU can do. The only differences are who stores it (the platform's backend instead of `hv_support_init`) and
-the test (SVM instead of VMX), because Apple's test is vendor-specific code that never knew AMD.
+The value is never cleared: the trap tables are never released once registered (§4.2), so the backend it advertises
+lives until shutdown. On D the backend still serves clients that don't check, and `HVSupportPublished = false` with a
+reason says why.
+
+This mirrors what xnu does on a real Mac: one store of a capability bit into this variable, computed from what the CPU
+can do, before user space reads it. The differences are who stores it (the platform's backend instead of
+`hv_support_init`), when (during IOKit matching instead of kernel bootstrap, §3.2.1) and the test (SVM instead of
+VMX), because Apple's test is vendor-specific code that never knew AMD.
 
 **Alternatives.**
 | | Mechanism | Verdict |
 |---|---|---|
-| A | Store through the resolved symbol at driver start, verified by `hv_get_support()` (above) | One data store; truthful (only after the backend exists and the CPU can run it); before user space |
-| B | OpenCore kernel patch of `vmx_hv_support()`/`hv_support_init()` | Patches Apple code; reports 1 even when our kext didn't load or SVM is off (a lie); more invasive than A |
+| A | Store through the resolved symbol once the backend and Lilu's patcher are both ready, verified by `hv_get_support()` (above) | One data store; truthful (only after the backend exists and the CPU can run it); before user space by §3.2.1 |
+| B | OpenCore kernel patch of `vmx_hv_support()`/`hv_support_init()` | Patches Apple code; reports 1 even when our kext didn't load or SVM is off (a lie). Worse than first written: `vmx_hv_support()` also feeds `pmap_ept_support_ad`, which is followed by a read of a VMX capability MSR (`osfmk/x86_64/pmap.c`, around line 949), so forcing it to 1 would likely fault in `pmap_init` (review 1) |
 | C | Unregister xnu's `kern.hv_support` OID and register ours | Needs the unexported OID symbol anyway; rewrites the kernel's sysctl tree; races with readers |
-| D | Leave it 0 | A documented public interface says "unavailable" while the API works; clients that follow Apple's guidance refuse, and Virtualization.framework can't run any guest (parity target 5 becomes impossible). Fails parity |
+| D | Leave it 0 | A documented public interface says "unavailable" while the API works; clients that follow Apple's guidance refuse, Virtualization.framework can't run any guest (parity target 5 becomes impossible), and remoted skips its virtual-machine device. Fails parity |
 | E | Decode `hv_get_support()`'s instructions for the address and store from user space after login (RyzenHV) | Code-shape dependent, post-login, LaunchDaemon. **Explicitly out** |
 
 **Argument.**
 - The parity rule is about what a real Mac does and about not shipping fix-ups. A real Mac's kernel says
-  `kern.hv_support: 1` from boot on hardware that can run the backend. Option A produces exactly that observable
-  state, from kernel code, at boot, gated on the real capability, with no user-space component, polling or timing.
-- It is a private-state write, and the ADR says so plainly: `hv_support_available` is not a KPI. That is the honest
-  cost. It is the narrowest such access possible (one aligned `int` store, by name, verified through Apple's own
-  reader), narrower than the AMD_Vanilla kernel patches already in config.plist for the same root cause (xnu's
-  vendor-specific CPU code doesn't know AMD).
+  `kern.hv_support: 1` from boot on hardware that can run the backend. Option A produces that observable state from
+  kernel code, before user space reads it (§3.2.1), gated on the real capability, with no user-space component,
+  polling, timing or boot-arg.
+- It is not what a real Mac's driver does: there the kernel computes the bit and no driver writes it. Review 1 therefore
+  classed A as **platform enablement**: the same class as the AMD_Vanilla kernel patches already in config.plist for
+  the same root cause (xnu's vendor-specific CPU code doesn't know AMD), but narrower, one aligned `int` store by name,
+  verified through Apple's own reader. It is a private-state write, and the ADR says so plainly.
 - B and C reach the same observable state with more intrusion and less truth; D breaks the documented interface; E is
   the workaround this ADR exists to avoid.
 
-**Conditions the implementation must meet (checked in review):** (1) store once, in `start()`, only after SVM probe +
-trap and callback registration succeeded; (2) resolved by symbol name, never by decoding code; (3) read back through
-`hv_get_support()`, restore 0 on mismatch; (4) cleared in `stop()` before the traps are released; (5) no user-space,
-sysctl or boot-arg path can change it; (6) the symbol stays in writable data (`__DATA,__common` on 25G241, A0b B6);
-if a later build moved it to read-only-after-boot memory, the design falls back to D and says so.
+**Conditions the implementation must meet (checked in review):**
+1. Store once, only when BACKEND_READY (SVM probe passed, every registration succeeded, traps last) and
+   PATCHER_READY (symbol solved and checked) are both set, by whichever event comes second. Nothing in `start()`
+   waits for the callback.
+2. Resolved by symbol name, never by decoding code.
+3. Before the store: the address is 4-byte aligned and lies inside the running kernel's `__DATA,__common` section,
+   taken from the kernel's own Mach-O header in memory (Lilu's exported `MachInfo::findSectionBounds`, or
+   `getsegbynamefromheader` on `_mh_execute_header`, kpi.private; slide handling pinned at implementation, O12), and
+   `hv_get_support()` reads 0. After it, `hv_get_support()` reads 1, else store 0 and log a fault. A store to
+   read-only memory would be a panic, not a read-back mismatch, which is why the bounds check comes first.
+4. Never cleared: the trap tables are never released (§4.2).
+5. No user-space, sysctl or boot-arg path can change it.
+6. Lilu TooLate or Offline, a failed solve or a failed check → D for this boot, one fault log,
+   `HVSupportPublished = false`.
+7. Re-verified for every pinned build before the Orchestrator approves it: the symbol's section, the reader sweep
+   (kexts and remoted) and the IOPCIFamily ordering of §3.2.1.
 
-**Lead's position: a parity path with a disclosed private-symbol dependency.** If the reviewer rules it a workaround,
-A1 ships with D (the matrix row says "API works, `kern.hv_support` 0") and the question goes to the Orchestrator.
+**Lead's position after review 1: platform enablement with a disclosed private-symbol dependency.**
+**Ruling (review 1): not a workaround; platform enablement**, under the conditions above (§12). If the Orchestrator
+does not accept §3.2.1's residual assumption, A1 ships with D (the matrix row says "API works, `kern.hv_support` 0")
+and the question is escalated.
+
+#### 3.2.1 Ordering before the first reader
+
+Review 1 accepted A only if the store is ordered before the first reader by argument, with no wait in `start()` (§12).
+
+**Facts (code order).**
+1. On macOS 11 and later, Lilu's hook of `PE_initialize_console` acts on the first `kPEEnableScreen`. It calls
+   `finaliseRequests()`, after which `requestAccess` answers TooLate, and queues the plugin init, which runs the
+   patcher callbacks, on a thread call (`thread_call_allocate`, whose default priority is THREAD_CALL_PRIORITY_HIGH,
+   then `thread_call_enter1`). Lilu's comment: "Fire plugin init in the thread to avoid colliding with PCI
+   configuration" (`kern_start.cpp:92-113`).
+2. In the 25G241 kernel the only caller of `PE_initialize_console` is `IOPlatformExpert::setConsoleInfo`
+   (0xffffff8000a00120 calls `_PE_initialize_console` at 0xffffff8000a7ef30; disassembly).
+3. 25G241 IOPCIFamily (KDK binary): `IOPCIConfigurator::configure(unsigned)` (0x2f05e) calls `setConsoleInfo(0, 7 =
+   kPEDisableScreen)` at 0x2f173, before `doConfigure`, and `setConsoleInfo(NULL, 6 = kPEEnableScreen)` at 0x2f41a,
+   just before it logs "[ PCI configuration end, bridges %d, devices %d ]". The public `IOPCIConfigurator.cpp` has
+   the same order (`configure()`, lines 3306–3385; the boot call at line 706). So Lilu finalises and queues our
+   callback at the end of the boot PCI configuration at the latest.
+4. PCI devices are published only after that configuration. The root volume is on PCIe NVMe
+   (`PCI0/GPP1@1,2/…/IONVMeController`, bench boot log). So the callback is queued before the root device can exist,
+   and launchd is exec'd only after the root mount.
+5. The first reader is `remoted`, a LaunchDaemon with KeepAlive true and ProcessType Interactive
+   (`com.apple.remoted.plist`). In its 25G241 x86_64 slice, `sysctlbyname("kern.hv_support")` (0x10003c3fb, in the
+   function at 0x10003c3de) runs in a block (literal at 0x1000645d0) passed to `dispatch_once` (stub 0x10004e639).
+   It caches `value != 0`, ORed with a second check (0x10003a68d), in a flag (0x10006e340). The flag decides whether
+   remoted logs "initializing virtualmachine device" and sets that device up. It reads once per process lifetime, so
+   a late store would leave it on 0 until it restarts.
+6. No kext reads it (sweep above). The other known readers are client processes that call the API; like remoted, they
+   run only after launchd has started.
+
+**Measured** (bench boot log, the boot of 2026-12-07 19:47Z): PCI configuration end 48.368 → `boot-uuid-media`
+published and BSD root 48.418 (+50 ms) → launchd's first line 48.852 (+484 ms) → remoted 49.363 (+995 ms).
+
+**Residual assumption, stated plainly.** Two things are not code-ordered before launchd: the dispatch of Lilu's
+HIGH-priority thread call (queued at fact 3, while the boot thread waits for the root device), and our own `start()`,
+which IOKit runs in an IOResources matching pass. The design assumes both finish before launchd starts (the T1
+check), and so before launchd spawns remoted. On the measured boot launchd came 484 ms and remoted 995 ms after the
+PCI configuration ended. This is not a code-order guarantee. It is the ordering every Lilu plugin on this EFI already
+relies on: VirtualSMC, for one, sets up its SMC MMIO emulation (a `_kernel_trap` route and page protections) in its
+`onPatcherLoad` callback, run from the same thread call (`repositories/VirtualSMC`, `kern_prov.cpp:113-175`).
+
+**Guards considered and rejected.** A root-mount guard ("store only before `boot-uuid-media` appears") has a 50 ms
+margin and would refuse on good boots. A guard on launchd's existence (`proc_find(1)`) is unsafe this early: before
+`procinit()` the smr pid hash is zeroed (`bsd/kern/kern_proc.c`), and nothing orders our callback after it.
+
+**Verification.** T1 checks the ordering on every candidate boot: the publish's logged `mach_absolute_time` against
+launchd's first log line, and remoted logging "initializing virtualmachine device". Outside a VM guest that line means
+it read 1, and this machine isn't one (`kern.hv_vmm_present: 0`, A0c; CPUID.1:ECX.hypervisor = 0, §4.2). If the
+Orchestrator does not accept the residual assumption, A1 ships D (the reviewer's condition, §12).
 
 ### 3.3 What is not taken from RyzenHV
 
@@ -189,8 +285,9 @@ also what breaks VirtualBox 6's own driver, RyzenHV issue 2).
 - Personality `RyzentoshCPUHV`: `IOProviderClass` IOResources, `IOResourceMatch` "IOKit", `IOMatchCategory`
   "AppleHV", `IOProbeScore` 1000, `IOClass` RyzentoshCPUHV. No user client: AppleHV's `IOUserClientClass` names a
   class that doesn't exist and nothing opens the service (A0b B1, A0c Q3).
-- Libraries: kpi.bsd (sysctl), kpi.iokit, kpi.libkern, kpi.mach, kpi.private (`hv_*`, `hv_io_notifier_grp_*`,
-  `mp_cpus_call`/`mp_cpus_kick`, `proc_sdk`, `cs_valid`, `csproc_hardened_runtime`), kpi.unsupported
+- Libraries: kpi.bsd (sysctl), kpi.iokit, kpi.libkern, kpi.mach (`thread_call_*` for deadlines, §4.8), kpi.private
+  (`hv_*`, `hv_io_notifier_grp_*`, `mp_cpus_call`/`mp_cpus_kick`, `proc_sdk`, `cs_valid`, `csproc_hardened_runtime`,
+  and `_mh_execute_header`/`getsegbynamefromheader` if the §3.2 bounds check uses them), kpi.unsupported
   (`mp_rendezvous_no_intrs`), com.apple.security.sandbox (`sandbox_proc_has_sandbox`, the same library AppleHV links),
   as.vit9696.Lilu (symbol resolution only, §3.2). `make kclink` must prove OpenCore links all of them into a Boot KC
   copy (kpi.private and the sandbox library are new for this repo).
@@ -199,20 +296,41 @@ also what breaks VirtualBox 6's own driver, RyzenHV issue 2).
 
 ### 4.2 Lifecycle
 
-`probe()` returns NULL (AppleHV takes the slot, §3.1) unless, on the CPU it runs on: vendor AMD, family 19h (the only
-family tested; others are declined like v0.1 does), CPUID Fn8000_0001 ECX.SVM, VM_CR (C001_0114) SVMDIS = 0, and
-CPUID Fn8000_000A EDX has NP, NRIPS, DecodeAssists and FlushByAsid, with at least 64 ASIDs. Deciding from one CPU
-matches xnu, whose `hv_support_init()` also decides from the BSP; at the first VM every CPU is checked again (§4.6).
-The application processors may not be online yet when IOResources matching runs (RyzenHV issue 1), so `probe()` and
-`start()` touch no other CPU.
+`probe()` returns NULL (AppleHV takes the slot, §3.1) unless, on the CPU it runs on, all of these hold:
+- vendor AMD and family 19h (the only family tested; others are declined like v0.1 does);
+- CPUID Fn8000_0001 ECX.SVM, and VM_CR (C001_0114) SVMDIS = 0;
+- every SVM feature the design uses, from Fn8000_000A: EDX NP (bit 0), NRIPS (3), VmcbClean (5, if the implementation
+  uses clean bits), FlushByAsid (6), DecodeAssists (7), V_SPEC_CTRL (20) and VNMI (25), and EBX ≥ 64 ASIDs.
 
-`start()` mirrors `AppleHV::start` (A0 Q2): allocate locks → `hv_set_callbacks` → `hv_set_traps(HV_TASK_TRAP)` →
-`hv_set_traps(HV_THREAD_TRAP)` (on failure release what was registered, in reverse, and return false) → allocate the
-clock commpage → register `kern.hv.*` → publish `kern.hv_support` (§3.2) → set diagnostic properties →
-`registerService()`. Nothing touches EFER or allocates per-CPU SVM state here.
+VERW_CLEAR (Fn8000_0021 EAX[5]) is not a gate. It only decides whether mitigation A is offered (§4.13). Family 19h
+includes Zen 3, which has no VNMI; this list declines it.
 
-`stop()` refuses while any VM exists; otherwise it reverses `start()` exactly. Unload is refused by kmod_info (as the
-sensor kext), because the trap tables point into the image.
+The bench passes every gate (native CPUID on 25G241, read-only `tools/pcheck/cpuidump`, 2026-12-07 20:30Z): leaf 1
+EAX 0x00a60f12 (family 19h, model 0x61, Zen 4 Raphael) with the hypervisor bit clear; Fn8000_000A SVM revision 1,
+EBX 32768 ASIDs, EDX 0x1ebfbcff with NP, NRIPS, VmcbClean, FlushByAsid, DecodeAssists, V_SPEC_CTRL and VNMI set.
+Fn8000_0021 EAX 0x00062fcf has AutomaticIBRS but not VERW_CLEAR, so mitigation A is unavailable there (§4.13, §8).
+Only VM_CR.SVMDIS, an MSR, still waits for bridge 0008 (O8). Deciding from one CPU matches xnu, whose
+`hv_support_init()` also decides from the BSP; at the first VM every CPU is checked again (§4.6). The application
+processors may not be online yet when IOResources matching runs (RyzenHV issue 1), so `probe()` and `start()` touch no
+other CPU.
+
+The PlugIn's kmod start registers the Lilu callback (§3.2) and nothing else; it touches no hardware.
+
+`start()` follows `AppleHV::start` (A0 Q2) except that the trap tables come last: allocate locks and the VM/vCPU
+registries (§4.5) → `hv_set_callbacks` → allocate the clock commpage → register `kern.hv.*` → set diagnostic
+properties → `hv_set_traps(HV_TASK_TRAP)` → `hv_set_traps(HV_THREAD_TRAP)` → set BACKEND_READY (§3.2) →
+`registerService()`. A failure before the first `hv_set_traps` undoes `start()`'s own steps in reverse and returns
+false, and AppleHV then takes the category as today. If the thread table fails after the task table succeeded, the
+task table stays registered and every task trap returns HV_ERROR from then on (a released table could still be
+executing on another CPU, below); one fault log. BACKEND_READY is not set, so `kern.hv_support` stays 0, and `start()`
+still returns true, so the service keeps the category and stays loaded. Nothing in `start()` touches EFER or allocates
+per-CPU SVM state.
+
+**No stop, no unload once registered.** `hv_release_traps` isn't synchronised with traps already executing on other
+CPUs (`hv_support_kext.c:158`), so the PlugIn never releases a table it registered. Once `hv_set_traps` has succeeded:
+the service refuses termination (its `terminate()` and `requestTerminate()` return false), so `stop()` is reached only
+when `start()` failed before the traps; and the kmod stop routine returns KERN_FAILURE, so `kextunload` fails. The
+backend lives until shutdown, as AppleHV does in practice.
 
 ### 4.3 Trap ABI
 
@@ -220,13 +338,20 @@ The tables have exactly 14 entries each, in Apple's order and with Apple's argum
 recorded in A0 Q1 (task traps 0–13, thread traps 0–13, `vm_request` and `vcpu_request` sub-operations). Error codes:
 HV_ERROR 0xfae94001, HV_BUSY 02, HV_BAD_ARGUMENT 03, HV_NO_RESOURCES 05, HV_NO_DEVICE 06, HV_DENIED 07, HV_FAULT 08
 (copyin/copyout faults; SDK name, A0c Q4), HV_UNSUPPORTED 0f. The framework passes `hv_vm_create`'s code through
-unchanged and turns any `hv_vcpu_create` failure into HV_ERROR (A0c Q6), so the kernel codes are what clients see. Every user pointer goes through `copyin`/`copyout` with the struct
-size A0 recorded; every index and size is range-checked before use; nothing from user space is trusted.
+unchanged and turns any `hv_vcpu_create` failure into HV_ERROR (A0c Q6), so the kernel codes are what clients see.
+Every user pointer goes through `copyin`/`copyout` with the struct size A0 recorded; every index and size is
+range-checked before use; nothing from user space is trusted.
 
-A1 implements every trap except the in-kernel APIC family. Until A2: `vm_create` with `HV_VM_ACCEL_APIC` (flag bit 10)
-returns HV_UNSUPPORTED, and task traps 10/11 and thread trap 13 return HV_NO_DEVICE, which is AppleHV's answer for a
-VM without the in-kernel APIC. Virtualization.framework and QEMU create VMs without it (A0 Q7; QEMU
-`hv_vm_create(HV_VM_DEFAULT)`), so A1 covers every exit target in §2.
+A1 implements every trap except the in-kernel APIC family and VMCS shadowing. Until A2:
+- `vm_create` with `HV_VM_ACCEL_APIC` (flag bit 10) returns HV_UNSUPPORTED;
+- task trap 10 returns HV_NO_DEVICE, AppleHV's answer for a VM without the in-kernel APIC (A0 Q1);
+- task trap 11 and thread trap 13 return HV_NO_DEVICE too, inferred from the same rule and still to be verified in
+  AppleHV (A0 records it for trap 10 only; O13);
+- thread trap 8 (`set_shadow_access`) returns HV_UNSUPPORTED, AppleHV's answer without VMCS shadowing.
+
+Both missing features are **parity gaps**: every Tahoe-capable Mac has the in-kernel APIC and VMCS shadowing. Each gets
+a matrix row and an issue until A2 closes it (§8). Virtualization.framework and QEMU create VMs without the in-kernel
+APIC (A0 Q7; QEMU `hv_vm_create(HV_VM_DEFAULT)`), so A1 still reaches every exit target in §2.
 
 PIO notifiers (task traps 8/9) use xnu's own `hv_io_notifier_grp_alloc/add/remove/fire/free` (kpi.private), the same
 implementation AppleHV calls. Address spaces (task traps 2/3, thread trap 6) are NPT roots (§4.7).
@@ -241,22 +366,33 @@ A0b B2:
 |---|---|---|---|
 | dispatch | `machine_switch_context`/`machine_stack_handoff`, switching the thread in; current CPU, interrupts and preemption off | VMPTRLD its VMCS; load guest DR0–3 if the guest owns the DRs | nothing to load: an SVM run iteration leaves no guest state on the CPU (§4.10). Empty body |
 | preempt | the same, on **every** switch-out (block, yield, preemption) | VMCLEAR (+ shadow VMCS), clear "launched"; restore host DRs | empty body, for the same reason |
-| suspend | `acpi_sleep_kernel`, boot CPU, after every other CPU is off and the local APIC is down; no lock may be taken | clock update; each vCPU saves guest TSC = tsc + offset unless TSC-relative | the same clock update and per-vCPU guest-TSC save (so guest time continues across host sleep), lock-free |
+| suspend | `acpi_sleep_kernel`, boot CPU, after every other CPU is off and the local APIC is down; no lock may be taken | clock update; each vCPU saves guest TSC = tsc + offset unless TSC-relative | the same clock update and per-vCPU guest-TSC save (so guest time continues across host sleep), lock-free, through the published registry slots only (§4.5) |
 | thread_destroy | `machine_thread_destroy`, any thread, preemptible | VMCLEAR, remove the vCPU from its VM under the VM lock, release | detach and release the vCPU under the VM lock |
 | task_destroy | `machine_task_terminate`, any thread, preemptible; also from `task_complete_halt` on **exec** | deregister and free the VM under the global lock | mark the VM dead, destroy spaces, unpin memory, drop the SVM reference; vCPU objects still referenced by thread targets stay allocated and fail every thread trap with HV_ERROR until their thread dies |
 | volatile_state | `set_debug_state64` (`HV_DEBUG_STATE`) from the thread doing `thread_set_state`; the target thread may be another one and may be running; preemptible | set the DR-mode flags, no lock | set an atomic flag on the vCPU: from the next run on, MOV-DR exits are forced and DR0–3 are swapped around VMRUN |
-| resume | `acpi_sleep_kernel`, boot CPU, **before the other CPUs restart** | `tsc_base = rdtsc; generation++` | the same; re-base saved guest TSCs; bump the SVM generation so each CPU re-asserts `EFER.SVME`/`VM_HSAVE_PA` before its next VMRUN (§4.6) |
+| resume | `acpi_sleep_kernel`, boot CPU, **before the other CPUs restart** | `tsc_base = rdtsc; generation++` | the same, lock-free; re-base saved guest TSCs; bump the SVM generation so each CPU re-asserts `EFER.SVME`/`VM_HSAVE_PA` before its next VMRUN (§4.6) |
 | memory_pressure | never | NULL | NULL |
+
+`suspend` and `resume` run with every other CPU off, but a thread can be preempted in the middle of an update or while
+it holds a VM lock. So these two take no locks and read only the registries' atomically published slots and per-object
+fields that are atomics (§4.5). O10 (interrupt state at the call) stays open.
 
 ### 4.5 Objects, ownership and locking
 
 | Object | Owner / lifetime | Lock |
 |---|---|---|
-| `RyzentoshCPUHV` (IOService) | IOKit; lives until shutdown | `fLock` (IOLock): VM count, SVM enable refcount, per-CPU arrays |
-| `HvVm` (OSObject) | the task's target (`hv_set_task_target`); retained by each vCPU; freed when the task dies and the last vCPU is gone | `spacesLock` (IOLock): spaces, mappings, PIO notifier group; never held across VMRUN |
+| `RyzentoshCPUHV` (IOService) | IOKit; lives until shutdown (§4.2) | `fLock` (IOLock): VM count, SVM enable refcount, per-CPU arrays |
+| VM and vCPU registries | the service; fixed-slot arrays sized at `start()` | slots published and cleared with atomic stores (below) |
+| `HvVm` (OSObject) | the task's target (`hv_set_task_target`); retained by each vCPU; freed when the task dies and the last vCPU is gone | `spacesLock` (IOLock): spaces, mappings, pins, PIO notifier group; never held across VMRUN |
 | `HvSpace` | owned by its VM (64 per VM, id 0 = default) | the VM's `spacesLock` |
-| `HvVcpu` (OSObject) | the creating thread's target (`hv_set_thread_target`); all thread traps run on that thread (A0 Q1) | none for its own state (single thread); cross-thread fields are atomics: pending-interrupt mask (task trap 13), `inGuestCpu`, `seenTlbGen` |
+| `HvVcpu` (OSObject) | the creating thread's target (`hv_set_thread_target`); all thread traps run on that thread (A0 Q1) | none for its own state (single thread); cross-thread fields are atomics: pending-interrupt mask (task trap 13), `inGuestCpu`, the deadline, the last-flushed `tlbGen` |
 | Shared RW/RO regions, commpage | `IOBufferMemoryDescriptor` (`kIOMemoryKernelUserShared`), mapped into the task as A0 Q4/Q5 record (RW for rw, read-only for ro and the commpage) | the VM's |
+
+**Registries.** VMs live in a fixed-slot array owned by the service; each VM's vCPUs in a fixed-slot array of the size
+AppleHV's per-VM limit allows (A0 Q1). An object is fully initialised before its slot is published with a release
+store. Teardown clears the slot first and frees the object afterwards. The suspend/resume callbacks walk the slots with
+acquire loads; because they run with every other CPU off, no free can run during them, and an object they can reach
+is either fully built or not yet unpublished.
 
 The task-level lifetime races RyzenHV lists are closed by design: map vs destroy from two threads by reference counts
 plus the VM's lock (destroy marks the VM dead first; a map that finds it dead fails); a stale vCPU target after
@@ -270,12 +406,12 @@ a vCPU outlives its VM as an inert object until its thread dies.
   CPU (CPUID, VM_CR.SVMDIS) and set `EFER.SVME` and `VM_HSAVE_PA` (C001_0117). If any CPU fails, it undoes the CPUs
   it changed, frees, and `vm_create` returns HV_ERROR with one fault log (an asymmetric machine is not expected; this
   is a check, not a fallback). The last `vm_destroy` clears `VM_HSAVE_PA` and `EFER.SVME` on every CPU and frees. With
-  no VM, no CPU has SVME set: other hypervisor drivers see the CPU as Apple's kernel left it.
-- **Sleep/wake.** CPU state is lost in S3; xnu re-initialises EFER without SVME on wake. The `resume` callback bumps a
-  generation counter. Before every VMRUN, with interrupts disabled, the run path compares this CPU's recorded
-  generation with the global one and, on mismatch, re-asserts `EFER.SVME` and `VM_HSAVE_PA` for this CPU. A CPU found
-  with SVME clear and the generation current is a bug: assert it, log a fault once, and re-assert (VMRUN with SVME
-  clear is #UD, a kernel panic).
+  no VM, no CPU has SVME set: other hypervisor drivers see the CPU as Apple's kernel left it (T14).
+- **Sleep/wake.** CPU state is lost in S3: a CPU leaves reset with EFER = 0, so SVME is clear until the backend sets
+  it again. The `resume` callback bumps a generation counter. Before every VMRUN, with interrupts disabled, the run path
+  compares this CPU's recorded generation with the global one and, on mismatch, re-asserts `EFER.SVME` and
+  `VM_HSAVE_PA` for this CPU. A CPU found with SVME clear and the generation current is a bug: assert it, log a fault
+  once, and re-assert (VMRUN with SVME clear is #UD, a kernel panic).
 - No rendezvous runs from the suspend/resume callbacks, whose context is restricted (A0b).
 
 ### 4.7 Guest memory
@@ -288,25 +424,47 @@ a vCPU outlives its VM as an inert object until its thread dies.
 - **NPT.** Standard 4-level x86-64 tables (NPT walks them as user accesses, so U=1 at every level), one root per
   address space, table pages from wired kernel memory, entries written with single aligned stores so a concurrent
   hardware walk sees either the old or the new entry. Permissions from `hv_memory_flags_t`: READ → P, WRITE → RW,
-  EXEC → !NX. NPT can't express execute-only, so a mapping without READ but with EXEC is mapped readable, and the
-  synthesized EPT_VPID_CAP doesn't claim execute-only (bit 0) or mode-based execute (so flag bit 3 is refused as on a
-  CPU without MBE).
-- **Pinning.** `vm_map` wraps the user range in `IOMemoryDescriptor::withAddressRange(uva, size, dir, task)` and
-  `prepare()`s it (read-only when the task can only read it, then the mapping loses WRITE); the descriptor is held
-  until the last NPT entry into it goes away, then `complete()`d. The pages stay referenced even if the task unmaps the
-  range first, so the guest can never reach a page the host has reused. (This matches AppleHV's semantics, where the
-  guest map holds its own references after `mach_vm_remap`.) The price is wired guest memory (§8).
+  EXEC → !NX. NPT can't express execute-only, so a map or protect request with EXEC but without READ is refused with
+  HV_UNSUPPORTED instead of being widened to readable; the synthesized EPT_VPID_CAP doesn't claim execute-only (bit 0)
+  or mode-based execute (so flag bit 3 is refused as on a CPU without MBE). Execute-only guest mappings are a parity
+  gap (§8).
+- **Pinning, lazily (A1).** `vm_map` records the range (task, user VA, size, rights) and writes no NPT entry. The first
+  nested page fault on a GPA in it wires that page (or the enclosing 2 MiB block when the whole block is mapped with
+  the same rights) through `IOMemoryDescriptor::withAddressRange(uva, size, dir, task)` + `prepare()`, installs the
+  NPT entry and resumes the guest without a user exit. `dir` includes write access whenever the host range is
+  writable, even for a read-only guest mapping, so a copy-on-write split happens at pin time and host and guest keep
+  sharing the same page afterwards, as with AppleHV's `mach_vm_remap` sharing. A read-only host range is pinned
+  read-only and its guest mapping can't gain WRITE. Each descriptor is held until the last NPT entry into it goes away
+  (downgrade protocol), then `complete()`d, so the guest can never reach a page the host has reused, even if the task
+  unmaps the range first. (AppleHV's guest map holds its own references after `mach_vm_remap` the same way.)
+- **Bound.** Pinned guest memory is counted per VM and globally. The global budget is derived from
+  `vm.global_user_wire_limit`, the limit xnu applies to user-requested wiring. A fault that would exceed it is not
+  satisfied: the run returns HV_NO_RESOURCES and one fault is logged. So an entitled process (and
+  `com.apple.security.hypervisor` can be ad-hoc self-signed) can't wire the machine's memory away through
+  `hv_vm_map`. Touched guest pages stay wired until unmap or VM destruction, where a real Mac can page them out: a
+  parity gap that needs the Orchestrator's explicit acceptance (§8, O15).
 - **Address spaces** (`vm_addrspace_create/destroy`, `vcpu_set_addrspace`): up to 64 roots per VM with AppleHV's id
-  rules (A0 Q1). `vcpu_set_addrspace` switches the vCPU's nCR3.
-- **TLB and ASIDs.** Each vCPU gets an ASID per physical CPU from that CPU's pool with a generation (AMD APM vol. 2
-  §15.16; the scheme bhyve and KVM use). Moving to another CPU, or a pool wrap, gives a new ASID (a wrap flushes that
-  CPU's whole TLB once); VMCB clean bits are cleared when a vCPU runs on a different CPU than last time.
-- **Downgrade protocol** (unmap, protect to fewer rights, space destroy): under `spacesLock` clear the entries →
-  increment the VM's `tlbGen` → `mp_cpus_kick` every CPU where one of the VM's vCPUs is in guest mode → wait (an
-  `assert_wait`/`thread_block` event the vCPU thread signals after its exit, not a spin) until each has left the guest →
-  only then `complete()` the descriptors. Before each VMRUN a vCPU compares `seenTlbGen` with `tlbGen` and, if they
-  differ, sets `TLB_CONTROL` = flush this guest's entries. So no guest can use a translation to a page after it was
-  unpinned.
+  rules (A0 Q1). `vcpu_set_addrspace` switches the vCPU's nCR3 and gives it a fresh ASID: AMD tags TLB entries by
+  ASID, not by nCR3, so entries from the old space would otherwise survive.
+- **TLB and ASIDs.** A vCPU takes its ASID from the pool of the physical CPU it runs on, with that CPU's generation
+  (AMD APM vol. 2 §15.16; the scheme bhyve and KVM use). It gets a **fresh ASID whenever it runs on a different
+  physical CPU than last time**, when that CPU's pool wraps (a wrap flushes the CPU's whole TLB once), and on
+  `vcpu_set_addrspace`. Without this, a vCPU that flushed on CPU Y and comes back to CPU X with a retained ASID would
+  find its pre-unmap entries there. VMCB clean bits are cleared on every such change.
+- **Downgrade protocol.** It covers unmap, protect to fewer rights, space destroy, and a map over a GPA that is already
+  mapped (which downgrades the old pages first).
+  1. Unmapper, under `spacesLock`: clear the NPT entries (single aligned stores) → increment the VM's `tlbGen` with a
+     LOCK'd read-modify-write (a full barrier) → read every vCPU's `inGuestCpu` → `mp_cpus_kick` each CPU found in
+     guest mode → wait (an `assert_wait`/`thread_block` event the vCPU thread signals after its exit, not a spin)
+     until each of those vCPUs has left the guest → only then drop the pins (`complete()`).
+  2. vCPU, with interrupts disabled, before each VMRUN: store this CPU's number into `inGuestCpu` with XCHG (a full
+     barrier) → then read `tlbGen` → if it differs from the generation this vCPU last flushed for, set `TLB_CONTROL` =
+     flush this guest's ASID and record the new generation → VMRUN. After #VMEXIT: clear `inGuestCpu` and signal any
+     waiter.
+
+  The order is the point. A vCPU that publishes `inGuestCpu` after the unmapper's scan necessarily reads the new
+  `tlbGen` and flushes; a vCPU the scan sees is kicked and waited for. So no guest can use a translation to a page
+  after its pin is dropped.
 
 ### 4.8 VMX on SVM
 
@@ -321,58 +479,119 @@ qualifications. The backend emulates a VMCS on a VMCB (RyzenHV's approach, §6).
   to 1 is forced here too (pin: external-interrupt and NMI exiting, virtual NMIs; proc: TSC offsetting, RDPMC exiting,
   unconditional I/O exiting, MSR bitmaps, secondary controls; proc2: EPT, VPID, unrestricted guest; exit: save debug,
   host 64-bit, load EFER; entry: load debug, load EFER). A configurable bit we don't implement becomes allowed-0, so a
-  client degrades exactly as on an Intel CPU without that feature, and never sees more than a real Mac would show it.
-  Controls the targets use (A0 Q7, QEMU `hvf.c`) must be in the set: HLT and MWAIT exiting, TSC offsetting, TPR shadow (SVM `V_TPR` + `V_INTR_MASKING`), secondary controls with
-  "virtualize APIC accesses" (the APIC-access page is left unmapped in the NPT and an NPF on it is reported as exit
-  reason 44 with the VMX qualification), RDTSCP, CR3/CR8 load/store exiting, RDTSC, PAUSE, WBINVD exiting,
-  descriptor-table exiting, interrupt-window and NMI-window exiting (SVM VINTR; vNMI, which Zen 4 has), unconditional
-  I/O exiting. SVM has no intercept for RDRAND, RDSEED or XSAVES: RDRAND/RDSEED exiting are allowed-0, and "enable
-  XSAVES" can't be enforced off (a guest that runs XSAVES against its CPUID gets it instead of #UD; documented).
-  Virtualization.framework toggles RDRAND/RDSEED exiting (A0 Q7), so T5 must show it masks them by the capability
-  word (open item O9).
-- **Not advertised in A1**: the VMX preemption timer (SVM has none; `vcpu_run_until` with a deadline other than
-  `HV_DEADLINE_FOREVER` then returns HV_UNSUPPORTED, AppleHV's answer on a CPU without one; VZ and QEMU pass FOREVER),
-  VMCS shadowing (thread trap 8 → HV_UNSUPPORTED as AppleHV without the capability), TSC scaling, PML, EPT A/D
-  (until a test needs them), MBE.
+  client degrades exactly as on an Intel CPU without that feature, and never sees more than a real Mac would show it;
+  where a real Tahoe Mac would have the feature, that is a parity gap and §8 lists it.
+  Controls the targets use (A0 Q7, QEMU `hvf.c`) must be in the set: HLT and MWAIT exiting, TSC offsetting, TPR
+  shadow and "virtualize APIC accesses" (both below), RDTSCP, CR3/CR8 load/store exiting, RDTSC, PAUSE, WBINVD
+  exiting, descriptor-table exiting, interrupt-window exiting (SVM VINTR), NMI-window exiting (below), unconditional
+  I/O exiting, and the VMX preemption timer (pin bit 6, exit bit 22 "save preemption timer"; below). SVM has no
+  intercept for RDRAND, RDSEED or XSAVES: RDRAND/RDSEED exiting are allowed-0, and "enable XSAVES" can't be enforced
+  off (a guest that runs XSAVES against its CPUID gets it instead of #UD; documented). Virtualization.framework
+  toggles RDRAND/RDSEED exiting (A0 Q7), so it must be shown to mask them by the capability word (O9) before T5.
+- **Not advertised in A1**: VMCS shadowing (thread trap 8 → HV_UNSUPPORTED; a parity gap for A2, §8), TSC scaling,
+  PML, EPT A/D (until a test needs them), MBE.
+- **Preemption timer and `run_until` deadlines.** AppleHV implements a finite `vcpu_run_until` deadline with the VMX
+  preemption timer, and returns HV_UNSUPPORTED only on a CPU without that capability (A0 Q1, thread trap 1). Every
+  Tahoe Mac has it, so a client may rely on deadlines. SVM has no such timer, so A1 emulates it: a per-vCPU
+  `thread_call` (kpi.mach), armed at the deadline or at the client's preemption-timer value converted with the
+  advertised timer frequency, runs `mp_cpus_kick` on the CPU running the vCPU. The kick forces an INTR #VMEXIT, and
+  the run loop, which also checks the deadline before each VMRUN and after each exit, reports VMX exit 52
+  (VMX-preemption timer expired), with "save preemption timer" semantics for the remaining count.
+  `HV_DEADLINE_FOREVER` arms nothing. Precision is the thread call's latency (tens of µs), not the VMX timer's cycle
+  granularity; T2 measures it.
+- **NMI window (exit 8).** vNMI tracks the guest's NMI blocking (`V_NMI_BLOCKING` in `int_ctl`), but it isn't an
+  NMI-window exit. With NMI-window exiting on: if NMI blocking is clear at entry, report exit 8 at once without running
+  the guest. Otherwise intercept IRET, and once the IRET has retired, report exit 8. Retirement is detected at the next
+  exit, which the backend forces with a VINTR window request, or by single-stepping the IRET (TF with the forced #DB
+  intercept, §4.9) when the guest's IF stays 0.
+- **TPR shadow vs `V_TPR`.** CR8 reads and writes behave identically: VMX's TPR shadow and SVM's `V_TPR` with
+  `V_INTR_MASKING` both virtualize them without an exit. The backend copies the value between the client's TPR
+  register (rw region) and `V_TPR` (bits 7:4) around VMRUN.
+  - VMX exit 43 (TPR below threshold) has no SVM counterpart. When the client's TPR threshold is non-zero, the backend
+    intercepts CR8 writes and reports exit 43 when the new TPR[7:4] drops below the threshold. With threshold 0
+    (QEMU's setting, A0 Q7) nothing is intercepted.
+  - With `set_apic_address` (thread trap 9) and "virtualize APIC accesses", VMX virtualizes 32-bit accesses to the APIC
+    page's TPR (offset 0x80) without an exit. Here the APIC-access GPA stays unmapped in the NPT. On its NPF the
+    backend decodes the access from the DecodeAssists instruction bytes. An aligned 32-bit read or write at offset 0x80
+    returns or updates `V_TPR`, runs the threshold check and resumes the guest. Any other access is reported as VMX
+    exit 44 (APIC access) with the VMX qualification (page offset and access type).
+  - A0's RyzenHV comparison lists its V_TPR emulation, with `set_apic_address` answering success, among the
+    workarounds (A0 item 9). These rules define the emulation instead.
 - **State.** Guest segment registers convert between VMX access-rights format and SVM's 12-bit attributes;
   interruptibility maps to `INT_SHADOW`; the activity state is kept in software; event injection maps the VMX entry
   interruption field to `EVENTINJ`; IDT-vectoring info comes from `EXITINTINFO`.
 - **Exits.** SVM exit codes translate to VMX basic exit reasons with VMX-format qualification, instruction length
   (`nRIP - RIP`, NRIPS), guest linear/physical address and instruction info: CPUID, HLT, MWAIT, I/O (from IOIO
   EXITINFO1), RDMSR/WRMSR, CR access (DecodeAssists gives the GPR), XSETBV, task switch, interrupt/NMI window, external
-  interrupt, EPT violation (from NPF EXITINFO1 bits) vs EPT misconfiguration, APIC access, triple fault (SVM shutdown),
-  VM-entry failure (VMEXIT_INVALID → exit reason 33 with bit 31).
+  interrupt, EPT violation (from NPF EXITINFO1 bits) vs EPT misconfiguration, APIC access, preemption timer, triple
+  fault (SVM shutdown), VM-entry failure (VMEXIT_INVALID → exit reason 33 with bit 31).
 - Which exits the kernel absorbs follows AppleHV's `hv_vmx_vcpu_t::handle_exit` (0x594e; Lead's read, to be pinned
-  by RE at implementation): MOV-DR, I/O that hits a PIO notifier, EPT violations it resolves itself, RDPMC with
-  `ACCEL_RDPMC`, a preemption-timer exit before the deadline, and external interrupts only when its boolean argument is
-  set (`handle_irq` 0x100d2; otherwise external-interrupt exits go to user space). The SDK's `hv_vcpu_run` comment
-  ("Use hv_vcpu_run_until(..., HV_DEADLINE_FOREVER) for an alternative that does not block on transparently handled
+  by RE): MOV-DR, I/O that hits a PIO notifier, EPT violations it resolves itself, RDPMC with `ACCEL_RDPMC`, a
+  preemption-timer exit before the deadline, and external interrupts only when its boolean argument is set
+  (`handle_irq` 0x100d2; otherwise external-interrupt exits go to user space). The SDK's `hv_vcpu_run` comment ("Use
+  hv_vcpu_run_until(..., HV_DEADLINE_FOREVER) for an alternative that does not block on transparently handled
   VMEXITs", A0c Q4) fits the boolean being "called from run_until". Everything else, and any loop iteration with
-  `hv_ast_pending()`, returns to user space. Open item O4 confirms the boolean in the binary.
+  `hv_ast_pending()`, returns to user space. Open item O4 confirms the boolean in the binary; **O4 and O9 gate T5 and
+  T6 and are closed by RE before any code beyond the skeleton.**
 
 ### 4.9 Kernel-enforced isolation
 
-Whatever the client writes, the VMCB that reaches VMRUN always has:
-- intercepts on VMRUN, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, INVLPGA, VMMCALL (reported as VMCALL), physical INTR, NMI,
-  INIT, SHUTDOWN (a guest triple fault must never reset the host CPU; reported as VMX exit 2), #MC (re-raised in the
-  host), and MSR accesses to EFER, VM_CR, VM_HSAVE_PA, SVM key, TSC ratio and every MSR not on the pass-through
-  allow-list;
-- an I/O permission map with **every port intercepted** (VMX "unconditional I/O exiting" semantics, so a guest can
-  never touch host ports such as 0xCF8/0xCFC or 0xCF9);
-- the kernel's own nCR3, ASID, MSR/IO permission maps and `V_INTR_MASKING` = 1;
-- a guest XCR0 that is a subset of the host's, and an XSAVE image whose header, XSTATE_BV/XCOMP_BV and MXCSR reserved
-  bits pass the checks XRSTOR would fault on (a #GP there is a kernel panic);
+Whatever the client writes, the backend enforces these invariants. They are checked in review and by T8/T11.
+- **Single fetch.** The RW region is user-writable shared memory, including the 64 XSAVE areas (A0 Q5), and a second
+  client thread can change it at any time. Every field the kernel uses (VMCB fields, the XRSTOR image, XCR0, MSR
+  values) is copied once into kernel memory, validated on the copy and used only from the copy. Nothing is re-read from
+  the shared region after validation. The RO region is never trusted on read-back either: it is mapped read-only, and
+  the kernel keeps its own copy of what it wrote.
+- **Default-deny control area.** The VMCB control area is rebuilt on every run from an allow-list, never copied from
+  client state. Always intercepted: VMRUN, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, INVLPGA, VMMCALL (reported as VMCALL),
+  RDPRU, XSETBV, physical INTR, NMI, SMI, INIT, SHUTDOWN (a guest triple fault must never reset the host CPU; reported
+  as VMX exit 2), #MC, #DB and #AC (below), and MSR accesses to EFER, VM_CR, VM_HSAVE_PA, SVM key, TSC ratio and every
+  MSR not on the pass-through allow-list. Client-controlled exits (HLT, MWAIT, CR access, …) are added on top from the
+  translated VMCS controls; they can add intercepts, never remove these.
+- **I/O.** The I/O permission map intercepts **every port** (VMX "unconditional I/O exiting" semantics), so a guest
+  can never touch host ports such as 0xCF8/0xCFC or 0xCF9.
+- The kernel's own nCR3, ASID, MSR/IO permission maps and `V_INTR_MASKING` = 1.
+- **#DB and #AC** are always intercepted, whatever the client's exception bitmap says, and re-injected into the guest
+  when the client didn't ask for them (reported when it did). Otherwise a guest can hold a core in an endless
+  exception-delivery loop (the CVE-2015-5307 / CVE-2015-8104 class).
+- **#MC.** An intercepted machine check is re-raised in host context with `INT 18` right after #VMEXIT, as soon as host
+  state is back (after `VMLOAD` host and STGI), so xnu's machine-check handler sees it (KVM does the same; a fact, no
+  code taken).
+- **XCR0.** A guest XCR0 is valid only if bit 0 (x87) is set; AVX (bit 2) implies SSE (bit 1); the AVX-512 bits 5–7
+  are all set or all clear, and set only with AVX; the MPX bits 3–4 are clear (no MPX on AMD); no bit lies outside the
+  host's CPUID 0xD sub-leaf 0 mask (0x2e7 on the bench: x87, SSE, AVX, the three AVX-512 components and PKRU); and no
+  reserved bit is set. XSETBV is always intercepted and emulated with the same rules (#GP into the guest otherwise).
+  The kernel loads XCR0 only from the validated copy.
+- **XRSTOR image.** Before XRSTOR from the validated copy: XSTATE_BV ⊆ guest XCR0; the header's reserved bytes are
+  zero; XCOMP_BV fits the form used (standard form: 0; compacted: bit 63 set and XSTATE_BV ⊆ XCOMP_BV ⊆ XCR0 | bit
+  63); MXCSR has no bit outside MXCSR_MASK. A #GP from XRSTOR in ring 0 is a kernel panic. RyzenHV's `FpuState.hpp`
+  has the XCR0 rules (lines 44–56) and checks the area in place (`validArea()`, line 73); the backend keeps the rules
+  and moves the check onto the copy.
+- **GIF.** CLGI comes before `VMLOAD` of guest state, and STGI only after `VMLOAD` of host state, so no NMI or SMI can
+  run xnu's handler on a guest-controlled GS base or other guest-loaded state. RyzenHV's `SvmRun.S` (lines 60 and 123)
+  does this; the invariant binds any edit of that file.
 - `EFER.SVME` = 1 in the guest save area (architectural requirement), hidden from the guest's view of EFER.
+
 No kernel pointer or physical address is ever copied out. The RO region and commpage are mapped read-only into the
 task.
 
 ### 4.10 Run loop, FPU, MSRs, TSC
 
-- One run iteration, with interrupts disabled from before the FPU swap until after it: ensure SVM on this CPU (§4.6)
-  → ASID/TLB decisions (§4.7) → XSAVE host state, XSETBV guest XCR0, XRSTOR guest state → swap TSC_AUX → VMSAVE host,
-  VMLOAD guest, `sti; vmrun; cli` (physical interrupts exit the guest through `V_INTR_MASKING`) → VMSAVE guest, VMLOAD
-  host → refill the return-stack buffer → restore host FPU state and TSC_AUX → interrupts on. After the iteration the
-  CPU holds no guest state, which is why `dispatch`/`preempt` have nothing to save.
+- One run iteration, with interrupts disabled from before the FPU swap until after it:
+  1. ensure SVM on this CPU (§4.6); check the deadline (§4.8);
+  2. ASID/TLB decisions and the `inGuestCpu`/`tlbGen` handshake (§4.7);
+  3. save the live host XCR0 (XGETBV). xnu promotes threads to AVX-512 on first use, so on this AVX-512 CPU XCR0 is
+     per thread. Then XSAVE host state, XSETBV the validated guest XCR0, XRSTOR the validated guest image;
+  4. save host DR6/DR7; swap TSC_AUX;
+  5. CLGI, VMSAVE host, VMLOAD guest, `sti; vmrun; cli` (physical interrupts exit the guest through `V_INTR_MASKING`),
+     VMSAVE guest, VMLOAD host, STGI;
+  6. re-raise #MC if that was the exit (§4.9);
+  7. restore host DR7 and DR6. #VMEXIT sets DR7 to 0x400 and leaves the guest's DR6, so an lldb hardware watchpoint on
+     the vCPU thread would otherwise die after the first VMRUN. Restore the host's DR0–3 too if the guest's were
+     loaded;
+  8. refill the return-stack buffer; restore host FPU state, host XCR0 and TSC_AUX; interrupts on.
+
+  After the iteration the CPU holds no guest state, which is why `dispatch`/`preempt` have nothing to save.
 - Debug registers: guest DR6/DR7 live in the VMCB. When the client lets the guest own the DRs (MOV-DR exiting off)
   and the thread has no host debug state, guest DR0–3 are loaded before VMRUN and saved after, inside the
   interrupts-off window; when the thread has host debug state (`volatile_state`, `hv_get_volatile_state`), MOV-DR
@@ -383,6 +602,8 @@ task.
   `set_msr_access` accept only MSRs AppleHV accepts (`msr_rlut`, A0 Q5) that exist on this CPU; Intel-only MSRs (Intel
   PMU, LBR, 0x10b, 0x49 where absent) return HV_UNSUPPORTED instead of a guest #GP later.
 - TSC: VMX TSC offset ↔ VMCB `TSC_OFFSET`; `vm_sync_tsc` (task trap 7) and the TSC-relative vCPU option as AppleHV.
+- Guest XCR0 policy: which guest XCR0 values AppleHV itself accepts and when it loads them is not pinned yet (O14);
+  the §4.9 validity rules apply regardless.
 
 ### 4.11 Commpage, sysctls
 
@@ -415,11 +636,11 @@ mask is computed from CPUID at start, as AppleHV computes it from Intel's bits:
 
 | Bit | AppleHV (Intel) | RyzentoshCPUHV (AMD) | Default |
 |---|---|---|---|
-| 0x01 (A) | L1D flush on every VM entry | clear CPU buffers (VERW) before every VMRUN, only if the CPU reports VERW_CLEAR (Fn8000_0021 EAX[5], AMD's TSA bulletin AMD-SB-7029 for families 19h; verify against the bulletin at implementation); otherwise unsupported | on if supported |
-| 0x02 (B) | IBPB on every VM exit | IBPB (`PRED_CMD`) after every #VMEXIT; with IBPB_BRTYPE microcode this is also the guest→host SRSO mitigation | on |
+| 0x01 (A) | L1D flush on every VM entry | clear CPU buffers (VERW) before every VMRUN, only if the CPU reports VERW_CLEAR (Fn8000_0021 EAX[5], AMD's TSA bulletin AMD-SB-7029 for families 19h; verify against the bulletin at implementation); otherwise unsupported. The bench's CPU doesn't report it with its current firmware (§4.2), so A is unsupported there | on if supported |
+| 0x02 (B) | IBPB on every VM exit | IBPB (`PRED_CMD`) after every #VMEXIT; with IBPB_BRTYPE microcode this is also the guest→host SRSO mitigation. The bench reports neither IBPB_BRTYPE nor SBPB (§4.2), so there it isn't (§8) | on |
 | 0x04 (C) | STIBP while in the guest | STIBP ORed into the guest's effective `SPEC_CTRL` (`V_SPEC_CTRL`), hidden from guest reads | on |
 | 0x08 (D) | IBRS while in the guest | IBRS the same way | off |
-| 0x10 | enhanced IBRS present (informational) | AutoIBRS present (Fn8000_0021 EAX[8]) | info |
+| 0x10 | enhanced IBRS present (informational) | AutoIBRS present (Fn8000_0021 EAX[8]; set on the bench) | info |
 | 0x20 (E) | no SMT sibling for the vCPU thread (`thread_set_no_smt`) | the same kernel call | on |
 
 Always on, not a bit: return-stack-buffer refill after every exit. Turning a default mitigation off follows AppleHV's
@@ -433,9 +654,10 @@ ports/state, APIC bus frequency), task trap 11 (MSI), thread trap 13 (`vcpu_requ
 load/store cache, APIC control, LVT trigger), with Apple's state formats (APIC 0xf8 B, IOAPIC 0x118 B, ATPIC 0x14 B,
 A0 Q1) and AppleHV's rule that APIC VMs use `run_until`. Source: bhyve `vlapic.c`/`vioapic.c`/`vatpic.c`
 (BSD-2-Clause, copyable with notices after a license-auditor pass); AppleHV's class names (`hv_vlapic_t` etc.) suggest
-the same lineage, but nothing of Apple's is translated. The virtual-APIC/TPR plumbing from A1 is reused. A2 has its
-own candidate boot and tests (VirtualBox NEM with spaces and APIC if a client uses it; a framework-level test of
-every `hv_vm_lapic_*`/`ioapic_*`/`atpic_*` call).
+the same lineage, but nothing of Apple's is translated. The virtual-APIC/TPR plumbing from A1 is reused. A2 also owns
+the VMCS-shadowing gap (thread trap 8, §4.3): it decides how to close it, and the matrix row says unsupported until
+then. A2 has its own candidate boot and tests (VirtualBox NEM with spaces and APIC if a client uses it; a
+framework-level test of every `hv_vm_lapic_*`/`ioapic_*`/`atpic_*` call).
 
 ## 6. Reuse and provenance
 
@@ -446,9 +668,9 @@ PROVENANCE rows:
 |---|---|
 | `VmcsFields.def`, `HvSlots.hpp` (slot ↔ field table; identical to Apple's `vmcs_rlut` except slot 0, A0) | fix slot 0 to Apple's value |
 | `VmxMap.hpp`, `VmcsState.hpp`, `VMCB.hpp` (VMCS-on-VMCB translation, VMCB layout) + `tests/vmx_map_test.cpp`, `vmcs_state_test.cpp` | extend to the capability rule of §4.8; one host test per advertised control and exit |
-| `Npt.hpp` + `tests/npt_test.cpp` | add the downgrade protocol, ASIDs, spaces |
-| `FpuState.hpp` + `tests/fpu_state_test.cpp` | add the MXCSR/XCOMP_BV checks of §4.9 if missing |
-| `SvmRun.S` | add RSB refill and SPEC_CTRL handling |
+| `Npt.hpp` + `tests/npt_test.cpp` | add lazy pinning, the downgrade protocol, ASIDs, spaces |
+| `FpuState.hpp` + `tests/fpu_state_test.cpp` | move the area check onto the kernel copy (§4.9 single fetch); add the XCR0/XCOMP_BV/MXCSR rules of §4.9 if missing |
+| `SvmRun.S` | add RSB refill, SPEC_CTRL handling, host DR6/DR7 and XCR0 restore; keep the CLGI/STGI order (§4.9) |
 
 Rewritten for Apple's ABI and this ADR: the front end (traps, callbacks, policy, lifecycle; RyzenHV's
 `HvFrontend.cpp` has 16-entry tables, stubs and no policy), SVM enable (lazy, no boot-args), memory lifetime. Not
@@ -467,17 +689,28 @@ APM. Nothing from AppleHV beyond interface facts.
 
 ## 8. Consequences and known gaps
 
-- **Wired guest memory.** A1 pins a VM's mapped memory; a real Mac can page guest memory out. VMs run, but memory
-  overcommit and compression of guest pages don't happen. Tracked as **A3**: pin on first touch (NPF) and reclaim
-  under pressure with the downgrade protocol (§4.7). xnu never calls the `memory_pressure` slot (A0b B3), so A3 needs
-  another kernel signal for pressure; finding one that isn't polling is A3's first research item. The matrix row
-  carries the gap.
-- **No in-kernel APIC until A2** (§5); no preemption-timer deadlines until a client needs them.
+- **Wired guest memory.** A1 pins guest pages on first touch and keeps them wired until unmap or VM destruction,
+  within a global budget (§4.7); a real Mac can page guest memory out. VMs run, but overcommit and compression of
+  guest pages don't happen. **Parity gap**: matrix row and issue, tracked as **A3** (reclaim under pressure with the
+  downgrade protocol). xnu never calls the `memory_pressure` slot (A0b B3), so A3 needs another kernel signal for
+  pressure; finding one that isn't polling is A3's first research item. **The Orchestrator's explicit acceptance of
+  this gap is required before A1 ships** (O15).
+- **Parity gaps until A2:** the in-kernel APIC (§5) and VMCS shadowing (thread trap 8). Every Tahoe-capable Mac has
+  both; each gets a matrix row and an issue.
+- **Execute-only guest mappings** are refused (NPT can't express them, §4.7); matrix row.
+- **Preemption-timer precision** is the thread call's latency, not the VMX timer's (§4.8).
 - **New attack surface.** A kernel-mode hypervisor is reachable by any entitled process. §4.9 lists the invariants the
-  reviewer checks; fuzzing the trap ABI from user space is part of the test plan.
-- **Private symbol** `hv_support_available` (§3.2), resolved through Lilu: if a future build removes it, the backend
-  still works and `kern.hv_support` stays 0, visibly.
-- **SRSO** host-wide exposure on Zen 4 is not something a backend can fix alone; documented, not hidden.
+  reviewer checks; T8 and the fuzzing run T11 (§9) exercise them.
+- **Private symbol and ordering.** `hv_support_available` (§3.2) is resolved through Lilu. If a future build removes or
+  moves it, or Lilu can't serve the callback, the backend still works and `kern.hv_support` stays 0, visibly. The
+  publish relies on §3.2.1's residual ordering assumption.
+- **No unload.** Once the trap tables are registered the PlugIn can't be stopped or unloaded until shutdown (§4.2);
+  updating it needs a reboot, like any boot kext.
+- **CPU vulnerabilities the firmware leaves open.** The bench's CPU reports no SRSO_NO, SBPB or IBPB_BRTYPE, and no
+  VERW_CLEAR (§4.2). So mitigation B's IBPB doesn't stop SRSO from guest to host, SRSO across the whole host is not
+  something a backend can fix alone, and the TSA VERW mitigation (A, AMD-SB-7029) is unavailable: the state Linux
+  reports as "Vulnerable: No microcode". These are residual risks for a firmware or microcode update; documented, not
+  hidden.
 - **kpi.private and the sandbox library** from a non-Apple kext: OpenCore injection links them; an Auxiliary KC
   install via `kmutil` may refuse. Delivery stays OpenCore injection.
 - Another hypervisor that sets `EFER.SVME` itself (VirtualBox 6's kernel driver) can't run a VM at the same time as an
@@ -486,46 +719,98 @@ APM. Nothing from AppleHV beyond interface facts.
 
 ## 9. Test plan
 
-**Host (any machine, `make test`, clang + gcc, ASan/UBSan):** capability synthesis against the §4.8 rule; every VMX
-field ↔ VMCB mapping; every exit translation (SVM exit code + EXITINFO → VMX reason + qualification); segment
-attribute conversion; NPT build/unmap/protect incl. fragmented descriptors; ASID allocator (migration, wrap); the
-downgrade protocol state machine; XSAVE image validation (bad header, XSTATE_BV ⊄ XCR0, MXCSR reserved bits); the
-policy function (each entitlement/SDK/sandbox/hv_disable/mitigation case); trap argument validation tables.
+**Host (any machine, `make test`, clang + gcc, ASan/UBSan):**
+- capability synthesis against the §4.8 rule; every VMX field ↔ VMCB mapping; every exit translation (SVM exit code +
+  EXITINFO → VMX reason + qualification), including the exit-8, exit-43/44 and deadline → exit-52 paths; segment
+  attribute conversion;
+- NPT build/unmap/protect incl. fragmented descriptors and lazy pinning with the budget; ASID allocator (migration,
+  wrap, space switch); the downgrade protocol and the `inGuestCpu`/`tlbGen` handshake (every interleaving of the two
+  sides);
+- XCR0 validity rules; XSAVE image validation (bad header, XSTATE_BV ⊄ XCR0, both XCOMP_BV forms, MXCSR reserved
+  bits); single fetch (the validators run on a copy while a second thread mutates the source);
+- the policy function (each entitlement/SDK/sandbox/hv_disable/mitigation case); trap argument validation tables.
 
 **Bench build:** `make kext symbols analyze kclink package` (kclink now with Lilu → RyzentoshCPUHV and kpi.private).
 
 **Candidate boot (Orchestrator, EFI lock), after B1:**
 | # | Test | Pass |
 |---|---|---|
-| T1 | `ioreg`: RyzentoshCPUHV attached on IOResources in category AppleHV; AppleHV not loaded (`kmutil showloaded`); `kern.hv_support` = 1 right after login; `kern.hv.*` present | all |
-| T2 | Framework API suite (`tools/hvcheck`, our own, built on RyzenHV's MIT `tools/hvf-smoke` where useful): VM/vCPU lifecycle, map/unmap/protect, spaces, registers, VMCS, MSRs, FP state, run/run_until, interrupt from another thread, PIO notifier | every case returns AppleHV's codes |
+| T1 | `ioreg`: RyzentoshCPUHV attached on IOResources in category AppleHV, and **AppleHV not attached**; `kern.hv_support` = 1; `kern.hv.*` present. Ordering (§3.2.1): the PlugIn's logged publish time is before launchd's first log line, and remoted logs "initializing virtualmachine device" | all, on every candidate boot |
+| T2 | Framework API suite (`tools/hvcheck`, our own, built on RyzenHV's MIT `tools/hvf-smoke` where useful): VM/vCPU lifecycle, map/unmap/protect, spaces, registers, VMCS, MSRs, FP state, run, run_until with finite deadlines (exit 52, measured lateness), interrupt from another thread, PIO notifier. **Conformance to the RE notes** (A0/A0b/A0c): there is no Intel-Mac reference run, so this shows conformance to what the RE recorded, not measured parity | every case returns the codes and exits the RE notes record |
 | T3 | Policy: unentitled binary → HV_DENIED; `sysctl kern.hv_disable=1` (as root, Orchestrator) → HV_DENIED | both |
 | T4 | QEMU `-accel hvf` boots a Linux guest to a shell | boots |
-| T5 | A Virtualization.framework Linux guest (Apple's sample, ad-hoc signed with `com.apple.security.virtualization`) boots | boots |
-| T6 | Docker Desktop (VZ backend) `docker run hello-world` (install needs the owner's OK) | runs |
-| T7 | `kill -9` a VM process with 4 vCPUs and 4 GiB mapped: wired memory returns to its baseline (`vm_stat`); 100 create/destroy cycles: no growth | both |
-| T8 | Guest isolation: a guest triple fault, a guest `out 0xcf9`, a guest `hlt` loop, a guest storm of `cpuid` | host unaffected, exits reported |
-| T9 | Sleep/wake ×3 with a running VM (blocked while the firmware framebuffer prevents system sleep, TESTPLAN P7; runs when sleep works) | VM continues |
+| T5 | A Virtualization.framework Linux guest (Apple's sample, ad-hoc signed with `com.apple.security.virtualization`) boots. Runs only after O4 and O9 are closed | boots |
+| T6 | Docker Desktop (VZ backend) `docker run hello-world` (install needs the owner's OK). Runs only after O4 and O9 are closed | runs |
+| T7 | `kill -9` a VM process with 4 vCPUs and 4 GiB mapped and touched: wired memory returns to its baseline (`vm_stat`); 100 create/destroy cycles: no growth; a VM that touches past the pin budget gets HV_NO_RESOURCES and the host stays responsive | all |
+| T8 | Guest isolation: a guest triple fault, a guest `out 0xcf9`, a guest `hlt` loop, a guest storm of `cpuid`; an #AC-loop and a #DB-loop guest; garbage fpstate (bad XCR0, XSTATE_BV, MXCSR); a second client thread mutating the RW region and the XSAVE areas during runs; unmap while a vCPU runs; `mach_vm_protect` to RW on the RO region and on the commpage mapping; `exec` with a live VM | host unaffected, exits reported, protect refused, no panic |
+| T9 | Sleep/wake ×3 with a running VM. Blocked while the firmware framebuffer prevents system sleep (TESTPLAN P7); until it runs, the matrix shows parity item 6 as unproven | VM continues |
 | T10 | Regression: sensors (P3–P5), MCE block (P2), idle power with no VM equals B1's number (SVM off) | unchanged |
+| T11 | Fuzzing from user space: random and mutated arguments to all 28 traps, and random RW-region contents between and during runs, for at least an hour | no panic, no leak, only documented error codes |
+| T12 | SMP migration stress: 8 vCPU threads unpinned across all 24 CPUs for 10 minutes while another thread maps, unmaps and protects | no stale-translation access (guest-side checksums), no panic |
+| T13 | SVM-off fallback: a test build whose `probe()` declines | AppleHV attaches as today, `kern.hv_support` 0, nothing else changes |
+| T14 | `EFER.SVME` clear on every CPU with no VM: a read-only diagnostic sysctl counts the CPUs with SVME set | 0 after boot and after the last VM exits |
 
 ## 10. Rollback
 
-Disable the PlugIn's `Kernel/Add` entry: AppleHV takes the category again and the machine is as today. Without SVM
-(BIOS off) `probe()` declines on its own.
+Disable the PlugIn's `Kernel/Add` entry and reboot: AppleHV takes the category again and the machine is as today (the
+PlugIn can't be unloaded at run time, §4.2). Without SVM (BIOS off) `probe()` declines on its own.
 
 ## 11. Open items
 
 Closed while writing this ADR: AppleHVClient doesn't exist (A0b B1, A0c Q3); callback contexts (A0b B3); `exec()`
 calls `task_destroy` (A0b B3); `hv_support_available` is writable data (A0b B6); VZ's `isSupported`/validation and
-entitlements (A0c Q1/Q2); mitigation bits (A0b B7); `vmx_cap_constraints` (A0b B9); HV_FAULT (A0c Q4).
+entitlements (A0c Q1/Q2); mitigation bits (A0b B7); `vmx_cap_constraints` (A0b B9); HV_FAULT (A0c Q4). Closed in the
+revision after review 1: where 25G241 calls `PE_initialize_console(kPEEnableScreen)` relative to root mount, and the
+first reader of `kern.hv_support` (§3.2.1; remoted, A0c open item 3); no kext imports `_hv_get_support` (§3.2); the
+§4.2 CPUID gates on the bench (cpuidump, 2026-12-07 20:30Z).
 
 | Id | Question | Closed by |
 |---|---|---|
-| O4 | The boolean argument of AppleHV's `handle_exit` (run_until mode vs APIC VM) and the full list of exits `run()` absorbs | RE of `hv_vmx_vcpu_t::run` 0x66ae at implementation |
-| O8 | Is SVM enabled in this BIOS (VM_CR.SVMDIS)? | bridge 0008 Part A step 3 |
-| O9 | Does Virtualization.framework mask RDRAND/RDSEED exiting by the capability word (SVM can't intercept them)? | RE of the VZ XPC's control setup, then T5 |
+| O4 | The boolean argument of AppleHV's `handle_exit` (run_until mode vs APIC VM) and the full list of exits `run()` absorbs. Gates T5/T6 | RE of `hv_vmx_vcpu_t::run` 0x66ae, before code beyond the skeleton |
+| O8 | Is SVM enabled in this BIOS (VM_CR.SVMDIS = 0)? The CPUID part of the §4.2 gates is answered by the bench dump (§4.2) | bridge 0008 Part A step 2 |
+| O9 | Does Virtualization.framework mask RDRAND/RDSEED exiting by the capability word (SVM can't intercept them)? Gates T5/T6 | RE of the VZ XPC's control setup, before code beyond the skeleton |
 | O10 | Interrupt state at the `suspend` call (no `cli` in `acpi_sleep_kernel`); what AppleHV's vm+0x2a0 / vcpu+0x188 do after resume | A0b open items 1 and 3 |
-| O11 | KPI-set membership of every import (`cpu_number`, `thread_call_*`, `sysctl_*`, `mp_*`) | the bench's System.kext symbol sets, then `make kclink` |
+| O11 | KPI-set membership of every import (`cpu_number`, `thread_call_*`, `sysctl_*`, `mp_*`, `_mh_execute_header`, `getsegbynamefromheader`) | the bench's System.kext symbol sets, then `make kclink` |
+| O12 | How the in-memory kernel header's addresses relate to the KASLR slide in the Boot KC, for the §3.2 bounds check | implementation: compare with the KDK addresses on the bench |
+| O13 | AppleHV's answer for task trap 11 and thread trap 13 on a VM without the in-kernel APIC (HV_NO_DEVICE is inferred) | RE of AppleHV traps 11 and 13 |
+| O14 | AppleHV's guest-XCR0 rule: which values it accepts and when it loads them (rw pending flag 0x20, A0) | RE of AppleHV `prepare_run` |
+| O15 | The Orchestrator's acceptance of wired guest memory (§8) and of §3.2.1's residual ordering assumption | Orchestrator decision |
 
-Models: design by claude-opus-5-5/max (Lead); RE by claude-opus-5-5/high (reverse-engineer ×2); web facts by
-claude-haiku-5-5/medium (web-researcher).
+## 12. Review record
+
+### Review 1 (claude-fable-5-2/high, 2026-12-07): request changes
+
+Blocking findings and where they are addressed: B1 (when the `kern.hv_support` store can happen) in §3.2, §3.2.1 and
+§4.2; B2 (isolation invariants) in §4.9 and §4.10; B3 (downgrade ordering, ASIDs, map-over, space switch) in §4.7.
+Should-fix: S1 §4.7/§8; S2 §4.3/§4.8/§8; S3 §4.2/§4.8 (the bench's CPUID dump of 2026-12-07 20:30Z answers its
+request to dump Fn8000_000A); S4 §4.10; S5 §4.4/§4.5; S6 §4.2; S7 §3.2; S8 §9; S9 §4.8/§11; S10 §2, §4.3 and §4.6.
+Nits: T1 "not attached" (§9), exec-only refused (§4.7), #MC re-raise (§4.9), the F-0002 reference (FINDINGS).
+
+**Ruling on §3.1: parity path.** `probeCandidates` picks by score within a category and skips a personality whose
+category is taken; the replacement branch needs `IOPrimaryDriverTerminateOptions` on the client, which we don't set.
+No boot/non-boot combination terminates us, and when we arrive first the break comes before `isModuleLoaded`, so
+AppleHV is never loaded. This is IOKit's own selection, made in `Info.plist`, with a `probe()` that declines honestly,
+and stronger than the ADR-0001 precedent because the holder is a working driver for the CPU present. Conditions: T1 on
+every candidate; no `start()`-time stealing; the strict `probe()` of §4.2 (S3).
+
+**Ruling on §3.2: not a workaround; platform enablement.** Option A is none of what the parity rule forbids (no script,
+daemon, timing, boot-arg or code patch), and it yields the real-Mac observable that parity target 5 requires; D fails
+"if a real Mac can, we must". It is also not what a real Mac's driver does, so it is classed as platform enablement,
+like the AMD_Vanilla patches but narrower, and recorded that way rather than as plain parity. B is worse than first
+stated (§3.2 table). The acceptance holds only if:
+- the store is ordered before the first reader by argument, with no wait in `start()` (§3.2.1);
+- S7's hardening and fail-closed-to-D are in place (§3.2 conditions 3 and 6);
+- it is re-verified for every pinned build (condition 7).
+
+If the ordering can't be shown, A degrades into a late fix-up, which is a workaround: A1 then ships D and escalates.
+
+Review 1's open questions:
+- `PE_initialize_console(kPEEnableScreen)` relative to IOResources matching and root mount: answered in §3.2.1.
+- An Intel Mac for T2: none available, so T2 is relabelled as conformance.
+- AVX-512 promotion: xnu promotes threads on first use, so the backend saves and restores the live XCR0 either way
+  (§4.10).
+- Wired guest memory: O15.
+
+Models: design by claude-opus-5-5/max (Lead); RE by claude-opus-5-5/high (reverse-engineer ×2) and by the Lead (the
+§3.2.1 evidence, the CPUID dump); web facts by claude-haiku-5-5/medium (web-researcher); review 1 by
+claude-fable-5-2/high (reviewer); the revision after review 1 by claude-opus-5-5/max (a fork of the Lead).
