@@ -1,11 +1,11 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 21:10Z by the Ryzentosh-CPU Lead (top-level thread `mcp:launch:93e39b…`, claude-opus-5-5 / max
+Updated: 2026-12-07 21:55Z by the Ryzentosh-CPU Lead (top-level thread `mcp:launch:93e39b…`, claude-opus-5-5 / max
 while designing), branch `research/14-cpu-phase2` (issue ownback/Ryzentosh#14).
 
 ## Phase
-**Phase 2: ADR-0004 revised twice (after Fable review 1, then for prior art); the Fable re-check is next. ADR-0002
-waits for bridge 0008.** This thread replaced the
+**Phase 2: ADR-0004 at revision 3 (after Fable reviews 1 and 2, and prior art); waiting for the reviewer's
+confirmation. ADR-0002 waits for bridge 0008.** This thread replaced the
 delegated CPU Lead at bfbbaa7 (its handoff is in git history of this file).
 
 ## Merged
@@ -37,9 +37,24 @@ delegated CPU Lead at bfbbaa7 (its handoff is in git history of this file).
       or `_hv_support_init`. The VZ XPC service imports 20 HVF calls, none from A2, so VZ needs only A1 (plus
       O4/O9/O16).
     - New O16: VZ and MSR 0x49 (AMDVirt's IBPB report).
-  - **Next:** a fresh Fable re-check, asking for re-rulings on §3.2 A and §3.2.1. Brief: the review-1 findings (ADR
-    §12; full text in the scratchpad `adr0004-review1.md` while it exists). Then mark CPU#6 ready and tell the
-    Orchestrator.
+  - **Review 2** (Fable re-check of 3336bbe, claude-fable-5-2/high, 21:3xZ): **REQUEST CHANGES**, two small
+    blocking fixes. The §3.2 ruling carries over to A (platform enablement). §3.2.1 meets review 1's condition only
+    with a root-mount guard.
+    - N1: `vfs_rootvnode()` must be NULL before the store and is re-read after the fenced store, giving
+      `HVSupportOrdered`. A late `start()` then means D instead of a silent late publish.
+    - N2: INVD always intercepted.
+    - F1–F8: deadline race, `thread_call_cancel_wait` lifetime, the exit-8 state machine, LbrVirt gate, PKRU
+      switching, `exitEpoch` downgrade wait, binding at first touch (O17), O16 not absorbing the exit.
+    - Review text: scratchpad `adr0004-review2.md`; the record is in ADR §12.
+  - **Revision 3 (this commit): all of review 2 addressed.** Bench facts behind it (read-only):
+    - host XCR0 = 0x7;
+    - `vfs_rootvnode`/`vnode_put` in kpi.bsd, `thread_call_cancel_wait` in kpi.private;
+    - Sandbox (Boot KC, depends on AMFI) loads right after `PE_init_iokit()` via `load_security_extensions_function()`
+      (bench tags AMFI 28, Sandbox 46, Lilu 57);
+    - AppleHV uses `kernel_debug`, not `hv_trace_guest_*`.
+  - **Next:** ask the same reviewer (agent `ab372f2a3baa60da9`, while it exists) to confirm revision 3. Then mark
+    CPU#6 ready and tell the Orchestrator. O15 for the Orchestrator is now: wired guest memory, and D on boots where
+    `start()` comes after the root mount.
 - 5c9e3e8 (pushed, in CPU#6): [ADR-0002 draft](decisions/ADR-0002-cstates-pmkextregister.md), the CHANGELOG
   "Documentation" entry, `tools/pcheck/cpuidump.c` + Makefile (`make pcheck`; bench build with the WARN flags OK).
   The Orchestrator asked for the early push (20:4xZ) and wants no reply until CPU#6 is ready for merge.
