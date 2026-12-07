@@ -3,6 +3,19 @@
 Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: research → alpha → beta → stable.
 
 ## [Unreleased]
+### Added
+- **RyzentoshCPU.kext v0.1** (ADR-0001): CPU die temperature (`TCXc`, sp78, from Tctl) and package power (`PCPT`,
+  sp96, from RAPL) as the SMC keys real Macs use, served through VirtualSMC without a polling thread; replaces
+  SMCProcessorAMD. Unreadable temperature reports Apple's "can't be read" code (0x8000).
+- `RyzentoshCPUMCEBlock` personality: holds the `AppleIntelMCEInterruptController` match category on AMD so
+  AppleIntelMCEReporter never attaches, with or without `board-id`; replaces AppleMCEReporterDisabler.
+- Host unit tests for all decoding, the power meter and the SMC encodings; `make kext symbols kclink analyze package`.
+- Vendored Lilu 1.7.2 and VirtualSMC 1.3.8 SDK headers (BSD-3-Clause), see PROVENANCE.md.
+
+### Removed (compared with the kexts it replaces)
+- SMCProcessorAMD's invented frequency keys (`FCPE`, `FCxE`) and its Tctl copies under proximity/other keys
+  (`TC0P`, `TC0E`, …). No real Mac has an SMC frequency key; see ADR-0001 §2.
+
 ### Changed
 - Scope set to one kext, **RyzentoshCPU.kext**, per the owner's layout decision (2026-11-27). It absorbs SMCProcessorAMD (as VirtualSMC CPU sensor keys), AppleMCEReporterDisabler (as the AppleMCEReporter-blocking personality) and the AMD-V backend for Hypervisor.framework (starting from RyzenHV, MIT). The AMD_Vanilla kernel patches stay in config.plist until this kext can replace some of them.
 - README, BRIEF and CLAUDE.md scope lines updated to match.

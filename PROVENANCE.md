@@ -4,3 +4,14 @@ Every file derived from third-party code gets one row. Study-only sources (Vermi
 
 | File | Source repo @ commit | Source path | License | What changed |
 |---|---|---|---|---|
+| `third_party/Lilu/Headers/kern_util.hpp`, `kern_config.hpp`, `kern_compat.hpp` | [acidanthera/Lilu](https://github.com/acidanthera/Lilu) @ tag 1.7.2 (`e4748cc`) | `Lilu/Headers/` | BSD-3-Clause (`third_party/Lilu/LICENSE.txt`) | Unmodified. Compile-time only (the VirtualSMC SDK includes them); the kext imports no Lilu symbol. |
+| `third_party/VirtualSMCSDK/*.h*` | [acidanthera/VirtualSMC](https://github.com/acidanthera/VirtualSMC) @ tag 1.3.8 (`b15991d`) | `VirtualSMCSDK/` | BSD-3-Clause (`third_party/VirtualSMCSDK/LICENSE.txt`) | Unmodified. The plugin API RyzentoshCPU is built against. |
+
+## Studied, not copied
+
+| Source | License | What was used |
+|---|---|---|
+| [macos86/SMCProcessorAMD](https://github.com/macos86/SMCProcessorAMD) @ `9852d55` (tag 1.0.1, formerly lorys89), derived from trulyspinach/SMCAMDProcessor | BSD-3-Clause | Its key list only, to name what v0.1 drops (ADR-0001 §2). No code. |
+| AppleMCEReporterDisabler 1.2 (acidanthera bugtracker #424 attachment) | none stated | Its behaviour (Ryzentosh-EFI RB-0003b §4). Nothing copied; the personality is written from Apple's 25G241 AppleIntelMCEReporter matching dictionary. |
+| VirtualSMC 1.3.8 `Sensors/SMCProcessor`, `VirtualSMC/kern_keystore.cpp`, `kern_prov.cpp`, `kern_vsmcapi.cpp`; `Docs/SMCDumps/*`, `Docs/SMCKeysMacPro.html` | BSD-3-Clause | The plugin pattern (read-armed one-shot timer), the readAccess() calling context and ownership rules; the real-Mac key names, types and error codes. No code copied. |
+| Linux `drivers/hwmon/k10temp.c`, `arch/x86/kernel/amd_node.c`, `arch/x86/kernel/cpu/amd.c`, `arch/x86/events/rapl.c`, `arch/x86/include/asm/msr-index.h` (linux-amdgpu `9437ee8`) | GPL-2.0 | Register facts only (addresses, bit fields, offsets): ADR-0001 §3. No code. |

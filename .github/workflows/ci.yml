@@ -21,7 +21,7 @@ jobs:
           ! git grep -nE '/Users/[a-z]+' -- . ':!.github/*' || { echo 'home path found'; exit 1; }
       - name: SPDX headers on sources
         run: |
-          missing=$(git ls-files '*.c' '*.cpp' '*.h' '*.hpp' '*.m' '*.mm' '*.swift' '*.rs' | while read f; do head -5 "$f" | grep -q SPDX-License-Identifier || echo "$f"; done)
+          missing=$(git ls-files '*.c' '*.cpp' '*.h' '*.hpp' '*.m' '*.mm' '*.swift' '*.rs' ':!third_party/*' | while read f; do head -5 "$f" | grep -q SPDX-License-Identifier || echo "$f"; done)
           [ -z "$missing" ] || { echo "Missing SPDX header:"; echo "$missing"; exit 1; }
       - name: Plist lint
         run: git ls-files '*.plist' | xargs -I{} plutil -lint {} || true
