@@ -1,6 +1,6 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 ~01:50Z by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
+Updated: 2026-12-07 ~01:40Z (bench clock) by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
 
 ## Phase
 v0.1 (release 0.1.0-alpha, control plane `docs/LLMs/RELEASE-0.1.md` step 5). The first Fable review asked for changes;
@@ -32,29 +32,39 @@ all of them are fixed and pushed (d4d989c). Next: a macOS rebuild on the bench, 
 
 ## In flight
 - **PR:** https://github.com/ownback/Ryzentosh-CPU/pull/2
-- **macOS CI is green on 23f9c07** (Xcode 16.4, SDK 15.5): host tests, both kext binaries, plist and version checks,
-  no Lilu/VirtualSMC imports in the PlugIn, analyzer clean. The plugin record is now constant-initialised static
-  storage, which also fixed the analyzer finding on the old heap version.
-- **Still needs the bench:** `symbols` (KDK 25G241) and `kclink` (boot-KC copy, full chain plus the PlugIn alone).
-  I'm waiting for the Orchestrator's slot ("bench back"). Then, niced, in `~/tmp-ryzentosh-cpu`:
-  - `git fetch --depth 1 origin feat/v0.1-sensors-mce && git reset --hard FETCH_HEAD`
-  - `make test kext symbols analyze kclink package`
+- **Bench, 2026-12-07 ~01:30Z, on b9afb7b and then 565dc4a:**
+  - `make test kext symbols analyze kclink package` all pass.
+  - symbols: 312/312 imports for RyzentoshCPU and 290/290 for the PlugIn.
+  - KextInject links Lilu → VirtualSMC → RyzentoshCPU → PlugIn, and then the PlugIn alone, with 0 imports to
+    address 0.
+  - The zip is reproducible: two clean builds give sha256
+    `a43d309d2ff730971e1f0660b10615cc571b171dc2035931b8f1bc42afcd10a3`.
+  - Toolchain: bench CLT + KDK 25G241.
+- **macOS CI** is green as well.
+- **Fable re-check running:** delegate_task, claude-fable-5-2, high.
 - **Bench scratch clone** `~/tmp-ryzentosh-cpu`: delete it after the rc1 build.
 
 ## Next step
 1. Bench rebuild.
 2. A new Fable re-check through delegate_task (`claude-fable-5-2`, high), given the brief, the findings and the fixes.
-3. Tag `v0.1.0-rc1` as a pre-release (zip + sha256) and hand it to the EFI Lead:
-   - Two Kernel/Add entries: RyzentoshCPU after Lilu and VirtualSMC, plus `Contents/PlugIns/RyzentoshCPUMCEBlock.kext`.
-   - Remove SMCProcessorAMD and AppleMCEReporterDisabler.
+3. Tag `v0.1.0-rc1`: **a tag only, no GitHub Release or assets** (Orchestrator 2026-12-07). Every public download
+   waits for the owner's OK at the end of the umbrella release. Hand the EFI Lead:
+   - the tag;
+   - the zip's sha256;
+   - the build command: on the bench, `make package` at the tag.
+   The EFI changes are two Kernel/Add entries (RyzentoshCPU after Lilu and VirtualSMC, plus
+   `Contents/PlugIns/RyzentoshCPUMCEBlock.kext`) and removing SMCProcessorAMD and AppleMCEReporterDisabler. The CPU
+   candidate is about 4th in the EFI order: USB → NVMe → hygiene → CPU → SIP/SecureBoot → boot-args → RC.
+   The rc1 notes must say that TC0P is lost; PLATFORM backs it later.
 4. P1–P8 and P2b (ADR-0001 §8).
 
-## Open questions (sent to the Orchestrator)
-1. btop-style apps that read only TC0P lose the CPU temperature. Accept for 0.1; PLATFORM could back TC0P later.
-2. Per-CCD temperatures stay unpublished until the topology work.
-3. The AppleIntelMCEReporter panic isn't reproduced on 25G241; the block is defensive. P2b (board-id restored) is the
-   real test.
-4. **PCPT under MacPro7,1** (parity call): publish with iMacPro1,1's tuple (recommended), or TCXc only?
+## Open questions
+- Answered by the Orchestrator (2026-12-07):
+  - Q1: losing TC0P is accepted for 0.1; it goes in the rc1 notes, and PLATFORM's Super I/O sensor backs it later.
+  - Q2: OK.
+  - Q3: no reproduction boot; the CPU candidate's boot proves the block holds.
+- Still open: **Q4, PCPT under MacPro7,1** (parity call). I recommend publishing it with iMacPro1,1's format; the
+  alternative is TCXc only.
 
 ## Blockers
-None. Waiting on a bench slot.
+None. Waiting on the Fable re-check, and Q4.
