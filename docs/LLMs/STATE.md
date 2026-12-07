@@ -1,10 +1,11 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 ~02:10Z by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
+Updated: 2026-12-07 ~01:58Z by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
 
 ## Phase
-v0.1 (release 0.1.0-alpha, step 5). Review 1 and re-check 1 have both been fixed. **Re-check 2 (Fable) is running**
-on 0edb3be. After it: tag rc1.
+v0.1 (release 0.1.0-alpha, step 5). **Fable re-check 2: APPROVE WITH NITS** (no blockers, no should-fixes). The nits
+are fixed in 4dd173a, and CI is green. Waiting for the bench to be free again (NVMe candidate reboot ~01:57Z, idle
+until ~02:10Z). Then: bench build, tag rc1.
 
 ## Done
 - **Design:** [ADR-0001](decisions/ADR-0001-v0.1-sensors-and-mce.md) (proposed, revised after the review). Keys:
@@ -53,7 +54,14 @@ on 0edb3be. After it: tag rc1.
   - kclink passes, both passes.
   - The zip is reproducible: sha256 `ffc5e25e65afa00ba84a4e9c283d4f5a4730f2392a5e83e3c1e55e1b0e5d5754`.
   - CI is green.
-- **Fable re-check 2 running** (delegate_task, claude-fable-5-2, high).
+- **Fable re-check 2: APPROVE WITH NITS.** Nits fixed in 4dd173a:
+  - Tri-state plugin claim.
+  - Unreliable clock pairs are skipped.
+  - A failing energy read drops PCPT ("not readable") instead of freezing it.
+  - `stop()` clears the owner under the work-loop gate.
+  - ADR wording on the sleep check.
+  - Host tests: 37 tests, 171 checks. CI green.
+- **The bench build on 4dd173a was cut off by the reboot.** Rerun after 02:10Z, then tag.
 - **Bench scratch clone** `~/tmp-ryzentosh-cpu`: delete it after the rc1 build.
 
 ## Next step
