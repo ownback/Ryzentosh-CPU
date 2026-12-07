@@ -2,6 +2,142 @@
 
 Measured facts that shape later work. Newest first.
 
+## F-0003: CPU power management on 25G241: the Apple interface exists, and no existing AMD project uses it well (2026-12-07)
+
+**Question (Orchestrator, phase 2 track B):** what does macOS give a real Intel Mac for CPU power management, what can
+be provided for AMD through the same interface, and what do the existing AMD PM projects really do?
+
+**25G241 kernel facts** (KDK `kernel` + dSYM, bench sysctl/ioreg, read-only, 2026-12-07; Apple binaries stay in the
+Dell's gitignored `temp/`):
+- **The pre-XCPM kext interface is still there and exported.**
+  - `pmKextRegister` and `pmCPUControl` are exported in `com.apple.kpi.unsupported` (System.kext/Unsupported).
+  - `pmKextRegister` requires version `0x66` (`PM_DISPATCH_VERSION` 102).
+  - It **panics if `pmDispatch` is already set** (xnu `pmCPU.c`: "Attempt to re-register power management interface").
+  - The `pmDispatch_t` layout in public xnu-12377 `osfmk/i386/pmCPU.h` matches the binary: `machine_idle` calls
+    `*(pmDispatch+0x10)` = `MachineIdle` (field 3) when `pmInitDone && pmDispatch`, **otherwise `sti; hlt`**.
+- **XCPM is off on this machine.**
+  - `machdep.xcpm.mode` = 0.
+  - `xcpm_bootstrap` sets `xcpm_mode = 0` for a CPU family/model it doesn't know. AMD_Vanilla forces
+    `CPUFAMILY_INTEL_PENRYN`.
+  - XCPM's own dispatch table (`xcpm_register_dispatch_table`, which writes `pmDispatch`) is therefore expected to stay
+    unregistered. **To confirm before anything calls `pmKextRegister`:** read `pmDispatch` through its symbol and
+    refuse if it is non-NULL.
+- **So today every idle CPU runs `sti; hlt` (C1).** That fits F-0001's 28–30 W package idle.
+- **X86PlatformPlugin attaches to CPU0** (probe score 2000) but has nothing to manage: `CPUCStates` is 24 empty
+  arrays, `CPUPStates` is empty, `CPUMaxNonTurboPState` = 1. ACPI_SMC_PlatformPlugin is not loaded. CPUFriend
+  (BSD-3) only feeds data to these two plugins, so it is Intel-only and no use here.
+- **No favoured-core scheduling on x86 macOS.** The x86 kernel ships the dualq/clutch scheduler. There is no edge/AMP
+  scheduler, no ITMT/favoured-core symbol and no perfcontrol cluster type. A real Intel Mac with Turbo Boost Max 3.0
+  cores gets no preferred-core steering from macOS either. **Parity verdict: X3D CCD-aware scheduling has no Apple
+  mechanism, so Ryzentosh doesn't invent one.** What stays in scope is correct cache/CCD topology (fewer AMD_Vanilla
+  cache patches), which the existing scheduler already uses.
+- **Hardware-managed CPPC with an EPP hint has an Intel Mac analogue:** XCPM's HWP management (`xcpm_hwp_enabled`,
+  EPP from power source / Low Power Mode). On AMD the counterpart is MSR CPPC (`CPPC_ENABLE` C001_02B1,
+  `CPPC_REQ` C001_02B3). Nothing on macOS enables it today; the CPU runs firmware-default P-state control, and F-0001
+  shows that boosts fine.
+
+**Existing AMD PM projects** (survey of the source, not the READMEs; licences read from each LICENSE file):
+
+| Project | Licence | What the code really does | Zen 4 evidence |
+|---|---|---|---|
+| trulyspinach/SMCAMDProcessor (AMDRyzenCPUPowerManagement) | BSD-3-Clause | `pmKextRegister` with only `MachineIdle`/`exitIdle`/`pmChooseCPU`; idle is a compile-time choice of MWAIT 0x50, `hlt` or an I/O read of port 0xF2; steps P-states by writing PStateCtl from a 50–1200 ms timer; writes HWCR bit 25 (CPB); writes 0xF0 to the C-state base-address MSR (C001_0073). Symbols resolved by its own kernel symbol walker. No `_CST`, no CPPC, no SMU | none (Zen 1–3 era; Dortania calls it unstable) |
+| somestupidgirl/SMCAMDProcessor-personal (Droga fork) | BSD-3-Clause | README says Zen 1–5, CPPC "Yes". Code: `hlt` only, PM dispatch off, CPPC read-only (CAP1), EPP write is a no-op; writes 0xF0 to C001_0073 on every core ("disables C6 and deeper"); Zen 4 SMU mailbox addresses marked unverified in its own code | README claim **not backed by code** |
+| acidanthera/CPUFriend | BSD-3-Clause | Lilu hook feeding frequency vectors to X86PlatformPlugin/ACPI_SMC_PlatformPlugin | Intel-only |
+| FlyGoat/RyzenAdj | LGPL-3.0 | SMU STAPM/PPT tuning for Ryzen Mobile on Linux/Windows | n/a (not macOS) |
+| AppleOSX/UXTU4Unix | GPL-3.0 | user-space SMU access through DirectHW | n/a |
+
+- **No project shows Zen 4 deep C-states, CPPC writes or measured idle savings on macOS.** The "fully working" claims
+  for PM are not borne out by the code.
+- The C001_0073 write in both SMCAMDProcessor variants moves the C-state I/O base. It isn't a documented "enable"
+  path. Our design takes the C-state entry method from the firmware's own ACPI `_CST` (bridge 0008), not from these
+  projects.
+
+**Clean-room boundary (written before any study of non-copyable code):**
+- Apple binaries (kernel, KDK kexts, frameworks): interface facts only (exported symbols, struct offsets, short
+  disassembly excerpts as interop evidence). Nothing is translated into our code.
+- BSD-3-Clause and MIT projects (SMCAMDProcessor and its fork, CPUFriend, RyzenHV): copyable with attribution, but
+  **only after a license-auditor pass** on the exact files, recorded in PROVENANCE. Nothing has been copied so far.
+- GPL/LGPL code (Linux amd-pstate/acpi_idle/kvm, RyzenAdj, UXTU4Unix, SVMDriver): facts only (register numbers,
+  sequences confirmed against the AMD PPR/APM), never code. NootRX and NootedRed stay unread.
+
+## F-0002: RyzenHV's native mode uses Apple's kernel path; its shipped extras are workarounds (2026-12-07)
+
+**Question (Orchestrator, phase 2 track A):** does RyzenHV plug into Apple's own hypervisor path, so that unmodified
+Hypervisor.framework and its clients work, or does it ship a replacement framework or shim?
+
+**25G241 facts (KDK kernel + dSYM, KDK AppleHV.kext, bench sysctl/ioreg):**
+- **The backend interface is `hv_support_kext`.** `hv_set_traps`, `hv_release_traps`, `hv_set_callbacks`,
+  `hv_get_support`, `hv_ept_pmap_create`, `hv_disable` and `cpuid_features` are exported in `com.apple.kpi.private`.
+  `host_vmxon` is in `com.apple.kpi.mach`.
+  - `hv_set_traps` only checks that the trap slot is free (lock, slot, `KERN_SUCCESS` or 5). It does **not** check
+    hardware support.
+  - `hv_task_trap` and `hv_thread_trap` dispatch to the registered table with the current task's/thread's target.
+- **Apple's backend is AppleHV.kext (`com.apple.driver.AppleHV`), and it is loaded on the bench today.**
+  - It is the Intel VMX implementation: `hv_vmx_vm_t`, `hv_vmx_vcpu_t`, `hv_vmx_space_t` and an in-kernel APIC set
+    (`hv_vlapic_t`, `hv_vioapic_t`, `hv_vatpic_t`).
+  - It matches `IOResources` with `IOMatchCategory` "AppleHV" at probe score 0.
+  - `AppleHV::start` does `enable_callbacks`, `enable_traps`, `map_hv_commpage`, `init_mitigations` and
+    `register_sysctls`, with no VMX check, so on this AMD machine **AppleHV owns the trap table**. `kern.hv.*`
+    sysctls exist; `kern.hv_support` = 0.
+  - Its trap set (from its symbols): task traps `vm_create`, `vm_destroy`, `vm_map`, `vm_unmap`, `vm_protect`,
+    `vm_sync_tsc`, `vcpu_create`, `vcpu_interrupt`, `vm_addrspace_create/destroy`, `vm_add/rem_io_notifier`,
+    `vm_request`, `vm_intr_msi`; thread traps `vcpu_run`, `vcpu_run_until`, `vcpu_destroy`, `vcpu_invalidate_tlb`,
+    `vcpu_enable/disable_managed_msr`, `vcpu_set_addrspace`, `vmx_vcpu_read_vmcs`, `vmx_vcpu_read_drs`,
+    `vmx_vcpu_set_msr_access`.
+  - **Client policy:** it checks the `com.apple.security.hypervisor` (and legacy `com.apple.vm.hypervisor`)
+    entitlement through `IOUserClient::copyClientEntitlement`, and imports `cs_valid`, `csproc_hardened_runtime` and
+    `sandbox_proc_has_sandbox`.
+- **`kern.hv_support` is not a backend setting.**
+  - It is `SYSCTL_INT(&hv_support_available)`, set once at boot by `hv_support_init()` = `vmx_hv_support()`.
+  - That function checks CPUID.1:ECX.VMX, then reads IA32_VMX_BASIC/TRUE_PROCBASED/PROCBASED2 for EPT and
+    unrestricted guest. On AMD the CPUID check fails first, so it is 0.
+  - `hv_support_available` is **not exported** to kexts, but it is in the kernel's own symbol table (`S`).
+
+**RyzenHV (MIT, `repositories/ryzen-hypervisor.framework` @99627c6, v0.7.9):**
+- **Native mode (`rhv_hv=1`) is the Apple path.**
+  - It registers its own task/thread trap tables and callbacks through `hv_set_traps`/`hv_set_callbacks`, so the real,
+    unmodified Hypervisor.framework talks to it.
+  - The core emulates a VMCS on top of a VMCB (VMX exit reasons, VMCS field codes and capability MSRs translated to
+    SVM). That emulation is needed and is not a shim, because the x86 Hypervisor.framework ABI is VMX-shaped.
+  - The older "shim" mode (`DYLD_INSERT_LIBRARIES`) is a framework replacement and is out of bounds.
+- **Workarounds in the shipped native mode that do not pass the parity rule:**
+  1. `kern.hv_support` is written by **decoding `hv_get_support()`'s machine code** for the variable's address. It is
+     0 after every boot, so a **LaunchDaemon (`rhv autostart`) sets it after login**. The boot-arg path is untested.
+  2. It **evicts AppleHV** from the trap table at run time (`hv_release_traps` on Apple's live registration) and leaves
+     AppleHV's callbacks registered.
+  3. **Client patching:** `HvPatch.cpp` byte-patches Docker's HyperKit in process memory (CPUID-vendor and `verify_gla`
+     branches), which requires `amfi_get_out_of_my_way=0x1`. Parallels needs an injected stand-in library
+     (`hijack_patchonly.c`) that patches `prl_vm_app`/`libMonitor.dylib`.
+  4. **Per-process behaviour by `p_comm`** (`com.docker.hyper*`, `prl_vm_app`): CPUID clean-up, LAPIC mapping, TPR
+     shadow.
+  5. **No entitlement check:** any local process can create a VM. AppleHV refuses unentitled clients.
+  6. Not implemented: the in-kernel APIC, `hv_vm_space_*` (addrspace), the `vcpu_run_until` deadline. Known races are
+     listed in NATIVE.md.
+- **Evidence status on our platform:**
+  - Author-verified only on a Ryzen 7 5800H with macOS 15.8.1. The author never tried macOS 26.
+  - Issues on 26.x: #14/#15 (Apple Virtualization crashes, UTM boot-loops, 5900X, 26.7.1) and #13 (Docker fails, 7700,
+    26.5.2).
+  - So "fully working" is not established for Zen 4 or Tahoe, and the Virtualization.framework exit target is exactly
+    where it fails. That fits the missing in-kernel APIC and addrspace traps.
+- Forks: nofendian17/amdhv (MIT port, same trap-table route, claims a Zen 2 on 26.7.3, no test output). ilertnost/
+  SVMDriver (GPL-3.0, frozen) concluded a kext can't do it without kernel patches. That is refuted by the trap-table
+  route above (`hv_set_traps` doesn't check hardware support).
+
+**Verdict:** RyzenHV's **native core plus trap front end is the Apple path** and is reusable (MIT, registry
+`reuse: copy`). Its shim mode, client patching, per-process special cases, the code-decoding `hv_support` write, the
+LaunchDaemon and the run-time eviction of AppleHV are **not** taken over.
+
+The parity-way replacements (to be decided in ADR-0002):
+- **Stop AppleHV from starting** with a personality in its IOMatchCategory "AppleHV" on IOResources at a higher probe
+  score, the same mechanism as the v0.1 MCE block.
+- **Register the traps once at start.**
+- **Set `hv_support_available` in-kernel at start**, once SVM is usable on every CPU (resolved through its symbol,
+  not by decoding code), so it is 1 from boot, as on an Intel Mac.
+- **Enforce AppleHV's client policy** (entitlement and code-signing checks).
+- **Add AppleHV's missing traps** (addrspace, io notifiers, MSI, in-kernel APIC) for Virtualization.framework.
+- Third-party apps that refuse a non-Intel CPUID (HyperKit, Parallels) stay unsupported. Patching them is a
+  workaround, and the hardware is locked.
+
 ## F-0001: The CPU boosts under macOS without CPU power management (2026-12-07)
 
 **Question (Orchestrator, after the EFI#34 hardware run):** 24 busy threads reached only about 72 W and a few °C, so

@@ -1,16 +1,37 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 ~05:12Z by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
+Updated: 2026-12-07 evening by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `plan/phase2`.
 
 ## Phase
-v0.1 (release 0.1.0-alpha, step 5): **hardware-verified.**
-- EFI#34 (CPU) is KEPT as the dev baseline; the USB candidate (#35) runs on top of it.
-- `p-checks.sh` @99fb2dd on #35 (boot 05:04:05Z): **all pass, 0 FAILs**, P0–P5 plus P8.
-- PR #2 has been reported to the Orchestrator for merging.
-- [FINDINGS F-0001](FINDINGS.md): the CPU boosts under macOS without PM (1 thread 5268 MHz; 24 threads median 4958
-  MHz). The low power comes from the light load.
+**Phase 2 planning** (brief from the Root Orchestrator 2026-12-07: CPU before GPU; track A hypervisor, track B power
+management). v0.1 is done: PR #2 merged 2026-12-07 05:10Z (205e641, squash), rc1 live on the bench, 12h27 soak clean.
 
-## rc1
+## Phase 2 (in flight)
+- **Plan:** [PHASE2-PLAN.md](PHASE2-PLAN.md). Recommended order: **B first** (B0 measurement tooling, then B1 C-states
+  through `pmKextRegister`), A's RE (A0) in parallel, A's code after B1's candidate boot.
+- **Findings:** [F-0002](FINDINGS.md) (RyzenHV native mode = Apple's `hv_support_kext` path; its extras are
+  workarounds) and [F-0003](FINDINGS.md) (the PM interface on 25G241, XCPM off, no x86 favoured-core scheduling, survey
+  and licences of the AMD PM projects, clean-room boundary).
+- **Bridge task 0008** (Linux ground truth: SVM, `_CST`/`_CPC`, CPPC ranking, idle W all-states vs C1-only, vector-load
+  PPT) is written at the control plane's `tools/bridge/inbox/0008-cpu-pm-and-svm-ground-truth.md`, uncommitted, for
+  the Orchestrator to commit and schedule.
+- **Bench use:** read-only, approved by the Orchestrator 2026-12-07. The KDK kernel/dSYM, AppleHV.kext and
+  IOPlatformPluginFamily.kext are copied to the Dell's gitignored `~/Projects/Ryzentosh/temp/cpu-re/`, never committed.
+  Bench /tmp is clean.
+
+## Next step
+1. Plan PR reviewed/merged by the Orchestrator; bridge 0008 scheduled.
+2. B0: `tools/pcheck/vecload.c` + idle sample (macOS "before" numbers, no EFI change).
+3. A0: reverse-engineer subagent on AppleHV's trap tables and client policy, and on Hypervisor/Virtualization.framework
+   (bench read-only, shared cache extraction).
+4. ADR-0002 (B1 C-states) once 0008 returns.
+5. Still open from v0.1: the kext's `os_log` lines missing from `log show --last boot`.
+
+## Blockers
+None. Bridge 0008 gates B1's design (the `_CST` entry method).
+
+## v0.1 record
+### rc1
 - **Tag:** `v0.1.0-rc1`, annotated (object 4d91701), on commit `9ccab28ce844c622b805c9ceab7a18db3aa7798f`. The tag
   message carries the notes and hashes.
 - **Zip:** `RyzentoshCPU-0.1.0.zip`, sha256 `b050e5a3b66758752ee227a7888c0a60d93668bf4071abdbb154ab8cf32264a5`. It is
@@ -27,7 +48,7 @@ v0.1 (release 0.1.0-alpha, step 5): **hardware-verified.**
   - Both 25.0.0–25.99.99, x86_64.
   - SMCProcessorAMD and AppleMCEReporterDisabler are removed.
 
-## Done
+### Done (v0.1)
 - **Design:** [ADR-0001](decisions/ADR-0001-v0.1-sensors-and-mce.md).
   - Keys: TCXc (sp78, 0x81, MacPro7,1) from Tctl; PCPT (spa5, 0x81, iMacPro1,1; Q4 accepted) from RAPL.
   - AMD family 19h only. No polling.
@@ -51,25 +72,3 @@ v0.1 (release 0.1.0-alpha, step 5): **hardware-verified.**
   - Q4: PCPT is accepted, and re-checked if the SMBIOS model changes after RB-0003c.
   - P2b is post-0.1.
 
-## In flight
-- **PR:** https://github.com/ownback/Ryzentosh-CPU/pull/2 stays open. **The Orchestrator merges it once the candidate
-  passes P1–P8.**
-- **P-check script:** `tools/pcheck/p-checks.sh`, pinned at commit 7b7ea45 (sha256 c29f2371…), with
-  `tools/pcheck/smckey.c`, a read-only AppleSMC reader.
-  - It covers P0–P5 and P8. P6 is covered by design; P7 sleep is N/A for 0.1 (the firmware framebuffer blocks sleep).
-  - The command and the expected values went to the Orchestrator.
-  - A dry run on the dev EFI worked; the reader decoded SMCProcessorAMD's PCPT.
-- **Bench scratch clone:** deleted 2026-12-07 ~05:10Z, after the passing run.
-
-## Next step
-1. The Orchestrator merges PR #2 (without deleting the branch).
-2. Open item to look at: the kext's own `os_log` lines (e.g. "serving PCPT TCXc through VirtualSMC") didn't show up in
-   `log show --last boot` on the bench. The kext works; the cause could be early-boot kernel log retention.
-3. After 0.1, from F-0001:
-   - idle power vs the Linux baseline (C-states);
-   - CPPC / X3D CCD-aware scheduling;
-   - a vector load to check PPT.
-   Also: P2b with board-id (E-AGDP), per-CCD keys (topology), PM, AMD-V.
-
-## Blockers
-None.
