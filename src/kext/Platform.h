@@ -58,12 +58,13 @@ inline uint64_t nowNs() {
 struct Clocks {
 	uint64_t nowNs;     // mach_absolute_time: stops while the system sleeps (x86)
 	uint64_t asleepNs;  // mach_continuous_time - mach_absolute_time: the total time asleep so far
+	bool reliable;      // asleepNs is within 1 ms; otherwise the caller must not use it
 };
 
 // Both clocks, read close together. continuous - absolute only changes across a sleep, but reading the two clocks
 // isn't atomic: a pair read further apart than 1 ms is retried (twice), so the error stays far below the power meter's
-// sleep tolerance. Should all three tries be preempted, the last pair is used; the worst case is one spurious power
-// re-baseline.
+// sleep tolerance. Should all three tries be preempted, the pair is marked unreliable and the caller skips the power
+// sample (a sample with a wrong asleep total would cost two re-baselines).
 inline Clocks readClocks() {
 	uint64_t a1 = 0, c = 0, a2 = 0, spanNs = 0;
 	for (int i = 0; i < 3; i++) {
@@ -74,7 +75,7 @@ inline Clocks readClocks() {
 		if (spanNs <= 1000ULL * 1000)
 			break;
 	}
-	Clocks k {0, 0};
+	Clocks k {0, 0, spanNs <= 1000ULL * 1000};
 	absolutetime_to_nanoseconds(a1, &k.nowNs);
 	absolutetime_to_nanoseconds(c > a1 ? c - a1 : 0, &k.asleepNs);
 	return k;

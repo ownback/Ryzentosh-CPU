@@ -133,6 +133,19 @@ TEST(sleep_is_detected_before_too_soon) {
 	CHECK(!m.hasValue());
 }
 
+TEST(drop_after_failed_read) {
+	PackagePowerMeter m;
+	CHECK(m.configure(kPwrUnitEsu16));
+	CHECK(m.sample(0, kSec) == PackagePowerMeter::Outcome::Baseline);
+	CHECK(m.sample(steps16(25000), 2 * kSec) == PackagePowerMeter::Outcome::Updated);   // 25 W
+	m.drop();                                   // the MSR read failed
+	CHECK(m.configured());
+	CHECK(!m.hasValue());
+	CHECK(m.sample(steps16(30000), 3 * kSec) == PackagePowerMeter::Outcome::Baseline);
+	CHECK(m.sample(steps16(70000), 4 * kSec) == PackagePowerMeter::Outcome::Updated);   // 40 W
+	CHECK(m.milliwatts() >= 39999 && m.milliwatts() <= 40001);
+}
+
 TEST(clock_going_backwards_rebaselines) {
 	PackagePowerMeter m;
 	CHECK(m.configure(kPwrUnitEsu16));

@@ -26,14 +26,15 @@ namespace {
 //
 // Ownership: IOKit creates an instance for every host bridge the personality matches and frees the ones whose probe()
 // declines, possibly while the real instance is mid-start on another thread. So only the instance that wins
-// gPluginClaimed (a compare-and-swap in start(), recorded in its ownsPlugin) ever touches gPlugin, the shared cache's
+// gPluginClaim (a compare-and-swap in start(), recorded in its ownsPlugin) ever touches gPlugin, the shared cache's
 // owner field or gSubmitted; every other instance's free() touches no global. The owner empties an unsubmitted record
-// when it stops and gives up the claim, so a later instance can start cleanly. A submitted record stays claimed
-// forever: VirtualSMC can't take a plugin back, and there is no second submission.
+// when it stops and frees the claim, so a later instance can start cleanly. A submitted record is never released:
+// VirtualSMC can't take a plugin back, and there is no second submission.
 [[clang::require_constant_initialization]] VirtualSMCAPI::Plugin gPluginStorage {nullptr, 0, 0, {}, {}};
-volatile UInt32 gPluginClaimed = 0;
+enum : UInt32 { kClaimFree = 0, kClaimOwned = 1, kClaimRetired = 2 };  // retired: submitted, then the owner stopped
+volatile UInt32 gPluginClaim = kClaimFree;
 VirtualSMCAPI::Plugin *gPlugin = nullptr;   // the owner's record; written only by the owner
-bool gSubmitted = false;                    // written only in vsmcPublished(), i.e. for the owner
+bool gSubmitted = false;                    // written only in vsmcPublished() for the owner, read only by the owner
 
 // Adds one cache-backed key to gPlugin. Ownership: valueWithData() initialises our object in place and deletes it if
 // that fails; addKey() takes it over and deletes it if the insert fails (VirtualSMC 1.3.8 kern_vsmcapi.cpp). Our own
@@ -105,11 +106,12 @@ bool RyzentoshCPU::start(IOService *provider) {
 		IOService::stop(provider);
 		return false;
 	}
-	if (!OSCompareAndSwap(0, 1, &gPluginClaimed)) {
-		// Either another instance is running, or an earlier one submitted the keys and stopped: VirtualSMC can't take
+	if (!OSCompareAndSwap(kClaimFree, kClaimOwned, &gPluginClaim)) {
+		// Either another instance owns the keys, or an earlier one submitted them and stopped: VirtualSMC can't take
 		// a plugin back or accept it twice, so the keys stay with that submission (reporting "can't be read").
-		RCPU_LOG("start: %s", gSubmitted ? "the keys were submitted by an earlier instance; not serving again"
-		                                 : "another instance is serving the keys");
+		RCPU_LOG("start: %s", gPluginClaim == kClaimRetired
+		                          ? "the keys were submitted by an instance that has stopped; not serving again"
+		                          : "another instance owns the keys");
 		IOService::stop(provider);
 		return false;
 	}
@@ -246,9 +248,24 @@ void RyzentoshCPU::refresh() {
 	auto clocks = RyzentoshCPUPlatform::readClocks();
 	uint64_t now = clocks.nowNs;
 	auto outcome = PackagePowerMeter::Outcome::NotConfigured;
-	uint64_t energy = 0;
-	if (power.configured() && RyzentoshCPUPlatform::readMsrSafely(kMsrPkgEnergyStatus, energy))
-		outcome = power.sample(static_cast<uint32_t>(energy), now, clocks.asleepNs);
+	if (power.configured()) {
+		uint64_t energy = 0;
+		bool readOk = RyzentoshCPUPlatform::readMsrSafely(kMsrPkgEnergyStatus, energy);
+		if (readOk != lastPowerReadOk) {
+			RCPU_LOG("RAPL package energy %s", readOk ? "readable again" : "unreadable, PCPT reports 'not readable'");
+			lastPowerReadOk = readOk;
+		}
+		if (!readOk) {
+			// No frozen value: PCPT reads "not readable" until the counter reads again and a new window exists.
+			power.drop();
+			outcome = PackagePowerMeter::Outcome::TooSoon;   // nothing sampled; no follow-up for a failing MSR
+		} else if (!clocks.reliable) {
+			// Skipping keeps the baseline; a bad asleep total would cost two re-baselines (Platform.h).
+			outcome = PackagePowerMeter::Outcome::TooSoon;
+		} else {
+			outcome = power.sample(static_cast<uint32_t>(energy), now, clocks.asleepNs);
+		}
+	}
 
 	if (t.valid != lastTempValid) {
 		RCPU_LOG("Tctl %s (SMN 0x%x)", t.valid ? "readable again" : "unreadable, TCXc reports 'can't be read'", reg);
@@ -302,8 +319,11 @@ void RyzentoshCPU::releasePlugin() {
 	if (!ownsPlugin)
 		return;
 	ownsPlugin = false;
-	if (gSubmitted)
-		return;   // VirtualSMC holds the record now: it and the claim stay
+	if (gSubmitted) {
+		// VirtualSMC holds the record now: it stays, and so does the claim, marked retired for the log in start().
+		OSCompareAndSwap(kClaimOwned, kClaimRetired, &gPluginClaim);
+		return;
+	}
 	if (gPlugin) {
 		// KeyStorage is a Lilu evector: deinit() runs VirtualSMC's deleter on each key value, frees the array and
 		// leaves the vector empty, ready for a later owner.
@@ -311,26 +331,36 @@ void RyzentoshCPU::releasePlugin() {
 		gPlugin->dataHidden.deinit();
 		gPlugin = nullptr;
 	}
-	OSCompareAndSwap(1, 0, &gPluginClaimed);
+	OSCompareAndSwap(kClaimOwned, kClaimFree, &gPluginClaim);
 }
 
 void RyzentoshCPU::stop(IOService *provider) {
 	// Not expected in practice (the root complex never goes away and the kext refuses to unload), but defined: the
 	// keys stay registered in VirtualSMC; TCXc reports "can't be read" and PCPT "not readable" instead of a frozen
-	// value.
-	if (auto cache = ownsPlugin ? RyzentoshCPUKeys::sharedCache() : nullptr) {
-		auto s = RyzentoshCPUKeys::lockThreadSide(cache);
-		if (cache->owner == this) {
-			cache->owner = nullptr;
-			cache->tcxc = kSp78CantBeRead;
-			cache->pcptValid = false;
-			cache->pcpt = 0;
-			cache->refreshArmed = false;
-		}
-		RyzentoshCPUKeys::unlockThreadSide(cache, s);
+	// value. Under the work loop's gate, so no refresh() is in flight: none can submit after the owner is cleared.
+	if (ownsPlugin && workLoop) {
+		workLoop->runAction([](OSObject *target, void *, void *, void *, void *) -> IOReturn {
+			static_cast<RyzentoshCPU *>(target)->retireCache();
+			return kIOReturnSuccess;
+		}, this);
 	}
 	cleanup();
 	IOService::stop(provider);
+}
+
+void RyzentoshCPU::retireCache() {
+	auto cache = RyzentoshCPUKeys::sharedCache();
+	if (!cache)
+		return;
+	auto s = RyzentoshCPUKeys::lockThreadSide(cache);
+	if (cache->owner == this) {
+		cache->owner = nullptr;
+		cache->tcxc = kSp78CantBeRead;
+		cache->pcptValid = false;
+		cache->pcpt = 0;
+		cache->refreshArmed = false;
+	}
+	RyzentoshCPUKeys::unlockThreadSide(cache, s);
 }
 
 void RyzentoshCPU::free() {

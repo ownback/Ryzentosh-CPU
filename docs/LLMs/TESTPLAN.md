@@ -2,7 +2,7 @@
 
 | Parity target | Test | Host or device | Status |
 |---|---|---|---|
-| Tctl decoded as the hardware defines it (range bits, error responses, bounds) | `tests/host/test_thermal.cpp` | host | pass (36 tests / 163 checks, clang + gcc, ASan/UBSan) |
+| Tctl decoded as the hardware defines it (range bits, error responses, bounds) | `tests/host/test_thermal.cpp` | host | pass (37 tests / 171 checks, clang + gcc, ASan/UBSan) |
 | Package power from RAPL is right and never absurd (wrap, gaps, reset, units) | `tests/host/test_power.cpp` | host | pass |
 | SMC encodings match a real Mac's codes (0x20A0, 0x24B8, 0x8000, 0x8100, PCPT spa5 0x0690); family-19h gate | `tests/host/test_encoding.cpp` | host | pass |
 | No polling; one follow-up per baseline; submit only after the first window; a sleep inside a window re-baselines | `tests/host/test_refresh.cpp`, `test_power.cpp` | host | pass |

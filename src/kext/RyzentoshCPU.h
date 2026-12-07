@@ -54,17 +54,19 @@ private:
 	void submitKeys();
 	void cleanup();
 	void releasePlugin();
+	void retireCache();
 	static bool vsmcPublished(void *target, void *refCon, IOService *vsmc, IONotifier *notifier);
 
 	IOPCIDevice *pci {nullptr};
 	IOWorkLoop *workLoop {nullptr};
 	IOTimerEventSource *timer {nullptr};
 	IONotifier *vsmcNotifier {nullptr};
-	bool ownsPlugin {false};     // this instance won gPluginClaimed (RyzentoshCPU.cpp)
+	bool ownsPlugin {false};     // this instance won gPluginClaim (RyzentoshCPU.cpp)
 	RyzentoshCPUModel::CpuIdentity cpu {};
 	RyzentoshCPUModel::PackagePowerMeter power {};
 	RyzentoshCPUModel::RefreshSequencer sequencer {};
 	bool lastTempValid {true};   // for logging the valid/invalid transitions once each
+	bool lastPowerReadOk {true};
 	char servedKeys[16] {};      // "PCPT TCXc", for the SMCKeys property once VirtualSMC accepts the plugin
 };
 

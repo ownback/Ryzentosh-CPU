@@ -58,9 +58,13 @@ public:
 	// has been asleep so far (mach_continuous_time - mach_absolute_time). If it changed since the baseline, the system
 	// slept inside the window: the energy counter's value across sleep isn't defined (it may have reset, possibly to a
 	// value above the baseline) and nowNs didn't see the sleep, so the window is dropped together with the old value
-	// (a re-baseline; hasValue() is false until the next window). This needs no sleep/wake notification, so no
-	// notification ordering can let a cross-sleep window through.
+	// (a re-baseline; hasValue() is false until the next window). This needs no sleep/wake notification. A sample taken
+	// before the kernel has accounted a sleep isn't caught here, but the next one is (ADR-0001 §4 "Sleep").
 	Outcome sample(uint32_t energyRaw, uint64_t nowNs, uint64_t asleepNs = 0);
+
+	// The counter couldn't be read: forget the baseline and the value (no frozen reading). Stays configured; the next
+	// successful sample is a fresh baseline.
+	void drop() { haveBaseline_ = false; hasValue_ = false; milliwatts_ = 0; }
 
 	bool configured() const { return esu_ != 0; }
 	bool hasValue() const { return hasValue_; }
