@@ -1,11 +1,11 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 ~02:15Z by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
+Updated: 2026-12-07 ~04:55Z by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
 
 ## Phase
 v0.1 (release 0.1.0-alpha, step 5). **`v0.1.0-rc1` is tagged** (git tag only, no public download). Handed to the EFI
-Lead. Waiting for the CPU candidate's hardware test, about 4th in the EFI order: USB → NVMe → hygiene → CPU →
-SIP/SecureBoot → boot-args → RC.
+Lead. **The CPU candidate is next** (USB is blocked on the PLATFORM tag): ownback/Ryzentosh-EFI#34, built on
+hygiene b5ba07d2. The EFI Lead verified every hash and has copies of the zip on the bench and on the Dell.
 
 ## rc1
 - **Tag:** `v0.1.0-rc1`, annotated (object 4d91701), on commit `9ccab28ce844c622b805c9ceab7a18db3aa7798f`. The tag
@@ -49,16 +49,21 @@ SIP/SecureBoot → boot-args → RC.
   - P2b is post-0.1.
 
 ## In flight
-- **PR:** https://github.com/ownback/Ryzentosh-CPU/pull/2 is open. I asked the Orchestrator whether to merge now or
-  after the hardware test.
-- **Bench scratch clone** `~/tmp-ryzentosh-cpu`: it holds the rc1 zip until the EFI Lead has copied it out. **Delete
-  it after that.**
+- **PR:** https://github.com/ownback/Ryzentosh-CPU/pull/2 stays open. **The Orchestrator merges it once the candidate
+  passes P1–P8.**
+- **P-check script:** `tools/pcheck/p-checks.sh`, pinned at commit 7b7ea45 (sha256 c29f2371…), with
+  `tools/pcheck/smckey.c`, a read-only AppleSMC reader.
+  - It covers P0–P5 and P8. P6 is covered by design; P7 sleep is N/A for 0.1 (the firmware framebuffer blocks sleep).
+  - The command and the expected values went to the Orchestrator.
+  - A dry run on the dev EFI worked; the reader decoded SMCProcessorAMD's PCPT.
+- **Bench scratch clone** `~/tmp-ryzentosh-cpu`: **keep it until the candidate passes** (Orchestrator), then delete
+  it.
 
 ## Next step
-1. When the EFI Lead confirms the copy, delete `~/tmp-ryzentosh-cpu` on the bench.
+1. Wait for the Orchestrator to send the p-checks output after the EFI#34 boot.
 2. CPU candidate boot (the EFI Lead and the Orchestrator run it): ADR-0001 §8 P1–P8. Evaluate the results; fix
    anything that fails as rc2.
-3. Merge the PR when the Orchestrator says.
+3. After it passes: the Orchestrator merges the PR; I delete `~/tmp-ryzentosh-cpu`.
 4. After 0.1: P2b with board-id restored (E-AGDP), per-CCD keys with the topology work, PM, AMD-V.
 
 ## Blockers
