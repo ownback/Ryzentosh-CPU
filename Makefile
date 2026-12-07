@@ -18,7 +18,7 @@ WARN   := -Wall -Wextra -Werror -Wshadow
 STRICT := $(WARN) -Wconversion -Wsign-conversion -fno-exceptions -fno-rtti -Wframe-larger-than=1024
 STD    := -std=gnu++17
 
-.PHONY: all test kext symbols analyze package clean
+.PHONY: all test kext symbols kclink analyze package clean
 all: test kext
 
 $(BUILD):
@@ -74,6 +74,11 @@ KDK ?= /Library/Developer/KDKs/KDK_26.7.1_25G241.kdk
 symbols: $(KEXT)
 	tools/kext/fetch-deps.sh $(BUILD)/deps
 	tools/kext/check_symbols.sh $(KEXT) "$(KDK)" $(BUILD)/deps
+
+# OpenCore's own linker on a copy of the boot KC, with Lilu and VirtualSMC injected first (local only).
+kclink: $(KEXT)
+	tools/kext/fetch-deps.sh $(BUILD)/deps
+	tools/kext/kclink.sh $(KEXT) $(BUILD)/deps
 
 analyze:
 	for f in $(MODEL_SRCS); do \
