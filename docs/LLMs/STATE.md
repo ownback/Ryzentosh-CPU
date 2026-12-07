@@ -63,8 +63,14 @@ all of them are fixed and pushed (d4d989c). Next: a macOS rebuild on the bench, 
   - Q1: losing TC0P is accepted for 0.1; it goes in the rc1 notes, and PLATFORM's Super I/O sensor backs it later.
   - Q2: OK.
   - Q3: no reproduction boot; the CPU candidate's boot proves the block holds.
-- Still open: **Q4, PCPT under MacPro7,1** (parity call). I recommend publishing it with iMacPro1,1's format; the
-  alternative is TCXc only.
+  - Q4: PCPT under MacPro7,1 is accepted with iMacPro1,1's format (spa5, 0x81), and re-checked if the SMBIOS model
+    changes after RB-0003c.
+  - P2b is a post-0.1 check (E-AGDP isn't in the 0.1 order).
+- The exact Kernel/Add entries went to the EFI Lead on 2026-12-07:
+  - A: `RyzentoshCPU.kext`, after Lilu and VirtualSMC.
+  - B: `RyzentoshCPU.kext/Contents/PlugIns/RyzentoshCPUMCEBlock.kext`.
+  - Both MinKernel 25.0.0, MaxKernel 25.99.99, in SMCProcessorAMD's slot.
+  - SMCProcessorAMD and AppleMCEReporterDisabler are removed.
 
 ## Blockers
-None. Waiting on the Fable re-check, and Q4.
+None. Waiting on the Fable re-check; then tag rc1 and send the EFI Lead the tag and sha256.
