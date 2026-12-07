@@ -1,10 +1,10 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 ~01:40Z (bench clock) by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
+Updated: 2026-12-07 ~02:10Z by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
 
 ## Phase
-v0.1 (release 0.1.0-alpha, control plane `docs/LLMs/RELEASE-0.1.md` step 5). The first Fable review asked for changes;
-all of them are fixed and pushed (d4d989c). Next: a macOS rebuild on the bench, then a Fable re-check.
+v0.1 (release 0.1.0-alpha, step 5). Review 1 and re-check 1 have both been fixed. **Re-check 2 (Fable) is running**
+on 0edb3be. After it: tag rc1.
 
 ## Done
 - **Design:** [ADR-0001](decisions/ADR-0001-v0.1-sensors-and-mce.md) (proposed, revised after the review). Keys:
@@ -41,7 +41,19 @@ all of them are fixed and pushed (d4d989c). Next: a macOS rebuild on the bench, 
     `a43d309d2ff730971e1f0660b10615cc571b171dc2035931b8f1bc42afcd10a3`.
   - Toolchain: bench CLT + KDK 25G241.
 - **macOS CI** is green as well.
-- **Fable re-check running:** delegate_task, claude-fable-5-2, high.
+- **Fable re-check 1** (REQUEST CHANGES), fixed in 0edb3be:
+  - Blocker: probe-declined instances freed by IOKit destroyed the live plugin. Now a single owner claims it with a
+    compare-and-swap.
+  - The sleep/wake notification had holes. Now the meter detects a sleep from `mach_continuous_time −
+    mach_absolute_time`.
+  - The kmod name was the literal macro name. Fixed, and the Makefile checks it.
+  - Nits.
+- **Bench on 0edb3be:** everything passes.
+  - Imports: 313/313 for RyzentoshCPU and 290/290 for the PlugIn.
+  - kclink passes, both passes.
+  - The zip is reproducible: sha256 `ffc5e25e65afa00ba84a4e9c283d4f5a4730f2392a5e83e3c1e55e1b0e5d5754`.
+  - CI is green.
+- **Fable re-check 2 running** (delegate_task, claude-fable-5-2, high).
 - **Bench scratch clone** `~/tmp-ryzentosh-cpu`: delete it after the rc1 build.
 
 ## Next step
