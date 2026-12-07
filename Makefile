@@ -119,12 +119,12 @@ kclink: $(KEXT)
 
 # The bench check tools (tools/pcheck/, user space, x86_64): built here so CI catches a break before a bench run.
 CC ?= clang
-PCHECK_BINS := $(BUILD)/pcheck/smckey $(BUILD)/pcheck/cpufreq $(BUILD)/pcheck/vecload
+PCHECK_BINS := $(BUILD)/pcheck/smckey $(BUILD)/pcheck/cpufreq $(BUILD)/pcheck/vecload $(BUILD)/pcheck/cpuidump
 pcheck: $(PCHECK_BINS)
 $(BUILD)/pcheck/smckey: tools/pcheck/smckey.c
 	@mkdir -p $(@D)
 	$(CC) -arch x86_64 -O1 $(WARN) -o $@ $< -framework IOKit -framework CoreFoundation
-$(BUILD)/pcheck/cpufreq $(BUILD)/pcheck/vecload: $(BUILD)/pcheck/%: tools/pcheck/%.c
+$(BUILD)/pcheck/cpufreq $(BUILD)/pcheck/vecload $(BUILD)/pcheck/cpuidump: $(BUILD)/pcheck/%: tools/pcheck/%.c
 	@mkdir -p $(@D)
 	$(CC) -arch x86_64 -O2 $(WARN) -o $@ $<
 

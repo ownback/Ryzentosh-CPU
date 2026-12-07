@@ -1,6 +1,6 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 20:25Z by the Ryzentosh-CPU Lead (top-level thread `mcp:launch:93e39b…`, claude-opus-5-5 / max
+Updated: 2026-12-07 20:35Z by the Ryzentosh-CPU Lead (top-level thread `mcp:launch:93e39b…`, claude-opus-5-5 / max
 while designing), branch `research/14-cpu-phase2` (issue ownback/Ryzentosh#14).
 
 ## Phase
@@ -40,7 +40,22 @@ delegated CPU Lead at bfbbaa7 (its handoff is in git history of this file).
   (`dispatch_once`) to decide on its "virtualmachine device". No kext in the 25G241 KDK (886 binaries) imports
   `_hv_get_support`/`_hv_support_available`; only AppleHV imports `_hv_set_traps`. `proc_find` is unsafe before
   `procinit` (zeroed smr hash), so no proc-based guard.
-- **Next:** revise ADR-0004 for B1–B3/S1–S10/nits (fork running), then a fresh Fable re-check, then push + draft PR.
+- **ADR-0004 revision: a fork of this Lead is running** (claude-opus-5-5). It edits only ADR-0004, A0c (closes open
+  item 3 with remoted) and the F-0002 reference, and commits them alone. I also sent it the CPUID facts below for S3.
+  Next: read its commit, start a **fresh Fable re-check** (brief + `review1` findings saved in the scratchpad as
+  `adr0004-review1.md`; copy them into the brief if the scratchpad is gone), then push + draft PR (docs + cpuidump).
+- **Uncommitted in the worktree (mine, commit after the fork's commit lands):**
+  [ADR-0002 draft](decisions/ADR-0002-cstates-pmkextregister.md), the CHANGELOG "Documentation" entry,
+  `tools/pcheck/cpuidump.c` + Makefile (`make pcheck` builds it; bench build with the WARN flags OK 20:3xZ).
+- **Bench CPUID (native, cpuidump, 20:30Z):** family 19h model 0x61; ARAT 1; MONITOR 1, MWAIT EMX/IBE 1, leaf 5
+  EDX 0x11 (MWAIT = C1 only, so deep states must be `_CST` SystemIO entries); TSC-deadline 0; x2APIC not advertised;
+  Fn8000_000A NASID 32768 with NP/NRIPS/VmcbClean/FlushByAsid/DecodeAssists/V_SPEC_CTRL/VNMI/AVIC/x2AVIC;
+  Fn8000_0021 **VERW_CLEAR 0** (TSA mitigation unavailable on this microcode), AutomaticIBRS 1, SRSO_NO 0.
+- **ADR-0002 facts (25G241):** every `pmDispatch` field except `MachineIdle` + the 4 latency hooks stays NULL and
+  then each wrapper takes today's path (`exitHaltToOff` NULL → KERN_SUCCESS, which `acpi_sleep_kernel` requires);
+  `pmUnRegister` isn't exported; no KDK kext imports `_pmKextRegister`; `machdep.xcpm.mode` 0; latency-limit
+  callers include AppleUSBXHCIPCI, AppleGFXHDA, IOUSBMassStorageDriver, IOGPUFamily; `x86_lcpu.rtcPop` at +0x60
+  (DWARF). B1 becomes its own PlugIn (`RyzentoshCPUPM`) so it can be rolled back alone.
 
 ## Key facts found this session (details in the RE notes)
 - **Virtualization.framework refuses every configuration while `kern.hv_support` is 0** (`isSupported` and
@@ -59,8 +74,9 @@ delegated CPU Lead at bfbbaa7 (its handoff is in git history of this file).
   (ACPI0007), `_CST` presence not checked yet.
 
 ## Next steps
-1. ADR-0004: handle the Fable findings, push, draft PR (docs-only, so no build), status line to the Orchestrator.
-2. ADR-0002 (B1): draft from the facts above; finish when the bridge 0008 outbox arrives (`_CST` entry method and
+1. ADR-0004: fork's revision → fresh Fable re-check → push, draft PR (docs + cpuidump; record the bench build in the
+   PR since Actions creates no runs) → `link_pull_request` → status line to the Orchestrator.
+2. ADR-0002 (B1): draft written; finish when the bridge 0008 outbox arrives (`_CST` entry method and
    latencies, idle W all-states vs C1-only, ARAT, SVM BIOS state). Fable review, then tests first, implementation,
    bench build, review, candidate via the Orchestrator (artifact path + sha256).
 3. A1 code only after B1 has passed its candidate boot (one EFI change at a time).
@@ -85,7 +101,8 @@ delegated CPU Lead at bfbbaa7 (its handoff is in git history of this file).
   (shared cache, codesign, SDK headers; /tmp/a0c removed). Earlier thread: ~19:00Z, 19:07–19:17Z, ~19:40Z.
 
 Models used this phase: claude-opus-5-5/max (Lead, design), claude-opus-5-5/high (reverse-engineer ×2: A0b, A0c),
-claude-haiku-5-5/medium (web-researcher), claude-fable-5-2/high (reviewer, running). Earlier: opus/high Lead,
+claude-haiku-5-5/medium (web-researcher), claude-fable-5-2/high (reviewer, done: request changes), fork of the
+Lead (claude-opus-5-5, ADR-0004 revision, running). Earlier: opus/high Lead,
 sonnet/medium survey, opus A0.
 
 ## v0.1 record

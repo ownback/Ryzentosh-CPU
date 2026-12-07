@@ -3,6 +3,14 @@
 Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: research → alpha → beta → stable.
 
 ## [Unreleased]
+### Documentation (phase 2 design, no code yet)
+- ADR-0004 (proposed, revised after the first Fable review): Hypervisor.framework on AMD SVM, a `RyzentoshCPUHV`
+  PlugIn on Apple's `hv_set_traps`/`hv_set_callbacks` path that holds AppleHV's match category and publishes
+  `kern.hv_support`. RE notes A0b (AppleHV callbacks, contexts, symbols) and A0c (Virtualization.framework's
+  `kern.hv_support` check, remoted as its first reader).
+- ADR-0002 (draft, waits for bridge 0008): CPU idle states through `pmKextRegister`, choosing from the firmware's
+  `_CST` and honouring drivers' latency limits.
+
 ### Added
 - **RyzentoshCPU.kext v0.1** (ADR-0001), AMD family 19h: CPU die temperature (`TCXc`, sp78, from Tctl, as on
   MacPro7,1) and package power (`PCPT`, spa5, from RAPL, as on iMacPro1,1) served through VirtualSMC without a polling
