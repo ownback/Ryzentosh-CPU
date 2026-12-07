@@ -1,37 +1,60 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 ~01:10Z by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
+Updated: 2026-12-07 ~01:40Z by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
 
 ## Phase
-v0.1 (release 0.1.0-alpha, control plane `docs/LLMs/RELEASE-0.1.md` step 5): implementation done and bench-built;
-in review.
+v0.1 (release 0.1.0-alpha, control plane `docs/LLMs/RELEASE-0.1.md` step 5). The first Fable review asked for changes;
+all of them are fixed and pushed (d4d989c). Next: a macOS rebuild on the bench, then a Fable re-check.
 
 ## Done
-- **Design:** [ADR-0001](decisions/ADR-0001-v0.1-sensors-and-mce.md) (proposed). Keys **TCXc** (sp78, MacPro7,1) and
-  **PCPT** (sp96, iMac19,1); no frequency key (no real Mac has one); per-CCD values detected, not published.
-  MCE: personality on IOPlatformExpertDevice in category `AppleIntelMCEInterruptController` (Apple's 25G241 plist read
-  on the bench).
-- **Licences:** SMCProcessorAMD BSD-3-Clause (studied for its key list only); AppleMCEReporterDisabler has no licence
-  (study-only, nothing copied). Rows for the control plane's upstreams.yaml were sent to the Orchestrator.
-- **Code:** pure model + host tests (27 tests / 116 checks, clang and gcc, ASan/UBSan); kext (`RyzentoshCPU`,
-  `RyzentoshCPUMCEBlock`). Bench (dev install, CLT + KDK 25G241): `make kext symbols analyze kclink package` all pass:
-  310/310 imports resolve; OpenCore's KextInject links Lilu → VirtualSMC → RyzentoshCPU into a boot-KC copy.
-- **Bench facts (read-only, 2026-12-07):** root still `board-ix` (no `board-id`); AppleIntelMCEReporter not loaded;
-  GNBD@0 = 1022:14d8 host bridge, no driver attached; SMCProcessorAMD 1.0.1 loaded.
+- **Design:** [ADR-0001](decisions/ADR-0001-v0.1-sensors-and-mce.md) (proposed, revised after the review). Keys:
+  - **TCXc** (sp78, 0x81), as on MacPro7,1.
+  - **PCPT** (spa5, 0x81), as on iMacPro1,1. A real MacPro7,1 has no PCPT; this is parity question Q4.
+  - No frequency key. Per-CCD values are detected but not published.
+  - MCE: its own PlugIn, `RyzentoshCPUMCEBlock.kext` (`com.ryzentosh.cpu.mceblock`), using kernel KPIs only. It sits
+    on IOPlatformExpertDevice in category `AppleIntelMCEInterruptController`.
+- **Licences:**
+  - SMCProcessorAMD is BSD-3-Clause; I studied only its key list.
+  - AppleMCEReporterDisabler has no licence; study-only, nothing copied.
+  - The zip carries the vendored headers' BSD-3 texts.
+- **Fable review 1** (REQUEST CHANGES), fixed in d4d989c:
+  - B1: PCPT type and attributes.
+  - S1: PCI nub over-release, and an unsubmitted plugin is now freed.
+  - S2: MCE PlugIn split.
+  - S3: family 19h only.
+  - S4: submit only after the first window; PCPT is SmcNotReadable without a value; wake re-baseline through
+    `registerPrioritySleepWakeInterest`; new host-tested `RefreshPolicy` model.
+  - S5: licences.
+  - All nits except two, kept on purpose: the kernel has no `os_log_create`, and the IOPCIMatch breadth is harmless.
+- **Host tests:** 34 tests, 159 checks (clang and gcc, ASan/UBSan).
+- **Bench build of the pre-review code** (dev install, CLT + KDK 25G241): kext, symbols, analyze, kclink and package
+  all passed; 310/310 imports resolved.
 
 ## In flight
-- PR on `feat/v0.1-sensors-mce` (link in the Orchestrator report), Fable review next.
-- Bench scratch clone `~/tmp-ryzentosh-cpu` on the dev install (delete after the rc1 build).
+- **PR:** https://github.com/ownback/Ryzentosh-CPU/pull/2
+- **The review fixes have not been built on macOS yet.** I'm waiting for the Orchestrator's bench slot ("bench back";
+  WIRELESS had the bench for captures). Then run in `~/tmp-ryzentosh-cpu`, niced:
+  - `git fetch --depth 1 origin feat/v0.1-sensors-mce && git reset --hard FETCH_HEAD`
+  - `make test kext symbols analyze kclink package`
+- **Unverified API calls:** `registerPrioritySleepWakeInterest` (unqualified call; declared in RootDomain.h) and
+  `IOWorkLoop::runAction` with a lambda. They compile only against the KDK headers, so the bench build is their first
+  check.
+- **Bench scratch clone** `~/tmp-ryzentosh-cpu`: delete it after the rc1 build.
 
 ## Next step
-Fable review → fixes → tag `v0.1.0-rc1` (zip + sha256) → hand to the EFI Lead for the bench candidate (RyzentoshCPU in,
-SMCProcessorAMD + AppleMCEReporterDisabler out) → P1–P7 (ADR-0001 §8).
+1. Bench rebuild.
+2. A new Fable re-check through delegate_task (`claude-fable-5-2`, high), given the brief, the findings and the fixes.
+3. Tag `v0.1.0-rc1` as a pre-release (zip + sha256) and hand it to the EFI Lead:
+   - Two Kernel/Add entries: RyzentoshCPU after Lilu and VirtualSMC, plus `Contents/PlugIns/RyzentoshCPUMCEBlock.kext`.
+   - Remove SMCProcessorAMD and AppleMCEReporterDisabler.
+4. P1–P8 and P2b (ADR-0001 §8).
 
 ## Open questions (sent to the Orchestrator)
-1. btop-style apps that read only TC0P lose the CPU temperature (no proximity sensor in the CPU). Accept for 0.1;
-   PLATFORM could back TC0P with the Super I/O CPU sensor later.
-2. Per-CCD temperatures stay unpublished until the topology work (no Apple key exists).
-3. The AppleIntelMCEReporter panic on 25G241 isn't reproduced; the block is defensive.
+1. btop-style apps that read only TC0P lose the CPU temperature. Accept for 0.1; PLATFORM could back TC0P later.
+2. Per-CCD temperatures stay unpublished until the topology work.
+3. The AppleIntelMCEReporter panic isn't reproduced on 25G241; the block is defensive. P2b (board-id restored) is the
+   real test.
+4. **PCPT under MacPro7,1** (parity call): publish with iMacPro1,1's tuple (recommended), or TCXc only?
 
 ## Blockers
-None.
+None. Waiting on a bench slot.
