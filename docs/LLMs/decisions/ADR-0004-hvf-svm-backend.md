@@ -1,18 +1,23 @@
 # ADR-0004: Hypervisor.framework on AMD SVM: RyzentoshCPUHV on Apple's `hv_support_kext` path (A1/A2)
 
-- Status: **Proposed; revised after Fable review 1 (2026-12-07).** Review 1 (claude-fable-5-2/high) requested changes
-  (blocking B1–B3, should-fix S1–S10, nits) and ruled on §3. The rulings and their conditions are in §12. Next: the
-  reviewer's re-check of this revision. Accepted after that and the A1 candidate boot.
+- Status: **Proposed; revised after Fable review 1 (2026-12-07), then again for prior art (AMDVirt, amdhv).**
+  Review 1 (claude-fable-5-2/high) requested changes (blocking B1–B3, should-fix S1–S10, nits) and ruled on §3. The
+  rulings and their conditions are in §12. Revision 2 changes where §3.2 gets its address: now from Apple's exported
+  `hv_get_support()` in our own `start()`, with no Lilu (§12). Next: the reviewer's re-check of this revision.
+  Accepted after that and the A1 candidate boot.
 - Date: 2026-12-07
 - Deciders: Ryzentosh-CPU Lead (claude-opus-5-5/max), Root Orchestrator. Parity rulings on §3: the reviewer (§12).
 - Issue: ownback/Ryzentosh#14, track A. Plan: [PHASE2-PLAN.md](../PHASE2-PLAN.md) (A1/A2).
 - Evidence: [F-0002](../FINDINGS.md), [A0/A0b](../re/A0-applehv-hvf-abi.md) (kernel + AppleHV),
   [A0c](../re/A0c-vz-hvf-bench.md) (frameworks on the bench),
   [kern.hv_support consumers](../../Research/notes/2026-12-07-kern-hv-support-consumers.md) (web, cited).
-  For §3.2.1: Lilu's `kern_start.cpp`/`kern_api.hpp` (`repositories/Lilu`), the 25G241 kernel, the KDK's IOPCIFamily
-  binary and `/usr/libexec/remoted` (disassembly; binaries in the control plane's gitignored `temp/cpu-re/`), the
-  public IOPCIFamily and xnu sources, and the bench boot log of 2026-12-07. For §4.2 and §4.13: the bench's native
-  CPUID (read-only `tools/pcheck/cpuidump`, 2026-12-07 20:30Z).
+  For §3.2 and §3.2.1: the 25G241 kernel (disassembly and dSYM), the KDK's KPI symbol sets
+  (`System.kext/PlugIns/{Private,Unsupported}.kext`), its IOPCIFamily binary, `/usr/libexec/remoted` and the VZ XPC
+  service (disassembly and imports; binaries in the control plane's gitignored `temp/cpu-re/`), the public IOPCIFamily
+  and xnu sources, the bench boot log of 2026-12-07, and Lilu's `kern_start.cpp`/`kern_api.hpp` for the rejected
+  option A-L. For §4.2 and §4.13: the bench's native CPUID (read-only `tools/pcheck/cpuidump`, 2026-12-07 20:30Z).
+  Prior art (§1, §3.2, §7): AMDVirt @84c6a49 and amdhv @627b9f1 (`repositories/`, read only, nothing copied; survey
+  in [the prior-art note](../../Research/notes/2026-12-07-prior-art-amdvirt-amdhv.md)).
 - Order: A1 code starts after B1 (ADR-0002) has passed its candidate boot. One EFI change at a time.
 
 ## 1. Context
@@ -37,6 +42,14 @@ x86 Hypervisor.framework ABI is VMX-shaped. Its shipped extras are workarounds (
 `kern.hv_support` written from a LaunchDaemon after login through an address decoded from `hv_get_support()`'s machine
 code, in-memory patching of client processes, per-process special cases, no entitlement check. It was verified by its
 author on a Ryzen 7 5800H with macOS 15.8.1 only; on 26.x its issues report VZ crashes and UTM boot loops.
+
+Two later MIT forks of RyzenHV take its native mode further; §7 has the details and citations. **AMDVirt**
+(liamhnam/AMDVirt @84c6a49): its author reports VZ, Docker Desktop, Lima, UTM and QEMU on a Zen 2 laptop with macOS
+15.1, with guest TSC warp and firmware hangs after a guest reboot still open. **amdhv** (nofendian17/amdhv @627b9f1):
+Zen 2 on 15.8.3 and 26.7.3, with recorded exit counters. Both register through `hv_set_traps`/`hv_set_callbacks` after
+releasing AppleHV's tables at run time, and both set `kern.hv_support` from `start()` through an address decoded
+from `hv_get_support()`. They carry RyzenHV's copyright line, which is why they share a holder; neither mentions the
+other. Nothing of theirs has been built or run here, and every result is self-reported.
 
 This ADR decides how RyzentoshCPU provides the backend the parity way.
 
@@ -146,26 +159,44 @@ strict `probe()` of §4.2.
   process at boot (§3.2.1). libvirt's probe reads it and Docker's user docs name the check; RyzenHV's author reports
   QEMU builds and Parallels refusing without it.
 - There is no KPI, boot-arg or sysctl write path for it (`CTLFLAG_RD`).
-- Lilu hands a kext its `KernelPatcher` only through `onPatcherLoad` callbacks. `requestAccess` returns TooLate once
-  Lilu has finalised its requests (`kern_api.cpp:55-57`, set at 236-240). On macOS 11 and later Lilu finalises inside
-  its hook of `PE_initialize_console(kPEEnableScreen)` and runs the callbacks afterwards from a thread call
-  (`kern_start.cpp:92-113`). `onPatcherLoadForce` panics when registration fails (`kern_api.hpp:142-146`).
+- Who writes it in 25G241. Only two places:
+  - `kernel_bootstrap()`, where `hv_support_init()` is inlined (`osfmk/kern/startup.c` line 785 per the dSYM; the
+    store is at 0xffffff80002b6a5a, before IOKit starts).
+  - The exported `hv_support_init()` (0xffffff80003ffd10), which nothing in the kernel calls.
 
-**Mechanism.** Two events, no waits.
-- The PlugIn's kmod start calls `lilu.requestAccess()`, `lilu.onPatcherLoad(callback)` (never the `Force` variant)
-  and `lilu.releaseAccess()`, as Lilu's own plugin template does from kmod start (`plugin_start.cpp:55-74`). If Lilu
-  answers TooLate, or Offline (`-liluoff`, safe mode, Lilu disabled), the boot runs as D (below) with one `os_log`
-  fault.
-- The callback resolves `_hv_support_available` **by name from the kernel's own symbol table**
-  (`KernelPatcher::solveSymbol`; data only: no routing, no code patching), validates the address (condition 3),
-  records it, then sets PATCHER_READY with an atomic `fetch_or` on a static state word. A failed solve or check logs
-  one fault and leaves the boot on D.
-- `start()` sets BACKEND_READY the same way, as its last step after every registration succeeded (callbacks,
-  commpage, sysctls, and the trap tables last, §4.2).
-- The event whose `fetch_or` completes both bits publishes, exactly once: check `hv_get_support() == 0`, store 1,
-  check `hv_get_support() == 1` (on mismatch store 0 and log a fault), log the publish with `mach_absolute_time()`
-  for T1, set the property `HVSupportPublished = true`. No lock, no timer; nothing waits, and `start()` never blocks
-  on the callback.
+  No kext in the KDK references `_hv_support_init` or `_hv_support_available` (a string sweep of every binary under
+  `System/Library/Extensions`). AppleHV's `hv_*` imports are the trap, callback, target, notifier and
+  `hv_ept_pmap_create` functions plus `hv_disable`, a separate `int` at 0xffffff8000e296d4. So once our store is
+  made, nothing on 25G241 sets it back.
+- How to find it without the symbol table.
+  - `hv_get_support()` is exported: the KDK's kpi.private symbol set (`Private`) lists `_hv_get_support`.
+  - In 25G241 its whole body is the 12 bytes `55 48 89 e5 8b 05 <disp32> 5d c3` (`push rbp; mov rbp,rsp; mov
+    eax,[rip+disp32]; pop rbp; ret`, at 0xffffff80003ffd30). The displacement resolves to `_hv_support_available`
+    (0xffffff8000e296d0).
+  - The bounds check needs no Lilu either: `_mh_execute_header` and `getsegbynamefromheader` are in the `Private`
+    set, and `getsectdatafromheader` is in the `Unsupported` set.
+- For the rejected option A-L only. Lilu hands a kext its `KernelPatcher` only through `onPatcherLoad` callbacks.
+  `requestAccess` returns TooLate once Lilu has finalised its requests (`kern_api.cpp:55-57`, set at 236-240). On
+  macOS 11 and later Lilu finalises inside its hook of `PE_initialize_console(kPEEnableScreen)` and runs the
+  callbacks afterwards from a thread call (`kern_start.cpp:92-113`).
+
+**Mechanism.** One store, as the last step of `start()`. No waits, no other thread, no Lilu.
+- **When.** Only after every registration has succeeded: callbacks, commpage, sysctls, and the trap tables last
+  (§4.2).
+- **Decode.** `start()` reads the first bytes of `hv_get_support` (the address the PlugIn was linked against). It
+  accepts exactly two shapes, each a complete function:
+  - the frame form `55 48 89 e5 8b 05 <disp32> 5d c3` (25G241);
+  - the frameless form `8b 05 <disp32> c3`.
+
+  Anything else means D. The address is the end of the `mov` plus the sign-extended displacement. By construction
+  that is the variable this function returns. Nothing is patched or routed; the code is only read.
+- **Store.** It validates the address (condition 3), then:
+  1. checks that `hv_get_support()` returns 0;
+  2. stores 1;
+  3. checks that `hv_get_support()` returns 1. On a mismatch it stores 0 back and logs a fault.
+
+  It then logs the publish with `mach_absolute_time()` for T1 and sets the property `HVSupportPublished = true`.
+- **Failure.** A failed decode or check logs one fault and leaves the boot on D. Nothing waits.
 
 The value is never cleared: the trap tables are never released once registered (§4.2), so the backend it advertises
 lives until shutdown. On D the backend still serves clients that don't check, and `HVSupportPublished = false` with a
@@ -179,11 +210,13 @@ VMX), because Apple's test is vendor-specific code that never knew AMD.
 **Alternatives.**
 | | Mechanism | Verdict |
 |---|---|---|
-| A | Store through the resolved symbol once the backend and Lilu's patcher are both ready, verified by `hv_get_support()` (above) | One data store; truthful (only after the backend exists and the CPU can run it); before user space by §3.2.1 |
+| A | Store from `start()` after the trap tables, through the address decoded from Apple's exported `hv_get_support()`, bounds-checked and verified through it (above) | **Chosen.** One data store; truthful (only after the backend exists and the CPU can run it); before user space by §3.2.1; one step, in our own code |
+| A-L | The same store through `_hv_support_available` resolved by name with Lilu's `KernelPatcher::solveSymbol`, made by whichever of Lilu's `onPatcherLoad` callback and `start()` finished second (the first revision after review 1) | Doesn't depend on the code's shape, but needs Lilu. `requestAccess` answers TooLate if Lilu finalised first, which couldn't be ruled out. The callback runs from Lilu's thread call at the end of the PCI configuration, a second step with no code order before launchd. Superseded by A, which removes both |
 | B | OpenCore kernel patch of `vmx_hv_support()`/`hv_support_init()` | Patches Apple code; reports 1 even when our kext didn't load or SVM is off (a lie). Worse than first written: `vmx_hv_support()` also feeds `pmap_ept_support_ad`, which is followed by a read of a VMX capability MSR (`osfmk/x86_64/pmap.c`, around line 949), so forcing it to 1 would likely fault in `pmap_init` (review 1) |
 | C | Unregister xnu's `kern.hv_support` OID and register ours | Needs the unexported OID symbol anyway; rewrites the kernel's sysctl tree; races with readers |
 | D | Leave it 0 | A documented public interface says "unavailable" while the API works; clients that follow Apple's guidance refuse, Virtualization.framework can't run any guest (parity target 5 becomes impossible), and remoted skips its virtual-machine device. Fails parity |
-| E | Decode `hv_get_support()`'s instructions for the address and store from user space after login (RyzenHV) | Code-shape dependent, post-login, LaunchDaemon. **Explicitly out** |
+| E | Decode `hv_get_support()`'s instructions for the address and store from user space after login (RyzenHV) | Post-login, from a LaunchDaemon. **Explicitly out** |
+| F | Decode and store from `start()`. AMDVirt then stores again every 5 s for 5 minutes "if something put it back", on the premise that AppleHV may store 0 (`kext/Source/HvFrontend.cpp:1664-1785`). amdhv stores once (`kext/Source/core/Frontend.cpp:2089-2098`, decoder `kext/Source/svm/HvSupportDecode.hpp`). Neither checks the section bounds | The repeated store is a polling workaround, and its premise doesn't hold on 25G241 (the writer facts above). The missing bounds check turns a future read-only placement into a panic. A is F's decode with condition 3 added and the loop removed |
 
 **Argument.**
 - The parity rule is about what a real Mac does and about not shipping fix-ups. A real Mac's kernel says
@@ -192,86 +225,105 @@ VMX), because Apple's test is vendor-specific code that never knew AMD.
   polling, timing or boot-arg.
 - It is not what a real Mac's driver does: there the kernel computes the bit and no driver writes it. Review 1 therefore
   classed A as **platform enablement**: the same class as the AMD_Vanilla kernel patches already in config.plist for
-  the same root cause (xnu's vendor-specific CPU code doesn't know AMD), but narrower, one aligned `int` store by name,
-  verified through Apple's own reader. It is a private-state write, and the ADR says so plainly.
-- B and C reach the same observable state with more intrusion and less truth; D breaks the documented interface; E is
-  the workaround this ADR exists to avoid.
+  the same root cause (xnu's vendor-specific CPU code doesn't know AMD), but narrower: one aligned `int` store, at the
+  address Apple's own exported reader loads from, verified through that reader. It is a private-state write, and the
+  ADR says so plainly.
+- B and C reach the same observable state with more intrusion and less truth. D breaks the documented interface. E
+  and F's loop are the workarounds this ADR exists to avoid. Compared with A-L, A trades independence from the code's
+  shape for an ordering with one step instead of two and no TooLate case. The shape is fixed per pinned build and
+  checked before approval (condition 7), and a mismatch fails closed to D.
 
 **Conditions the implementation must meet (checked in review):**
-1. Store once, only when BACKEND_READY (SVM probe passed, every registration succeeded, traps last) and
-   PATCHER_READY (symbol solved and checked) are both set, by whichever event comes second. Nothing in `start()`
-   waits for the callback.
-2. Resolved by symbol name, never by decoding code.
-3. Before the store: the address is 4-byte aligned and lies inside the running kernel's `__DATA,__common` section,
-   taken from the kernel's own Mach-O header in memory (Lilu's exported `MachInfo::findSectionBounds`, or
-   `getsegbynamefromheader` on `_mh_execute_header`, kpi.private; slide handling pinned at implementation, O12), and
-   `hv_get_support()` reads 0. After it, `hv_get_support()` reads 1, else store 0 and log a fault. A store to
-   read-only memory would be a panic, not a read-back mismatch, which is why the bounds check comes first.
+1. Store once, as the last step of `start()`, only after the SVM probe passed and every registration succeeded (trap
+   tables last). Nothing waits and no other thread takes part.
+2. The address comes only from an exact match of one of the two whole-function shapes of `hv_get_support()` above.
+   No partial match, no scanning, no other function.
+3. Before the store:
+   - the address is 4-byte aligned;
+   - it lies inside the running kernel's `__DATA,__common` section, taken from the kernel's own Mach-O header in
+     memory (`getsectdatafromheader(&_mh_execute_header, "__DATA", "__common", &size)`);
+   - the section's address is shifted by `&_mh_execute_header` minus the `__TEXT` vmaddr in that same header, so it
+     is right whether or not the in-memory header is slid (O12);
+   - `hv_get_support()` reads 0.
+
+   After the store, `hv_get_support()` reads 1, else store 0 and log a fault. A store to read-only memory would be a
+   panic, not a read-back mismatch, which is why the bounds check comes first.
 4. Never cleared: the trap tables are never released (§4.2).
 5. No user-space, sysctl or boot-arg path can change it.
-6. Lilu TooLate or Offline, a failed solve or a failed check → D for this boot, one fault log,
-   `HVSupportPublished = false`.
-7. Re-verified for every pinned build before the Orchestrator approves it: the symbol's section, the reader sweep
-   (kexts and remoted) and the IOPCIFamily ordering of §3.2.1.
+6. A failed decode or a failed check → D for this boot, one fault log, `HVSupportPublished = false`.
+7. Re-verified for every pinned build before the Orchestrator approves it:
+   - the bytes of `hv_get_support`;
+   - the variable's section;
+   - the writer sweep (kernel and kexts);
+   - the reader sweep (kexts and remoted);
+   - the publish order of §3.2.1.
 
-**Lead's position after review 1: platform enablement with a disclosed private-symbol dependency.**
-**Ruling (review 1): not a workaround; platform enablement**, under the conditions above (§12). If the Orchestrator
-does not accept §3.2.1's residual assumption, A1 ships with D (the matrix row says "API works, `kern.hv_support` 0")
-and the question is escalated.
+**Lead's position after review 1 and the prior art: platform enablement with a disclosed dependency on the shape of
+one exported function.**
+**Ruling (review 1): not a workaround; platform enablement**, under the conditions above (§12). Review 1 ruled on the
+Lilu variant (now A-L). A differs only in where the address comes from and when the store runs, so the re-check rules
+on A. If the Orchestrator does not accept §3.2.1's residual assumption, A1 ships with D (the matrix row says "API
+works, `kern.hv_support` 0") and the question is escalated.
 
 #### 3.2.1 Ordering before the first reader
 
-Review 1 accepted A only if the store is ordered before the first reader by argument, with no wait in `start()` (§12).
+Review 1 accepted the store only if it is ordered before the first reader by argument, with no wait in `start()`
+(§12). With A, the store is the last step of our own `start()`; no other kext or thread takes part.
 
 **Facts (code order).**
-1. On macOS 11 and later, Lilu's hook of `PE_initialize_console` acts on the first `kPEEnableScreen`. It calls
-   `finaliseRequests()`, after which `requestAccess` answers TooLate, and queues the plugin init, which runs the
-   patcher callbacks, on a thread call (`thread_call_allocate`, whose default priority is THREAD_CALL_PRIORITY_HIGH,
-   then `thread_call_enter1`). Lilu's comment: "Fire plugin init in the thread to avoid colliding with PCI
-   configuration" (`kern_start.cpp:92-113`).
-2. In the 25G241 kernel the only caller of `PE_initialize_console` is `IOPlatformExpert::setConsoleInfo`
-   (0xffffff8000a00120 calls `_PE_initialize_console` at 0xffffff8000a7ef30; disassembly).
-3. 25G241 IOPCIFamily (KDK binary): `IOPCIConfigurator::configure(unsigned)` (0x2f05e) calls `setConsoleInfo(0, 7 =
-   kPEDisableScreen)` at 0x2f173, before `doConfigure`, and `setConsoleInfo(NULL, 6 = kPEEnableScreen)` at 0x2f41a,
-   just before it logs "[ PCI configuration end, bridges %d, devices %d ]". The public `IOPCIConfigurator.cpp` has
-   the same order (`configure()`, lines 3306–3385; the boot call at line 706). So Lilu finalises and queues our
-   callback at the end of the boot PCI configuration at the latest.
-4. PCI devices are published only after that configuration. The root volume is on PCIe NVMe
-   (`PCI0/GPP1@1,2/…/IONVMeController`, bench boot log). So the callback is queued before the root device can exist,
-   and launchd is exec'd only after the root mount.
-5. The first reader is `remoted`, a LaunchDaemon with KeepAlive true and ProcessType Interactive
+1. The PlugIn's personality matches IOResources with `IOResourceMatch` "IOKit", like AppleHV's (§4.1). xnu publishes
+   that resource in `IOService::publishPMRootDomain()` (`IOService.cpp:1652-1658`). In 25G241 that function's only
+   caller is `IOPMrootDomain::start` (0xffffff8000a5b120; disassembly). `publishResource` re-registers IOResources,
+   and IOKit runs our `probe()` and `start()` in the matching pass that follows.
+2. The root volume is on PCIe NVMe (`PCI0/GPP1@1,2/…/IONVMeController`, bench boot log). PCI devices are published
+   only after the boot PCI configuration: 25G241 IOPCIFamily's `IOPCIConfigurator::configure(unsigned)` (KDK binary,
+   0x2f05e) logs "[ PCI configuration end, bridges %d, devices %d ]" right after its final `setConsoleInfo(NULL, 6)`
+   at 0x2f41a. The public `IOPCIConfigurator.cpp` has the same order (`configure()`, lines 3306–3385; the boot call
+   at line 706). So the root device can't exist before that line, and launchd is exec'd only after the root mount.
+3. The first reader is `remoted`, a LaunchDaemon with KeepAlive true and ProcessType Interactive
    (`com.apple.remoted.plist`). In its 25G241 x86_64 slice, `sysctlbyname("kern.hv_support")` (0x10003c3fb, in the
    function at 0x10003c3de) runs in a block (literal at 0x1000645d0) passed to `dispatch_once` (stub 0x10004e639).
    It caches `value != 0`, ORed with a second check (0x10003a68d), in a flag (0x10006e340). The flag decides whether
    remoted logs "initializing virtualmachine device" and sets that device up. It reads once per process lifetime, so
    a late store would leave it on 0 until it restarts.
-6. No kext reads it (sweep above). The other known readers are client processes that call the API; like remoted, they
+4. No kext reads it (sweep above). The other known readers are client processes that call the API; like remoted, they
    run only after launchd has started.
 
-**Measured** (bench boot log, the boot of 2026-12-07 19:47Z): PCI configuration end 48.368 → `boot-uuid-media`
-published and BSD root 48.418 (+50 ms) → launchd's first line 48.852 (+484 ms) → remoted 49.363 (+995 ms).
+**Measured** (bench boot log, the boot of 2026-12-07 19:47Z):
 
-**Residual assumption, stated plainly.** Two things are not code-ordered before launchd: the dispatch of Lilu's
-HIGH-priority thread call (queued at fact 3, while the boot thread waits for the root device), and our own `start()`,
-which IOKit runs in an IOResources matching pass. The design assumes both finish before launchd starts (the T1
-check), and so before launchd spawns remoted. On the measured boot launchd came 484 ms and remoted 995 ms after the
-PCI configuration ended. This is not a code-order guarantee. It is the ordering every Lilu plugin on this EFI already
-relies on: VirtualSMC, for one, sets up its SMC MMIO emulation (a `_kernel_trap` route and page protections) in its
-`onPatcherLoad` callback, run from the same thread call (`repositories/VirtualSMC`, `kern_prov.cpp:113-175`).
+| Event | Time | After PCI configuration end |
+|---|---|---|
+| PCI configuration end | 48.368 | — |
+| `boot-uuid-media` published, BSD root | 48.418 | +50 ms |
+| launchd's first line | 48.852 | +484 ms |
+| remoted | 49.363 | +995 ms |
+
+None of our current kexts matches IOResources on "IOKit" (they match IOPCIDevice and IOPlatformExpertDevice), so the
+PlugIn's own start time is first measured by T1 on the first candidate boot.
+
+**Residual assumption, stated plainly.** Code order gives two things: IOKit runs our `start()` once "IOKit" is
+published (fact 1), and launchd can't start before the PCI configuration ends (fact 2). It does not say how soon
+after that publication IOKit's matching thread reaches our `start()`, nor whether that is before the PCI
+configuration ends. The design assumes `start()` finishes before launchd starts, and so before launchd spawns remoted.
+T1 checks it on every candidate boot. This is not a code-order guarantee. It is one step in our own code; A-L needed a
+second (Lilu's thread call, queued at the end of the PCI configuration) and could fail with TooLate.
 
 **Guards considered and rejected.** A root-mount guard ("store only before `boot-uuid-media` appears") has a 50 ms
 margin and would refuse on good boots. A guard on launchd's existence (`proc_find(1)`) is unsafe this early: before
-`procinit()` the smr pid hash is zeroed (`bsd/kern/kern_proc.c`), and nothing orders our callback after it.
+`procinit()` the smr pid hash is zeroed (`bsd/kern/kern_proc.c`), and nothing orders our `start()` after it.
 
-**Verification.** T1 checks the ordering on every candidate boot: the publish's logged `mach_absolute_time` against
-launchd's first log line, and remoted logging "initializing virtualmachine device". Outside a VM guest that line means
-it read 1, and this machine isn't one (`kern.hv_vmm_present: 0`, A0c; CPUID.1:ECX.hypervisor = 0, §4.2). If the
-Orchestrator does not accept the residual assumption, A1 ships D (the reviewer's condition, §12).
+**Verification.** T1 checks the ordering on every candidate boot:
+- the publish's logged `mach_absolute_time` against "PCI configuration end" (the margin) and against launchd's first
+  log line (the condition);
+- remoted logging "initializing virtualmachine device". Outside a VM guest that line means it read 1, and this machine
+  isn't one (`kern.hv_vmm_present: 0`, A0c; CPUID.1:ECX.hypervisor = 0, §4.2).
+
+If the Orchestrator does not accept the residual assumption, A1 ships D (the reviewer's condition, §12).
 
 ### 3.3 What is not taken from RyzenHV
 
-The shim mode, `HvPatch.cpp` (client memory patching), the per-process special cases by `p_comm`, the
-`kern.hv_support` decoder and its LaunchDaemon, run-time eviction of AppleHV, the boot-arg switches (`rhv_*`), its
+The shim mode, `HvPatch.cpp` (client memory patching), the per-process special cases by `p_comm`, the user-space
+`kern.hv_support` decoder and its LaunchDaemon (§3.2's in-kernel decode is our own code), run-time eviction of AppleHV, the boot-arg switches (`rhv_*`), its
 IOUserClient and tools, the 16-entry trap tables, and keeping `EFER.SVME` set on every core while no VM runs (which is
 also what breaks VirtualBox 6's own driver, RyzenHV issue 2).
 
@@ -280,17 +332,17 @@ also what breaks VirtualBox 6's own driver, RyzenHV issue 2).
 ### 4.1 Bundle, personality, libraries
 
 - PlugIn `RyzentoshCPU.kext/Contents/PlugIns/RyzentoshCPUHV.kext`, bundle `com.ryzentosh.cpu.hv`, its own OpenCore
-  `Kernel/Add` entry after Lilu (MinKernel/MaxKernel 25.x, like the MCE block). It doesn't depend on VirtualSMC or the
-  sensor service: the backend holds even if the sensor kext fails.
+  `Kernel/Add` entry (MinKernel/MaxKernel 25.x, like the MCE block). It depends on neither Lilu, VirtualSMC nor the
+  sensor service: the backend holds even if the sensor kext fails or Lilu is off.
 - Personality `RyzentoshCPUHV`: `IOProviderClass` IOResources, `IOResourceMatch` "IOKit", `IOMatchCategory`
   "AppleHV", `IOProbeScore` 1000, `IOClass` RyzentoshCPUHV. No user client: AppleHV's `IOUserClientClass` names a
   class that doesn't exist and nothing opens the service (A0b B1, A0c Q3).
 - Libraries: kpi.bsd (sysctl), kpi.iokit, kpi.libkern, kpi.mach (`thread_call_*` for deadlines, §4.8), kpi.private
-  (`hv_*`, `hv_io_notifier_grp_*`, `mp_cpus_call`/`mp_cpus_kick`, `proc_sdk`, `cs_valid`, `csproc_hardened_runtime`,
-  and `_mh_execute_header`/`getsegbynamefromheader` if the §3.2 bounds check uses them), kpi.unsupported
-  (`mp_rendezvous_no_intrs`), com.apple.security.sandbox (`sandbox_proc_has_sandbox`, the same library AppleHV links),
-  as.vit9696.Lilu (symbol resolution only, §3.2). `make kclink` must prove OpenCore links all of them into a Boot KC
-  copy (kpi.private and the sandbox library are new for this repo).
+  (`hv_*` including `hv_get_support`, `hv_io_notifier_grp_*`, `mp_cpus_call`/`mp_cpus_kick`, `proc_sdk`, `cs_valid`,
+  `csproc_hardened_runtime`, `_mh_execute_header`), kpi.unsupported (`mp_rendezvous_no_intrs`,
+  `getsectdatafromheader`), com.apple.security.sandbox (`sandbox_proc_has_sandbox`, the same library AppleHV links).
+  No Lilu (§3.2). `make kclink` must prove OpenCore links all of them into a Boot KC copy (kpi.private and the sandbox
+  library are new for this repo).
 - Logging: `os_log` subsystem `com.ryzentosh.cpu`, category `hv`. Kdebug through xnu's `hv_trace_guest_enter/exit/
   error`, as AppleHV, so `ktrace`/Instruments show guest entries and exits.
 
@@ -314,15 +366,15 @@ Only VM_CR.SVMDIS, an MSR, still waits for bridge 0008 (O8). Deciding from one C
 processors may not be online yet when IOResources matching runs (RyzenHV issue 1), so `probe()` and `start()` touch no
 other CPU.
 
-The PlugIn's kmod start registers the Lilu callback (§3.2) and nothing else; it touches no hardware.
+The PlugIn's kmod start does nothing; no hardware is touched before `probe()`.
 
 `start()` follows `AppleHV::start` (A0 Q2) except that the trap tables come last: allocate locks and the VM/vCPU
 registries (§4.5) → `hv_set_callbacks` → allocate the clock commpage → register `kern.hv.*` → set diagnostic
-properties → `hv_set_traps(HV_TASK_TRAP)` → `hv_set_traps(HV_THREAD_TRAP)` → set BACKEND_READY (§3.2) →
+properties → `hv_set_traps(HV_TASK_TRAP)` → `hv_set_traps(HV_THREAD_TRAP)` → publish `kern.hv_support` (§3.2) →
 `registerService()`. A failure before the first `hv_set_traps` undoes `start()`'s own steps in reverse and returns
 false, and AppleHV then takes the category as today. If the thread table fails after the task table succeeded, the
 task table stays registered and every task trap returns HV_ERROR from then on (a released table could still be
-executing on another CPU, below); one fault log. BACKEND_READY is not set, so `kern.hv_support` stays 0, and `start()`
+executing on another CPU, below); one fault log. Nothing is published, so `kern.hv_support` stays 0, and `start()`
 still returns true, so the service keeps the category and stays loaded. Nothing in `start()` touches EFER or allocates
 per-CPU SVM state.
 
@@ -352,6 +404,17 @@ A1 implements every trap except the in-kernel APIC family and VMCS shadowing. Un
 Both missing features are **parity gaps**: every Tahoe-capable Mac has the in-kernel APIC and VMCS shadowing. Each gets
 a matrix row and an issue until A2 closes it (§8). Virtualization.framework and QEMU create VMs without the in-kernel
 APIC (A0 Q7; QEMU `hv_vm_create(HV_VM_DEFAULT)`), so A1 still reaches every exit target in §2.
+
+What VZ needs is confirmed from the 25G241 binary. The x86_64 slice of the VZ XPC service
+(`com.apple.Virtualization.VirtualMachine`) imports exactly these Hypervisor.framework calls:
+- `hv_vm_create/destroy/map/unmap/protect`;
+- `hv_vcpu_create/destroy/run_until/interrupt/invalidate_tlb/read_register/write_register/read_msr/write_msr/
+  enable_native_msr/set_tsc_relative`;
+- `hv_tsc_clock`, `hv_vmx_read_capability`, `hv_vmx_vcpu_read_vmcs/write_vmcs`.
+
+There is no APIC, address-space, PIO-notifier or MSI call, and no other x86 `hv_*` name among its strings, so nothing
+is looked up at run time. amdhv's trap log of a running VZ VM agrees: task traps 12/13 and thread traps 1/7 on the
+hot path (`docs/CAPABILITIES.md:40-60` @627b9f1). So A2 isn't on VZ's path. T5/T6 depend only on A1 and on O4/O9.
 
 PIO notifiers (task traps 8/9) use xnu's own `hv_io_notifier_grp_alloc/add/remove/fire/free` (kpi.private), the same
 implementation AppleHV calls. Address spaces (task traps 2/3, thread trap 6) are NPT roots (§4.7).
@@ -677,9 +740,69 @@ Rewritten for Apple's ABI and this ADR: the front end (traps, callbacks, policy,
 taken: §3.3. bhyve's APIC files for A2 (§5). Nothing from Linux KVM (GPL-2.0): facts only, confirmed against the AMD
 APM. Nothing from AppleHV beyond interface facts.
 
+AMDVirt (MIT, © 2026 Ho Hoang Nam and Illia Haidai, @84c6a49) and amdhv (MIT, © 2026 Illia Haidai, @627b9f1) are
+prior art only: facts with citations in §1, §3.2 and §7, and nothing copied. §3.2's decoder is our own code from the
+25G241 bytes. Taking any of their code (candidates: amdhv's capability synthesis `vmcs/VmcsCaps.hpp`, its TSC sync
+cell `svm/TscOffset.hpp`, AMDVirt's pin eviction for A3) needs the same license-auditor pass and PROVENANCE rows
+first.
+
 ## 7. Alternatives considered
 
 - **RyzenHV native mode as shipped:** rejected, §3.3 and F-0002.
+- **AMDVirt or amdhv as shipped (prior art, §1).** Both are MIT forks of RyzenHV on the native path. Paths below are
+  under `kext/Source/` unless stated.
+
+  **What they confirm.** The `hv_support_kext` path carries VZ, Docker Desktop, Lima, UTM and QEMU on AMD. This is
+  self-reported, on Zen 2 only. amdhv records counters, e.g. a 32-minute, 6-vCPU VZ guest with 36.7 M exits
+  (`docs/COMPATIBILITY_CHECKLIST.md:385`). AMDVirt's results are statements (`docs/TESTING.md`). Neither covers Zen 4
+  or 26.7.1.
+
+  **What they change here.** §3.2: their in-kernel decode, with our bounds check added and AMDVirt's repeated store
+  removed, is option A (their form is F).
+
+  **What we don't take, and why:**
+  - *Registration.* Both release AppleHV's trap tables and callbacks at run time, then register 16-entry tables and
+    their own callbacks (AMDVirt `HvFrontend.cpp:1594-1631`, amdhv `core/Frontend.cpp:1922-1961`). Their own
+    comments say Apple's callbacks are left alone. Their personalities use their own match category, so AppleHV
+    still loads. That is the `start()`-time stealing review 1 ruled out for §3.1. It also releases tables with no
+    answer to traps already in flight (§4.2).
+  - *Coverage.*
+    - AMDVirt stubs task traps 2/3/8–11/14/15 and thread traps 6/8/13–15 (spaces, PIO notifiers, `vm_request`, MSI,
+      `set_addrspace`). It sends `run_until` to the same handler as `run`, "the deadline is not honoured yet"
+      (`HvFrontend.cpp:1564-1572`).
+    - amdhv implements traps 0–13 with spaces, PIO notifiers and an opt-in in-kernel APIC without an APIC timer.
+      It cuts each run to a 10 ms slice (`core/VmRun.cpp:27, 107-109`), and its docs say a finite deadline is
+      reported as exit 52 (`docs/CAPABILITIES.md:56-60`).
+    - Both cover what VZ calls (§4.3), which is consistent with their VZ reports.
+    - amdhv derives its VMX capability words from what it implements (`vmcs/VmcsCaps.hpp`), the rule of §4.8.
+  - *TSC.*
+    - AMDVirt sets the offset from the client's absolute or relative TSC (read from the RW page,
+      `HvFrontend.cpp:1189-1213`), with no compensation for host sleep. Its own tests record "TSC warped"
+      (≈2000–2700 cycles) in Linux guests. A one-time per-core correction didn't help, and "the host skew changes at
+      run time" (`docs/TESTING.md:28`).
+    - amdhv computes the offset in a sync cell (`svm/TscOffset.hpp`). After host sleep it folds the measured host
+      TSC loss into the offset, reloads the VMCB and flushes the ASID (`core/VmRun.cpp:286-297`).
+    - Neither scales.
+    - These are inputs to §4.4/§4.10 and T9. VZ uses the TSC-relative option (§4.3), so that path matters first.
+  - *Memory.*
+    - AMDVirt pins lazily per chunk on first touch, under a global limit of half of RAM. Over the limit it unpins
+      blocks the guests haven't touched lately (`Vm.cpp:84-92`), with boot-args to change both. It flushes the
+      guest TLB on every VMRUN.
+    - amdhv pins at map time within per-VM limits (`core/VmShared.cpp:92-110`).
+    - Neither handles the host unmapping or reprotecting the backing memory.
+    - AMDVirt's reclaim is a reference for A3 (§8).
+  - *Isolation.*
+    - Both validate a kernel copy of the FP area and intercept XSETBV.
+    - Only amdhv always intercepts #DB, #AC and #MC (`vmcs/VmcsState.hpp:116-117`). AMDVirt's exception intercepts
+      are the client's bitmap as given (`VmcsState.hpp:300`).
+    - Neither intercepts RDPRU. §4.9 stays as written.
+  - *Crutches (AMDVirt).*
+    - It flags HyperKit and Parallels by process name (`HvFrontend.cpp:356-359`).
+    - A boot-arg switches off the entitlement check (`:447-450`).
+    - For every client but HyperKit it hides AMD-only CPUID bits, because VZ (15.1) copied leaf 0x80000008 EBX
+      through, its Linux guest wrote MSR 0x49, and VZ answered with #GP (`:1072-1080`). That is a per-client special
+      case (out); the underlying question is O16.
+    - amdhv has no process-name cases and always checks the entitlement (`core/Frontend.cpp:417-422`).
 - **A shim or a replacement Hypervisor.framework:** a framework replacement; out of bounds.
 - **Our own core from scratch:** possible, but RyzenHV's MIT translation layer and its tests save months and already
   match Apple's slot table; we keep the parts that are logic and rewrite the parts that are policy.
@@ -701,9 +824,10 @@ APM. Nothing from AppleHV beyond interface facts.
 - **Preemption-timer precision** is the thread call's latency, not the VMX timer's (§4.8).
 - **New attack surface.** A kernel-mode hypervisor is reachable by any entitled process. §4.9 lists the invariants the
   reviewer checks; T8 and the fuzzing run T11 (§9) exercise them.
-- **Private symbol and ordering.** `hv_support_available` (§3.2) is resolved through Lilu. If a future build removes or
-  moves it, or Lilu can't serve the callback, the backend still works and `kern.hv_support` stays 0, visibly. The
-  publish relies on §3.2.1's residual ordering assumption.
+- **Private variable and ordering.** `hv_support_available` (§3.2) is found through the shape of the exported
+  `hv_get_support()`. If a future build changes that shape or moves the variable, the backend still works and
+  `kern.hv_support` stays 0, visibly. The per-build check (condition 7) finds the change before the build is approved.
+  The publish relies on §3.2.1's residual ordering assumption.
 - **No unload.** Once the trap tables are registered the PlugIn can't be stopped or unloaded until shutdown (§4.2);
   updating it needs a reboot, like any boot kext.
 - **CPU vulnerabilities the firmware leaves open.** The bench's CPU reports no SRSO_NO, SBPB or IBPB_BRTYPE, and no
@@ -728,14 +852,19 @@ APM. Nothing from AppleHV beyond interface facts.
   sides);
 - XCR0 validity rules; XSAVE image validation (bad header, XSTATE_BV ⊄ XCR0, both XCOMP_BV forms, MXCSR reserved
   bits); single fetch (the validators run on a copy while a second thread mutates the source);
-- the policy function (each entitlement/SDK/sandbox/hv_disable/mitigation case); trap argument validation tables.
+- the policy function (each entitlement/SDK/sandbox/hv_disable/mitigation case); trap argument validation tables;
+- the §3.2 decoder: both accepted shapes with positive and negative displacements; every single-byte change of
+  either shape, truncated input, and a near-miss that stops one byte short, all refused; the slide arithmetic of
+  condition 3 for a slid and an unslid header; the bounds check at both section edges.
 
-**Bench build:** `make kext symbols analyze kclink package` (kclink now with Lilu → RyzentoshCPUHV and kpi.private).
+**Bench build:** `make kext symbols analyze kclink package` (kclink now with RyzentoshCPUHV, kpi.private and the
+sandbox library), plus a read-only check that the build's KDK still has the §3.2 shape of `hv_get_support`
+(condition 7).
 
 **Candidate boot (Orchestrator, EFI lock), after B1:**
 | # | Test | Pass |
 |---|---|---|
-| T1 | `ioreg`: RyzentoshCPUHV attached on IOResources in category AppleHV, and **AppleHV not attached**; `kern.hv_support` = 1; `kern.hv.*` present. Ordering (§3.2.1): the PlugIn's logged publish time is before launchd's first log line, and remoted logs "initializing virtualmachine device" | all, on every candidate boot |
+| T1 | `ioreg`: RyzentoshCPUHV attached on IOResources in category AppleHV, and **AppleHV not attached**; `kern.hv_support` = 1; `kern.hv.*` present; `HVSupportPublished` = true. Ordering (§3.2.1): the PlugIn's logged publish time is before launchd's first log line (its offset from "PCI configuration end" is recorded as the margin), and remoted logs "initializing virtualmachine device" | all, on every candidate boot |
 | T2 | Framework API suite (`tools/hvcheck`, our own, built on RyzenHV's MIT `tools/hvf-smoke` where useful): VM/vCPU lifecycle, map/unmap/protect, spaces, registers, VMCS, MSRs, FP state, run, run_until with finite deadlines (exit 52, measured lateness), interrupt from another thread, PIO notifier. **Conformance to the RE notes** (A0/A0b/A0c): there is no Intel-Mac reference run, so this shows conformance to what the RE recorded, not measured parity | every case returns the codes and exits the RE notes record |
 | T3 | Policy: unentitled binary → HV_DENIED; `sysctl kern.hv_disable=1` (as root, Orchestrator) → HV_DENIED | both |
 | T4 | QEMU `-accel hvf` boots a Linux guest to a shell | boots |
@@ -762,7 +891,9 @@ calls `task_destroy` (A0b B3); `hv_support_available` is writable data (A0b B6);
 entitlements (A0c Q1/Q2); mitigation bits (A0b B7); `vmx_cap_constraints` (A0b B9); HV_FAULT (A0c Q4). Closed in the
 revision after review 1: where 25G241 calls `PE_initialize_console(kPEEnableScreen)` relative to root mount, and the
 first reader of `kern.hv_support` (§3.2.1; remoted, A0c open item 3); no kext imports `_hv_get_support` (§3.2); the
-§4.2 CPUID gates on the bench (cpuidump, 2026-12-07 20:30Z).
+§4.2 CPUID gates on the bench (cpuidump, 2026-12-07 20:30Z). Closed in revision 2: who writes `hv_support_available`
+in 25G241, the shape of `hv_get_support`, and the KPI sets of `hv_get_support`, `_mh_execute_header`,
+`getsegbynamefromheader` and `getsectdatafromheader` (§3.2); VZ's Hypervisor.framework imports (§4.3).
 
 | Id | Question | Closed by |
 |---|---|---|
@@ -770,11 +901,12 @@ first reader of `kern.hv_support` (§3.2.1; remoted, A0c open item 3); no kext i
 | O8 | Is SVM enabled in this BIOS (VM_CR.SVMDIS = 0)? The CPUID part of the §4.2 gates is answered by the bench dump (§4.2) | bridge 0008 Part A step 2 |
 | O9 | Does Virtualization.framework mask RDRAND/RDSEED exiting by the capability word (SVM can't intercept them)? Gates T5/T6 | RE of the VZ XPC's control setup, before code beyond the skeleton |
 | O10 | Interrupt state at the `suspend` call (no `cli` in `acpi_sleep_kernel`); what AppleHV's vm+0x2a0 / vcpu+0x188 do after resume | A0b open items 1 and 3 |
-| O11 | KPI-set membership of every import (`cpu_number`, `thread_call_*`, `sysctl_*`, `mp_*`, `_mh_execute_header`, `getsegbynamefromheader`) | the bench's System.kext symbol sets, then `make kclink` |
-| O12 | How the in-memory kernel header's addresses relate to the KASLR slide in the Boot KC, for the §3.2 bounds check | implementation: compare with the KDK addresses on the bench |
+| O11 | KPI-set membership of the remaining imports (`cpu_number`, `thread_call_*`, `sysctl_*`, `mp_*`, `proc_sdk`, `cs_valid`, `csproc_hardened_runtime`); the §3.2 ones are answered | the KDK's System.kext symbol sets (copies in `temp/cpu-re/kpi/`), then `make kclink` |
+| O12 | Whether the in-memory kernel header is slid in the Boot KC. Condition 3's arithmetic is right either way; this pins which case the T1 boot actually takes | implementation: log both values once on the first candidate boot |
 | O13 | AppleHV's answer for task trap 11 and thread trap 13 on a VM without the in-kernel APIC (HV_NO_DEVICE is inferred) | RE of AppleHV traps 11 and 13 |
 | O14 | AppleHV's guest-XCR0 rule: which values it accepts and when it loads them (rw pending flag 0x20, A0) | RE of AppleHV `prepare_run` |
-| O15 | The Orchestrator's acceptance of wired guest memory (§8) and of §3.2.1's residual ordering assumption | Orchestrator decision |
+| O15 | The Orchestrator's acceptance of wired guest memory (§8) and of §3.2.1's residual ordering assumption (one step: our `start()` before launchd) | Orchestrator decision |
+| O16 | VZ and AMD's CPUID. AMDVirt reports that VZ (15.1) copies leaf 0x80000008 EBX from the host, so its Linux guest sees AMD's IBPB bit, writes MSR 0x49, and VZ injects #GP (§7). Does VZ on 25G241 make 0x49 native through `hv_vcpu_enable_native_msr` (it imports it, §4.3; 0x49 is in AppleHV's `msr_rlut`, A0)? If not, decide before T5 whether the kernel completes that write or the exit goes to the client as AppleHV does | RE of the VZ XPC's native-MSR calls, before T5 |
 
 ## 12. Review record
 
@@ -811,6 +943,25 @@ Review 1's open questions:
   (§4.10).
 - Wired guest memory: O15.
 
+### Revision 2 (prior art, 2026-12-07)
+
+AMDVirt and amdhv (§1, §7) find `hv_support_available` by decoding `hv_get_support()` in the kernel. 25G241's
+`hv_get_support` has exactly the decoded shape, and every primitive the bounds check needs is exported. So §3.2's
+option A now takes the address from that decode, as the last step of `start()`.
+
+That removes from §3.2.1 Lilu, the two-event latch, the TooLate case and Lilu's thread call. It adds a dependency on
+one exported function's shape, checked per pinned build (condition 7). Review 1's ruling on §3.2 was given on the
+Lilu variant (now A-L), so the re-check rules on A.
+
+Also added:
+- the 25G241 writer sweep (only `kernel_bootstrap` writes the variable; no kext references it);
+- the "IOKit" resource's publisher (§3.2.1);
+- the VZ XPC service's Hypervisor.framework imports (VZ needs nothing from A2, §4.3);
+- O16, VZ and MSR 0x49.
+
+AMDVirt's repeated store (F) and both forks' run-time eviction of AppleHV are recorded as rejected.
+
 Models: design by claude-opus-5-5/max (Lead); RE by claude-opus-5-5/high (reverse-engineer ×2) and by the Lead (the
-§3.2.1 evidence, the CPUID dump); web facts by claude-haiku-5-5/medium (web-researcher); review 1 by
-claude-fable-5-2/high (reviewer); the revision after review 1 by claude-opus-5-5/max (a fork of the Lead).
+§3.2.1 evidence, the CPUID dump, revision 2's 25G241 facts); web facts by claude-haiku-5-5/medium (web-researcher);
+review 1 by claude-fable-5-2/high (reviewer); the revision after review 1 by claude-opus-5-5/max (a fork of the Lead);
+the prior-art survey by claude-opus-5-5/high (worker, citations spot-checked by the Lead); revision 2 by the Lead.

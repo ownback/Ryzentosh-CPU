@@ -1,10 +1,11 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 20:45Z by the Ryzentosh-CPU Lead (top-level thread `mcp:launch:93e39b…`, claude-opus-5-5 / max
+Updated: 2026-12-07 21:10Z by the Ryzentosh-CPU Lead (top-level thread `mcp:launch:93e39b…`, claude-opus-5-5 / max
 while designing), branch `research/14-cpu-phase2` (issue ownback/Ryzentosh#14).
 
 ## Phase
-**Phase 2: ADR-0004 written, Fable parity review running; ADR-0002 waits for bridge 0008.** This thread replaced the
+**Phase 2: ADR-0004 revised twice (after Fable review 1, then for prior art); the Fable re-check is next. ADR-0002
+waits for bridge 0008.** This thread replaced the
 delegated CPU Lead at bfbbaa7 (its handoff is in git history of this file).
 
 ## Merged
@@ -15,35 +16,30 @@ delegated CPU Lead at bfbbaa7 (its handoff is in git history of this file).
 - **CPU#5** (bfbbaa7): `make pcheck` in CI, the A0 RE notes, the handoff STATE.
 
 ## In flight (branch `research/14-cpu-phase2`, pushed; **draft PR [CPU#6](https://github.com/ownback/Ryzentosh-CPU/pull/6)**)
-- 87b9df3: **[ADR-0004](decisions/ADR-0004-hvf-svm-backend.md) (proposed)**: RyzentoshCPUHV PlugIn on
-  `hv_set_traps`/`hv_set_callbacks`; holds AppleHV's IOMatchCategory (§3.1) and publishes `kern.hv_support` through
-  the resolved `hv_support_available` symbol (§3.2), both argued for the reviewer. Plus RE notes A0b (in
-  [re/A0-applehv-hvf-abi.md](re/A0-applehv-hvf-abi.md)), [re/A0c-vz-hvf-bench.md](re/A0c-vz-hvf-bench.md) and the web
-  note `docs/Research/notes/2026-12-07-kern-hv-support-consumers.md`.
-- **Fable review of ADR-0004 done (20:1xZ): REQUEST CHANGES.** Blocking: B1 the `kern.hv_support` store can't be in
-  `start()` (Lilu hands out the patcher only via `onPatcherLoad`, finalised at `PE_initialize_console(kPEEnableScreen)`,
-  callbacks in a thread call); B2 isolation invariants missing (double fetch of the shared RW/XSAVE areas, XCR0 validity
-  + XSETBV intercept, CLGI/STGI order, forced #DB/#AC, default-deny control area, RDPRU); B3 downgrade ordering
-  (store `inGuestCpu` then re-read `tlbGen` with a full fence; fresh ASID on migration; map-over = downgrade; flush on
-  `set_addrspace`). Should-fix S1–S10 (wired-memory bound + pin-on-first-NPF, run_until/preemption timer emulation,
-  probe gates on every CPUID bit used, DR6/DR7 + per-thread XCR0 restore, suspend/resume registries, never release
-  traps, §3.2 hardening, test-plan rows, O4/O9 gate T5/T6 + V_TPR vs TPR shadow, unsupported claims). **Rulings:**
-  §3.1 = parity path (conditions: T1 every candidate, no start()-time stealing, strict probe); §3.2 = not a workaround,
-  "platform enablement", accepted only if the store is argued before the first reader, no wait in `start()`, S7 and
-  fail-closed-to-D in place; otherwise A1 ships D and escalates.
-- **Evidence gathered for B1/S7 (20:0x–20:2xZ, bench read-only):** 25G241 kernel: the only caller of
-  `PE_initialize_console` is `IOPlatformExpert::setConsoleInfo`; IOPCIFamily (KDK binary) `IOPCIConfigurator::configure`
-  calls `setConsoleInfo(0, 7)` before and `setConsoleInfo(NULL, 6 = kPEEnableScreen)` after the boot PCI configuration,
-  so Lilu finalises and queues its patcher thread call before any PCI device (the NVMe root) exists. Bench boot log:
-  PCI config end 48.368 → boot-uuid-media/BSD root 48.418 (+50 ms) → launchd 48.852 (+484 ms) → remoted 49.363
-  (+995 ms). **First reader: `remoted`** (KeepAlive daemon) reads `kern.hv_support` once per process
-  (`dispatch_once`) to decide on its "virtualmachine device". No kext in the 25G241 KDK (886 binaries) imports
-  `_hv_get_support`/`_hv_support_available`; only AppleHV imports `_hv_set_traps`. `proc_find` is unsafe before
-  `procinit` (zeroed smr hash), so no proc-based guard.
-- **ADR-0004 revision: a fork of this Lead is running** (claude-opus-5-5). It edits only ADR-0004, A0c (closes open
-  item 3 with remoted) and the F-0002 reference, and commits them alone. I also sent it the CPUID facts below for S3.
-  Next: read its commit, start a **fresh Fable re-check** (brief + `review1` findings saved in the scratchpad as
-  `adr0004-review1.md`; copy them into the brief if the scratchpad is gone), then push + draft PR (docs + cpuidump).
+- **[ADR-0004](decisions/ADR-0004-hvf-svm-backend.md) (proposed)**: RyzentoshCPUHV on `hv_set_traps`/`hv_set_callbacks`.
+  The ADR itself is the record of every finding and ruling (§12).
+  - **87b9df3, first draft.** Fable review 1 (claude-fable-5-2/high) asked for changes: blocking B1–B3,
+    should-fix S1–S10. Its rulings: §3.1 is the parity path; §3.2 is platform enablement, under conditions.
+  - **0c2bec7, revision after review 1** (a fork of this Lead). All findings addressed; §12 maps each finding to its
+    section. A0c open item 3 is closed (remoted), and F-0002 now points to ADR-0004.
+  - **Revision 2, for prior art (this session; Orchestrator ask 2026-12-07).** AMDVirt @84c6a49 and amdhv @627b9f1
+    are MIT forks of RyzenHV on the native path; the facts are in ADR §1/§7 and
+    `docs/Research/notes/2026-12-07-prior-art-amdvirt-amdhv.md`.
+    - §3.2 now finds the address by decoding Apple's exported `hv_get_support()`, as the last step of `start()`. On
+      25G241 the whole function is `55 48 89 e5 8b 05 d32 5d c3`, pointing at `_hv_support_available` in
+      `__DATA,__common`. The bounds check uses `_mh_execute_header` (kpi.private) and `getsectdatafromheader`
+      (kpi.unsupported).
+    - So no Lilu, no two-event latch, no TooLate. A-L (the Lilu variant) and F (the forks' form) are recorded as
+      rejected.
+    - §3.2.1: "IOKit" is published by `IOService::publishPMRootDomain()`, called from `IOPMrootDomain::start`. The one
+      residual assumption is that our `start()` runs before launchd; T1 measures it.
+    - New 25G241 facts: only `kernel_bootstrap` writes the variable (startup.c:785), and no KDK kext references it
+      or `_hv_support_init`. The VZ XPC service imports 20 HVF calls, none from A2, so VZ needs only A1 (plus
+      O4/O9/O16).
+    - New O16: VZ and MSR 0x49 (AMDVirt's IBPB report).
+  - **Next:** a fresh Fable re-check, asking for re-rulings on §3.2 A and §3.2.1. Brief: the review-1 findings (ADR
+    §12; full text in the scratchpad `adr0004-review1.md` while it exists). Then mark CPU#6 ready and tell the
+    Orchestrator.
 - 5c9e3e8 (pushed, in CPU#6): [ADR-0002 draft](decisions/ADR-0002-cstates-pmkextregister.md), the CHANGELOG
   "Documentation" entry, `tools/pcheck/cpuidump.c` + Makefile (`make pcheck`; bench build with the WARN flags OK).
   The Orchestrator asked for the early push (20:4xZ) and wants no reply until CPU#6 is ready for merge.

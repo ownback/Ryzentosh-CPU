@@ -4,10 +4,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
 
 ## [Unreleased]
 ### Documentation (phase 2 design, no code yet)
-- ADR-0004 (proposed, revised after the first Fable review): Hypervisor.framework on AMD SVM, a `RyzentoshCPUHV`
-  PlugIn on Apple's `hv_set_traps`/`hv_set_callbacks` path that holds AppleHV's match category and publishes
-  `kern.hv_support`. RE notes A0b (AppleHV callbacks, contexts, symbols) and A0c (Virtualization.framework's
-  `kern.hv_support` check, remoted as its first reader).
+- ADR-0004 (proposed, revised after the first Fable review and again for prior art): Hypervisor.framework on AMD
+  SVM, a `RyzentoshCPUHV` PlugIn on Apple's `hv_set_traps`/`hv_set_callbacks` path that holds AppleHV's match category
+  and, from its own `start()`, publishes `kern.hv_support` at the address Apple's exported `hv_get_support()` reads
+  (no Lilu). RE notes A0b (AppleHV callbacks, contexts, symbols) and A0c (Virtualization.framework's
+  `kern.hv_support` check, remoted as its first reader). A research note on two other AMD-V backends, AMDVirt and
+  amdhv (MIT, read only).
 - ADR-0002 (draft, waits for bridge 0008): CPU idle states through `pmKextRegister`, choosing from the firmware's
   `_CST` and honouring drivers' latency limits.
 
