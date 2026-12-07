@@ -1,6 +1,6 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 20:35Z by the Ryzentosh-CPU Lead (top-level thread `mcp:launch:93e39b…`, claude-opus-5-5 / max
+Updated: 2026-12-07 20:45Z by the Ryzentosh-CPU Lead (top-level thread `mcp:launch:93e39b…`, claude-opus-5-5 / max
 while designing), branch `research/14-cpu-phase2` (issue ownback/Ryzentosh#14).
 
 ## Phase
@@ -14,7 +14,7 @@ delegated CPU Lead at bfbbaa7 (its handoff is in git history of this file).
 - **CPU#4** (2775e28): B0, F-0004 (idle 28.3 W / 48 °C; 24T vector load ~105–112 W at ~4.8 GHz, 78 °C).
 - **CPU#5** (bfbbaa7): `make pcheck` in CI, the A0 RE notes, the handoff STATE.
 
-## In flight (branch `research/14-cpu-phase2`, not pushed yet)
+## In flight (branch `research/14-cpu-phase2`, pushed; **draft PR [CPU#6](https://github.com/ownback/Ryzentosh-CPU/pull/6)**)
 - 87b9df3: **[ADR-0004](decisions/ADR-0004-hvf-svm-backend.md) (proposed)**: RyzentoshCPUHV PlugIn on
   `hv_set_traps`/`hv_set_callbacks`; holds AppleHV's IOMatchCategory (§3.1) and publishes `kern.hv_support` through
   the resolved `hv_support_available` symbol (§3.2), both argued for the reviewer. Plus RE notes A0b (in
@@ -44,9 +44,9 @@ delegated CPU Lead at bfbbaa7 (its handoff is in git history of this file).
   item 3 with remoted) and the F-0002 reference, and commits them alone. I also sent it the CPUID facts below for S3.
   Next: read its commit, start a **fresh Fable re-check** (brief + `review1` findings saved in the scratchpad as
   `adr0004-review1.md`; copy them into the brief if the scratchpad is gone), then push + draft PR (docs + cpuidump).
-- **Uncommitted in the worktree (mine, commit after the fork's commit lands):**
-  [ADR-0002 draft](decisions/ADR-0002-cstates-pmkextregister.md), the CHANGELOG "Documentation" entry,
-  `tools/pcheck/cpuidump.c` + Makefile (`make pcheck` builds it; bench build with the WARN flags OK 20:3xZ).
+- 5c9e3e8 (pushed, in CPU#6): [ADR-0002 draft](decisions/ADR-0002-cstates-pmkextregister.md), the CHANGELOG
+  "Documentation" entry, `tools/pcheck/cpuidump.c` + Makefile (`make pcheck`; bench build with the WARN flags OK).
+  The Orchestrator asked for the early push (20:4xZ) and wants no reply until CPU#6 is ready for merge.
 - **Bench CPUID (native, cpuidump, 20:30Z):** family 19h model 0x61; ARAT 1; MONITOR 1, MWAIT EMX/IBE 1, leaf 5
   EDX 0x11 (MWAIT = C1 only, so deep states must be `_CST` SystemIO entries); TSC-deadline 0; x2APIC not advertised;
   Fn8000_000A NASID 32768 with NP/NRIPS/VmcbClean/FlushByAsid/DecodeAssists/V_SPEC_CTRL/VNMI/AVIC/x2AVIC;
