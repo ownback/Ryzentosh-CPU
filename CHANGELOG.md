@@ -13,6 +13,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   amdhv (MIT, read only).
 - ADR-0002 (draft, waits for bridge 0008): CPU idle states through `pmKextRegister`, choosing from the firmware's
   `_CST` and honouring drivers' latency limits.
+- ADR-0004 adds a speed test (T15, against Linux KVM on the same machine) and user reports from r/Ryzentosh. On AMD,
+  Parallels needs AMFI off, which breaks DRM, and the native path avoids that. UTM's QEMU backend checks
+  `kern.hv_support`.
 - FINDINGS F-0003 corrected: what trulyspinach's power-management kext writes (HWCR bit 30 at start, bit 25 only from
   its boost switch) and that none of its idle variants is enabled in its checked-in build.
 

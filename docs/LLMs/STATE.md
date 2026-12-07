@@ -1,12 +1,12 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 22:2xZ by the Ryzentosh-CPU Lead (top-level thread `mcp:launch:93e39b…`, claude-opus-5-5 / max
-while designing), branch `research/14-cpu-phase2` (issue ownback/Ryzentosh#14).
+Updated: 2026-12-07 22:3xZ by the Ryzentosh-CPU Lead (top-level thread `mcp:launch:93e39b…`, claude-opus-5-5 / max
+while designing), branch `research/14-hv-field-reports` (issue ownback/Ryzentosh#14).
 
 ## Phase
-**Phase 2: ADR-0004 at revision 4, reviewed (Fable approved revision 3 with nits; the nits are applied as written).
-CPU#6 goes to ready-for-merge. ADR-0002 waits for bridge 0008.** This thread replaced the delegated CPU Lead at
-bfbbaa7 (its handoff is in git history of this file).
+**Phase 2: ADR-0004 merged at revision 4 (CPU#6). A small follow-up PR adds the #15 field reports and a speed test
+(T15). ADR-0002 waits for bridge 0008. A1 code waits for B1.** This thread replaced the delegated CPU Lead at bfbbaa7
+(its handoff is in git history of this file).
 
 ## Merged
 - **CPU#2** (205e641): v0.1 (TCXc/PCPT sensors + MCE block). rc1 live on the bench, 12h27 soak clean.
@@ -14,31 +14,23 @@ bfbbaa7 (its handoff is in git history of this file).
   parallel, X3D CCD steering dropped for parity.**
 - **CPU#4** (2775e28): B0, F-0004 (idle 28.3 W / 48 °C; 24T vector load ~105–112 W at ~4.8 GHz, 78 °C).
 - **CPU#5** (bfbbaa7): `make pcheck` in CI, the A0 RE notes, the handoff STATE.
+- **CPU#6** (e751ac7, merged 2026-12-07 22:02Z): ADR-0004 revision 4 (Fable reviews 1, 2 and the confirmation; amdhv
+  as the A1 base after a licence audit), ADR-0002 draft, A0b/A0c RE notes, the prior-art note, PHASE2-PLAN/F-0003
+  corrections, `tools/pcheck/cpuidump`.
 
-## In flight (branch `research/14-cpu-phase2`, pushed; **draft PR [CPU#6](https://github.com/ownback/Ryzentosh-CPU/pull/6)**)
-- **[ADR-0004](decisions/ADR-0004-hvf-svm-backend.md) (proposed, revision 4, reviewed)**: RyzentoshCPUHV on
-  `hv_set_traps`/`hv_set_callbacks`. The ADR is the record of every finding and ruling (§12); earlier steps are in git
-  (87b9df3 draft → 0c2bec7 after review 1 → 3336bbe prior art → 019f9bb after review 2).
-  - **Confirmation of 019f9bb** (Fable, claude-fable-5-2/high): APPROVE WITH NITS. Both §3 rulings stand. C1
-    (`exitEpoch` wait deadlock), C2 (PKRU reset) and C3 (exit-8 IRET flags) plus nits a/b and the §3.2.1 citations
-    are applied as written in revision 4, which needs no further round.
-  - **#15 survey (Orchestrator, checked in the clones):** all three backends (RyzenHV too) evict AppleHV and decode
-    `hv_get_support()`. **A1's code base is now amdhv @627b9f1** (§3.3, §6). The license-auditor said OK with
-    conditions: SPDX and the Illia Haidai notice per file; PROVENANCE rows; the Apple-derived tables re-derived; and
-    the open question that amdhv's committer has no copyright line (asking upstream needs the Orchestrator's
-    approval). Not taken from amdhv: boot-args, eviction, unguarded store, IOKit sleep notifier with an
-    `IOSleep(20)` wait (that path is what SIGILLed VZ guests), pin-at-map.
-  - Corrections sent back: A2 is not "QEMU/UTM only". QEMU uses `HV_VM_DEFAULT` too, so every exit target is A1's,
-    and A2 (APIC, VMCS shadowing) closes parity gaps that no exit target uses. The VZ entitlement and 0xfae94008 =
-    HV_FAULT were already closed in A0c. AMDVirt-style lazy pinning was already §4.7.
-  - Also in this commit: PHASE2-PLAN (A1 bullets were still the Lilu design; amdhv base; A1/A2 split; SMU mailbox
-    candidates), F-0003 (trulyspinach: HWCR bit 30 at start and bit 25 only from the boost switch; none of its three
-    idle variants is enabled; DrogaBox row, study-only), the A0 open-question list (1–6 closed or decided), the
-    prior-art note (RyzenHV's decode/eviction; amdhv's SIGILL history).
-  - **Open for the Orchestrator:** O15 (wired guest memory within a budget, and D on boots where `start()` follows
-    the root mount); approval to ask amdhv upstream about the copyright line; the SMU bridge reads (sent with the
-    status message).
-- 5c9e3e8 (pushed, in CPU#6): [ADR-0002 draft](decisions/ADR-0002-cstates-pmkextregister.md), the CHANGELOG
+## In flight (branch `research/14-hv-field-reports`, from main e751ac7)
+- **Follow-up PR (docs):** the #15 survey's r/Ryzentosh read, folded into ADR-0004 §2/§7/§9/§12 and F-0002.
+  - UTM's QEMU backend needs `kern.hv_support` (RyzenHV issue 4: an A1 matter, not A2).
+  - Parallels needs the shim, `amfi_get_out_of_my_way` and patches locked to build 57613. AMFI off breaks DRM, so the
+    native path is the only one that keeps both.
+  - User reports: amdhv's author lists VZ, Docker, Colima, Kiri, VirtualBox 7.2.22, the Android emulator and QEMU;
+    one Zen 4 report (7700X, 26.7.2).
+  - **T15**, a speed test against KVM on the same machine (CPU-bound within 10%; memory- and exit-heavy work recorded,
+    a gap above 2× explained). It is in PHASE2-PLAN's A1 exit list too.
+- **Open for the Orchestrator** (sent 22:2xZ): O15 (wired guest memory within a budget, and D on boots where
+  `start()` follows the root mount); approval to ask amdhv upstream about the missing copyright line; the SMU
+  mailbox bridge reads (Part A read-only; Part B loads `ryzen_smu`, owner yes).
+- 5c9e3e8 (merged in CPU#6): [ADR-0002 draft](decisions/ADR-0002-cstates-pmkextregister.md), the CHANGELOG
   "Documentation" entry, `tools/pcheck/cpuidump.c` + Makefile (`make pcheck`; bench build with the WARN flags OK).
   The Orchestrator asked for the early push (20:4xZ) and wants no reply until CPU#6 is ready for merge.
 - **Bench CPUID (native, cpuidump, 20:30Z):** family 19h model 0x61; ARAT 1; MONITOR 1, MWAIT EMX/IBE 1, leaf 5

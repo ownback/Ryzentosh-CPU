@@ -171,6 +171,17 @@ The parity-way replacements (to be decided in ADR-0004):
 - **Add AppleHV's missing traps** (addrspace, io notifiers, MSI, in-kernel APIC) for Virtualization.framework.
 - Third-party apps that refuse a non-Intel CPUID (HyperKit, Parallels) stay unsupported. Patching them is a
   workaround, and the hardware is locked.
+- **Field reports (2026-12-07, r/Ryzentosh threads 1xiafzq, 1xjh342 and 1xioa07, via the #15 survey; notes in
+  ownback/Ryzentosh#16) back this finding:**
+  - On 25G241, Parallels 26.5.0 runs Windows 11 on a 5900XT only through RyzenHV's kext-plus-shim mode. That needs
+    `rhv_enable_svm=1 rhv_allow_users=1 amfi_get_out_of_my_way=0x1` and per-app patches that "only match build 57613".
+  - Turning AMFI off breaks DRM playback (Netflix); turning it back on loses the hypervisor. A native backend with
+    AMFI on keeps both.
+  - UTM's QEMU backend says "Virtualisation is not supported" until `kern.hv_support` is 1 (RyzenHV issue 4).
+- **Later design (2026-12-07):** ADR-0004 replaces two items above. The address is found by decoding Apple's exported
+  `hv_get_support()`, with a bounds check and a root-mount guard, not through a symbol (§3.2). VZ needs none of the
+  missing traps (§4.3). A1 still implements address spaces, PIO notifiers and MSI, and the in-kernel APIC is A2's
+  parity work.
 
 ## F-0001: The CPU boosts under macOS without CPU power management (2026-12-07)
 
