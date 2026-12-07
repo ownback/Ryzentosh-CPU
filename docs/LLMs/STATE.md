@@ -1,6 +1,6 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 ~01:40Z by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
+Updated: 2026-12-07 ~01:50Z by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
 
 ## Phase
 v0.1 (release 0.1.0-alpha, control plane `docs/LLMs/RELEASE-0.1.md` step 5). The first Fable review asked for changes;
@@ -32,13 +32,13 @@ all of them are fixed and pushed (d4d989c). Next: a macOS rebuild on the bench, 
 
 ## In flight
 - **PR:** https://github.com/ownback/Ryzentosh-CPU/pull/2
-- **The review fixes have not been built on macOS yet.** I'm waiting for the Orchestrator's bench slot ("bench back";
-  WIRELESS had the bench for captures). Then run in `~/tmp-ryzentosh-cpu`, niced:
+- **macOS CI is green on 23f9c07** (Xcode 16.4, SDK 15.5): host tests, both kext binaries, plist and version checks,
+  no Lilu/VirtualSMC imports in the PlugIn, analyzer clean. The plugin record is now constant-initialised static
+  storage, which also fixed the analyzer finding on the old heap version.
+- **Still needs the bench:** `symbols` (KDK 25G241) and `kclink` (boot-KC copy, full chain plus the PlugIn alone).
+  I'm waiting for the Orchestrator's slot ("bench back"). Then, niced, in `~/tmp-ryzentosh-cpu`:
   - `git fetch --depth 1 origin feat/v0.1-sensors-mce && git reset --hard FETCH_HEAD`
   - `make test kext symbols analyze kclink package`
-- **Unverified API calls:** `registerPrioritySleepWakeInterest` (unqualified call; declared in RootDomain.h) and
-  `IOWorkLoop::runAction` with a lambda. They compile only against the KDK headers, so the bench build is their first
-  check.
 - **Bench scratch clone** `~/tmp-ryzentosh-cpu`: delete it after the rc1 build.
 
 ## Next step
