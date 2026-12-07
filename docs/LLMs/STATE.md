@@ -38,7 +38,7 @@ on 0edb3be. After it: tag rc1.
   - KextInject links Lilu → VirtualSMC → RyzentoshCPU → PlugIn, and then the PlugIn alone, with 0 imports to
     address 0.
   - The zip is reproducible: two clean builds give sha256
-    `a43d309d2ff730971e1f0660b10615cc571b171dc2035931b8f1bc42afcd10a3`.
+    `a43d309d…` (superseded by the 0edb3be build below).
   - Toolchain: bench CLT + KDK 25G241.
 - **macOS CI** is green as well.
 - **Fable re-check 1** (REQUEST CHANGES), fixed in 0edb3be:
