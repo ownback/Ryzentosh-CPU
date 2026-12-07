@@ -76,7 +76,9 @@ symbols: $(KEXT)
 	tools/kext/check_symbols.sh $(KEXT) "$(KDK)" $(BUILD)/deps
 
 analyze:
-	$(CXX) $(STD) --analyze -Xclang -analyzer-werror -Xclang -analyzer-output=text $(MODEL_SRCS) -o /dev/null
+	for f in $(MODEL_SRCS); do \
+	  $(CXX) $(STD) --analyze -Xclang -analyzer-werror -Xclang -analyzer-output=text $$f -o /dev/null || exit 1; \
+	done
 	for f in $(KEXT_SRCS); do \
 	  $(CXX) $(STD) -fapple-kext $(KFLAGS) $(TP_FLAGS) --analyze -Xclang -analyzer-werror -Xclang -analyzer-output=text $$f -o /dev/null || exit 1; \
 	done

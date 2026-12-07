@@ -57,8 +57,6 @@
 	<string>0.1.0</string>
 	<key>OSBundleLibraries</key>
 	<dict>
-		<key>as.vit9696.Lilu</key>
-		<string>1.2.0</string>
 		<key>as.vit9696.VirtualSMC</key>
 		<string>1.0.0</string>
 		<key>com.apple.iokit.IOPCIFamily</key>
