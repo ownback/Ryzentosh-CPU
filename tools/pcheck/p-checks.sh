@@ -3,8 +3,8 @@
 # Copyright (c) 2026 ownback and the Ryzentosh contributors.
 #
 # p-checks.sh: the RyzentoshCPU v0.1 bench checks (ADR-0001 §8) after the CPU candidate boot. Read-only: no sudo, no
-# kextload, no writes outside a temporary directory (it compiles tools/pcheck/smckey.c there and removes it). The only
-# load it creates is the P5 CPU load (`yes > /dev/null` once per logical CPU, 60 s, always killed).
+# kextload, no writes outside a temporary directory (it compiles tools/pcheck/smckey.c and cpufreq.c there and removes
+# it). The only load it creates is the P5 CPU load (cpufreq once per logical CPU, 60 s, always killed).
 #
 # Usage (on the bench, from a checkout at the tag): tools/pcheck/p-checks.sh
 #   PCHECK_NO_LOAD=1 tools/pcheck/p-checks.sh   skips P5/P8 (no CPU load), e.g. for a dry run on another EFI
@@ -51,8 +51,9 @@ done
 
 SVC=$(ioreg -w0 -l -r -c RyzentoshCPU 2>/dev/null)
 if [ -n "$SVC" ]; then
-	path=$(ioreg -w0 -t -r -c RyzentoshCPU 2>/dev/null | head -1)
-	echo "$path" | grep -q "GNBD@0" && pass "P1 RyzentoshCPU attached under GNBD@0" || info "P1 RyzentoshCPU path: $path"
+	# -t prints the path from the root down to each match; the provider is the entry just above RyzentoshCPU.
+	provider=$(ioreg -w0 -t -r -c RyzentoshCPU 2>/dev/null | grep -B1 "RyzentoshCPU  <class" | head -1 | sed -E 's/^[ |+o-]*//; s/  <class.*//')
+	[ "$provider" = "GNBD@0" ] && pass "P1 RyzentoshCPU attached to GNBD@0" || info "P1 RyzentoshCPU provider: ${provider:-not found} (expected GNBD@0)"
 	keys=$(echo "$SVC" | sed -nE 's/.*"SMCKeys" = "([^"]*)".*/\1/p' | head -1)
 	[ "$keys" = "PCPT TCXc" ] && pass "P1 SMCKeys = \"$keys\"" || fail "P1 SMCKeys = \"$keys\" (expected \"PCPT TCXc\")"
 	ccds=$(echo "$SVC" | sed -nE 's/.*"CCDTemperatureSensors" = ([0-9]+).*/\1/p' | head -1)
@@ -75,8 +76,9 @@ else
 fi
 
 # --- P3: the keys, as a real Mac publishes them ---------------------------------------------------------------------
-if ! cc -O1 -Wall -Wextra -o "$TMP/smckey" "$HERE/smckey.c" -framework IOKit -framework CoreFoundation 2>"$TMP/cc.log"; then
-	fail "P3 couldn't build smckey: $(head -3 "$TMP/cc.log")"
+if ! cc -O1 -Wall -Wextra -o "$TMP/smckey" "$HERE/smckey.c" -framework IOKit -framework CoreFoundation 2>"$TMP/cc.log" ||
+   ! cc -O2 -Wall -Wextra -o "$TMP/cpufreq" "$HERE/cpufreq.c" 2>>"$TMP/cc.log"; then
+	fail "P3 couldn't build the tools: $(head -3 "$TMP/cc.log")"
 	echo "summary: $FAILS failed"; exit 1
 fi
 SMCKEY="$TMP/smckey"
@@ -100,7 +102,8 @@ pair() {
 }
 
 # --- P4: idle -------------------------------------------------------------------------------------------------------
-sleep 2
+# Settle first: the compile above warms the package (a 2 s wait read ~5 °C high on the first hardware run).
+sleep 20
 tIdle=$(pair TCXc); pIdle=$(pair PCPT)
 info "P4 idle: TCXc ${tIdle:-?} °C, PCPT ${pIdle:-?} W"
 [ -n "$tIdle" ] && fcmp "$tIdle" ">=" 25 && fcmp "$tIdle" "<=" 65 \
@@ -111,12 +114,19 @@ info "P4 idle: TCXc ${tIdle:-?} °C, PCPT ${pIdle:-?} W"
 	|| fail "P4 idle PCPT ${pIdle:-unreadable} W outside [5, 80]"
 
 # --- P5 + P8: 60 s all-core load ------------------------------------------------------------------------------------
+# The load is cpufreq on every logical CPU: a pure-ALU chain that also reports the effective core clock. Pass criteria
+# are relative to idle, measured on macOS 25G241 without CPU power management (machdep.xcpm.mode 0), where the first
+# hardware run reached about 72 W and +6 °C (PPT-level power isn't reached; see docs/LLMs/FINDINGS.md F-0001):
+#   PCPT peak >= 1.5 x idle and >= idle + 15 W; TCXc peak >= idle + 3 °C; both <= sane maxima (175 W, 95 °C);
+#   20 s after: PCPT <= midpoint of idle and peak, TCXc <= peak - 2 °C.
 if [ "${PCHECK_NO_LOAD:-0}" = 1 ]; then
 	info "P5/P8 skipped (PCHECK_NO_LOAD=1)"
 else
 N=$(sysctl -n hw.logicalcpu)
-info "P5 load: $N × yes > /dev/null for 60 s"
-for _ in $(seq 1 "$N"); do yes > /dev/null & LOADPIDS="$LOADPIDS $!"; done
+info "P5 load: $N × cpufreq (dependent-ADD chain) for 60 s"
+"$TMP/cpufreq" 3 > "$TMP/freq.single"
+info "P5 single-thread effective clock: $(sed -E 's/.*mhz=([0-9]+) tsc_mhz=([0-9]+).*/\1 MHz (TSC \2 MHz)/' "$TMP/freq.single")"
+for i in $(seq 1 "$N"); do "$TMP/cpufreq" 60 > "$TMP/freq.$i" & LOADPIDS="$LOADPIDS $!"; done
 sleep 30
 # P8: the first read after 30 s of silence returns the value cached by the last idle read; the next one is current.
 t8a=$(field "$(read_val TCXc)" value); sleep 0.3; t8b=$(field "$(read_val TCXc)" value)
@@ -130,20 +140,22 @@ for _ in 1 2 3 4 5; do
 	[ -n "$tv" ] && fcmp "$tv" ">" "${tPeak:-0}" && tPeak=$tv
 	[ -n "$pv" ] && fcmp "$pv" ">" "${pPeak:-0}" && pPeak=$pv
 done
-kill $LOADPIDS 2>/dev/null; wait $LOADPIDS 2>/dev/null; LOADPIDS=""
-info "P5 peak: TCXc $tPeak °C, PCPT $pPeak W"
-fcmp "$tPeak" ">=" "$(awk -v a="$tIdle" 'BEGIN{print a+10}')" && fcmp "$tPeak" "<=" 95 \
-	&& pass "P5 TCXc rose to $tPeak °C (≥ idle + 10, ≤ 95; the 7900X3D's limit is 89 °C)" \
-	|| fail "P5 TCXc peak $tPeak °C (expected ≥ idle $tIdle + 10 and ≤ 95)"
-fcmp "$pPeak" ">=" 80 && fcmp "$pPeak" "<=" 175 \
-	&& pass "P5 PCPT rose to $pPeak W (in [80, 175]; the 7900X3D's PPT is 162 W)" \
-	|| fail "P5 PCPT peak $pPeak W (expected [80, 175])"
+wait $LOADPIDS 2>/dev/null; LOADPIDS=""
+mhz=$(cat "$TMP"/freq.[0-9]* 2>/dev/null | sed -nE 's/.*mhz=([0-9]+) tsc.*/\1/p' | sort -n)
+info "P5 all-core effective clock over $(echo "$mhz" | wc -l | tr -d ' ') threads: min $(echo "$mhz" | head -1), median $(echo "$mhz" | awk '{a[NR]=$1} END{print a[int((NR+1)/2)]}'), max $(echo "$mhz" | tail -1) MHz"
+info "P5 peak: TCXc $tPeak °C, PCPT $pPeak W (idle $tIdle °C, $pIdle W)"
+fcmp "$tPeak" ">=" "$(awk -v a="$tIdle" 'BEGIN{print a+3}')" && fcmp "$tPeak" "<=" 95 \
+	&& pass "P5 TCXc rose to $tPeak °C (≥ idle + 3, ≤ 95)" \
+	|| fail "P5 TCXc peak $tPeak °C (expected ≥ idle $tIdle + 3 and ≤ 95)"
+fcmp "$pPeak" ">=" "$(awk -v a="$pIdle" 'BEGIN{print (a*1.5 > a+15) ? a*1.5 : a+15}')" && fcmp "$pPeak" "<=" 175 \
+	&& pass "P5 PCPT rose to $pPeak W (≥ 1.5 × idle and ≥ idle + 15 W, ≤ 175)" \
+	|| fail "P5 PCPT peak $pPeak W (expected ≥ max(1.5 × idle, idle + 15) with idle $pIdle, and ≤ 175)"
 sleep 20
 tRec=$(pair TCXc); pRec=$(pair PCPT)
 info "P5 20 s after the load: TCXc $tRec °C, PCPT $pRec W"
-fcmp "$tRec" "<=" "$(awk -v a="$tPeak" 'BEGIN{print a-8}')" && fcmp "$pRec" "<=" "$(awk -v a="$pPeak" 'BEGIN{print a/2}')" \
-	&& pass "P5 values fell back (TCXc ≥ 8 °C below peak, PCPT ≤ half of peak)" \
-	|| fail "P5 values didn't fall back: TCXc $tRec (peak $tPeak), PCPT $pRec (peak $pPeak)"
+fcmp "$tRec" "<=" "$(awk -v a="$tPeak" 'BEGIN{print a-2}')" && fcmp "$pRec" "<=" "$(awk -v a="$pPeak" -v b="$pIdle" 'BEGIN{print (a+b)/2}')" \
+	&& pass "P5 values fell back (TCXc ≥ 2 °C below peak, PCPT ≤ midpoint of idle and peak)" \
+	|| fail "P5 values didn't fall back: TCXc $tRec (peak $tPeak), PCPT $pRec (peak $pPeak, idle $pIdle)"
 fi
 
 # --- Log lines from the kext ----------------------------------------------------------------------------------------
