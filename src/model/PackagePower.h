@@ -53,6 +53,10 @@ public:
 
 	Outcome sample(uint32_t energyRaw, uint64_t nowNs);
 
+	// Forget the baseline and the value, e.g. after a system wake: the counter may have reset, and the kernel's
+	// monotonic clock doesn't advance during sleep on x86, so the window can't be trusted. Stays configured.
+	void invalidate() { haveBaseline_ = false; hasValue_ = false; milliwatts_ = 0; }
+
 	bool configured() const { return esu_ != 0; }
 	bool hasValue() const { return hasValue_; }
 	uint64_t milliwatts() const { return milliwatts_; }

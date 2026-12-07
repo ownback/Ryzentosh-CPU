@@ -28,12 +28,14 @@ TEST(sp78_saturates) {
 	CHECK_EQ(encodeSp78(-200000), 0x8000);
 }
 
-TEST(sp96_power) {
-	CHECK_EQ(encodeSp96(45000), 45 * 64);
-	CHECK_EQ(encodeSp96(161500), 161 * 64 + 32);
-	CHECK_EQ(encodeSp96(0), 0);
-	CHECK_EQ(encodeSp96(600000), 0x7FFF);    // 511.98 W is the largest sp96
-	CHECK_EQ(encodeSp96(UINT64_MAX), 0x7FFF);
+TEST(spa5_power_matches_real_mac_code) {
+	// iMacPro1,1 dump: PCPT spa5 = 0x0690 = 52.5 W.
+	CHECK_EQ(encodeSpa5(52500), 0x0690);
+	CHECK_EQ(decodeSignedFixedMilli(0x0690, 5), 52500);
+	CHECK_EQ(encodeSpa5(45000), 45 * 32);
+	CHECK_EQ(encodeSpa5(0), 0);
+	CHECK_EQ(encodeSpa5(1100000), 0x7FFF);   // 1023.97 W is the largest spa5
+	CHECK_EQ(encodeSpa5(UINT64_MAX), 0x7FFF);
 }
 
 TEST(big_endian_store) {
@@ -52,6 +54,7 @@ TEST(cpu_identity_7900x3d) {
 	CHECK_EQ(id.model, 0x61u);
 	CHECK_EQ(id.stepping, 2u);
 	CHECK(isZen(id));
+	CHECK(isSupportedForSensors(id));
 	CHECK_EQ(ccdTempOffset(id), 0x308u);
 }
 
@@ -70,4 +73,11 @@ TEST(cpu_identity_other) {
 	auto zen1 = decodeCpuIdentity(0x68747541, 0x444D4163, 0x69746E65, 0x00800F11);
 	CHECK_EQ(zen1.family, 0x17u);
 	CHECK(isZen(zen1));
+	CHECK(!isSupportedForSensors(zen1));   // family 17h: some parts have a Tctl offset
+	CHECK(isSupportedForSensors(zen3));    // family 19h
+	CHECK(!isSupportedForSensors(intel));
+	// Zen 5 (1Ah): untested, not accepted.
+	auto zen5 = decodeCpuIdentity(0x68747541, 0x444D4163, 0x69746E65, 0x00B40F40);
+	CHECK_EQ(zen5.family, 0x1Au);
+	CHECK(!isSupportedForSensors(zen5));
 }

@@ -9,9 +9,14 @@
 //    Mac-7BA5B2D9E42DDD94 (iMacPro1,1), Mac-27AD2F918AE68F61 (MacPro7,1)}, no IOProbeScore (0).
 //  - AppleIntelMCEReporter: matches the AppleIntelMCEInterruptNub the controller publishes.
 // Our personality (Info.plist) matches the same provider in the same match category with a higher probe score.
-// IOKit attaches at most one driver per match category, so with us attached the controller never starts, never
-// publishes its nub, and the reporter never matches. On an Intel CPU probe() declines, and Apple's driver attaches as
-// on a real Mac. ADR-0001 §5 has the full reasoning.
+// IOKit attaches at most one driver per match category per provider, so while we hold it the controller can't start
+// (its probe() may still run when both personalities are matched in the same pass: it is harmless, it only checks
+// the board), never publishes its nub, and the reporter never matches. That we win regardless of matching order rests
+// on our personality being in the catalogue from the first matching pass, which OpenCore's Boot KC injection gives.
+// On an Intel CPU probe() declines, and Apple's driver attaches as on a real Mac. ADR-0001 §5 has the full reasoning.
+//
+// This is a separate PlugIn kext (RyzentoshCPU.kext/Contents/PlugIns/RyzentoshCPUMCEBlock.kext) that links only
+// against the kernel KPIs: it works with or without VirtualSMC, Lilu or the sensor service.
 
 #pragma once
 

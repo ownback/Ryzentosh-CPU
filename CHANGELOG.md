@@ -4,11 +4,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
 
 ## [Unreleased]
 ### Added
-- **RyzentoshCPU.kext v0.1** (ADR-0001): CPU die temperature (`TCXc`, sp78, from Tctl) and package power (`PCPT`,
-  sp96, from RAPL) as the SMC keys real Macs use, served through VirtualSMC without a polling thread; replaces
-  SMCProcessorAMD. Unreadable temperature reports Apple's "can't be read" code (0x8000).
-- `RyzentoshCPUMCEBlock` personality: holds the `AppleIntelMCEInterruptController` match category on AMD so
-  AppleIntelMCEReporter never attaches, with or without `board-id`; replaces AppleMCEReporterDisabler.
+- **RyzentoshCPU.kext v0.1** (ADR-0001), AMD family 19h: CPU die temperature (`TCXc`, sp78, from Tctl, as on
+  MacPro7,1) and package power (`PCPT`, spa5, from RAPL, as on iMacPro1,1) served through VirtualSMC without a polling
+  thread; replaces SMCProcessorAMD. Unreadable temperature reports Apple's "can't be read" code (0x8000); power with no
+  window yet is an SMC read error. The keys are submitted after the first power window; the power window restarts on
+  every wake.
+- `RyzentoshCPUMCEBlock.kext` PlugIn (kernel KPIs only): holds the `AppleIntelMCEInterruptController` match category
+  on AMD so AppleIntelMCEReporter never attaches, with or without `board-id`; replaces AppleMCEReporterDisabler.
+- The release zip carries the BSD-3-Clause texts of the vendored SDK headers.
 - Host unit tests for all decoding, the power meter and the SMC encodings; `make kext symbols kclink analyze package`.
 - Vendored Lilu 1.7.2 and VirtualSMC 1.3.8 SDK headers (BSD-3-Clause), see PROVENANCE.md.
 

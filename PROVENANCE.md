@@ -4,7 +4,7 @@ Every file derived from third-party code gets one row. Study-only sources (Vermi
 
 | File | Source repo @ commit | Source path | License | What changed |
 |---|---|---|---|---|
-| `third_party/Lilu/Headers/kern_util.hpp`, `kern_config.hpp`, `kern_compat.hpp` | [acidanthera/Lilu](https://github.com/acidanthera/Lilu) @ tag 1.7.2 (`e4748cc`) | `Lilu/Headers/` | BSD-3-Clause (`third_party/Lilu/LICENSE.txt`) | Unmodified. Compile-time only (the VirtualSMC SDK includes them); the kext imports no Lilu symbol. |
+| `third_party/Lilu/Headers/kern_util.hpp`, `kern_config.hpp`, `kern_compat.hpp` | [acidanthera/Lilu](https://github.com/acidanthera/Lilu) @ tag 1.7.2 (`e4748cc`) | `Lilu/Headers/` | BSD-3-Clause (`third_party/Lilu/LICENSE.txt`) | Unmodified. The VirtualSMC SDK includes them; their inline code (e.g. `parseModuleVersion`) is compiled in, so the licence text ships in the release zip. The kext imports no Lilu symbol. |
 | `third_party/VirtualSMCSDK/*.h*` | [acidanthera/VirtualSMC](https://github.com/acidanthera/VirtualSMC) @ tag 1.3.8 (`b15991d`) | `VirtualSMCSDK/` | BSD-3-Clause (`third_party/VirtualSMCSDK/LICENSE.txt`) | Unmodified. The plugin API RyzentoshCPU is built against. |
 
 ## Studied, not copied

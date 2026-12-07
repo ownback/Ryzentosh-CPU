@@ -9,8 +9,10 @@ VERSION  := 0.1.0
 
 MODEL_SRCS := $(wildcard src/model/*.cpp)
 MODEL_HDRS := $(wildcard src/model/*.h)
-KEXT_SRCS  := src/kext/RyzentoshCPU.cpp src/kext/SensorKeys.cpp src/kext/RyzentoshCPUMCEBlock.cpp
-KEXT_HDRS  := $(wildcard src/kext/*.h) $(wildcard third_party/VirtualSMCSDK/*) $(wildcard third_party/Lilu/Headers/*)
+KEXT_SRCS  := src/kext/RyzentoshCPU.cpp src/kext/SensorKeys.cpp
+MCE_SRCS   := src/mceblock/RyzentoshCPUMCEBlock.cpp
+KEXT_HDRS  := $(wildcard src/kext/*.h) $(wildcard src/mceblock/*.h) $(wildcard third_party/VirtualSMCSDK/*) \
+              $(wildcard third_party/Lilu/Headers/*)
 TESTS      := $(wildcard tests/host/*.cpp)
 TEST_HDRS  := $(wildcard tests/host/*.h)
 
@@ -43,30 +45,59 @@ KFLAGS   := -arch x86_64 -mkernel -fno-builtin -nostdinc -DKERNEL -DKERNEL_PRIVA
 TP_FLAGS := --system-header-prefix=Headers/ --system-header-prefix=VirtualSMCSDK/
 
 KEXT     := $(BUILD)/RyzentoshCPU.kext
-KOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(MODEL_SRCS) $(KEXT_SRCS)) $(BUILD)/kobj/kext/kmod_info.o
+PLUGIN   := $(KEXT)/Contents/PlugIns/RyzentoshCPUMCEBlock.kext
+# The sensor service: model code, the kext sources, VirtualSMC. The MCE block PlugIn: its own class plus the CPU
+# identity decoder, kernel KPIs only.
+KOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(MODEL_SRCS) $(KEXT_SRCS)) $(BUILD)/kobj/kmod_cpu.o
+POBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(MCE_SRCS) src/model/CpuIdentity.cpp) $(BUILD)/kobj/kmod_mceblock.o
+KLINK    := ZERO_AR_DATE=1 $(CXX) -arch x86_64 -Xlinker -kext -Xlinker -oso_prefix -Xlinker $(CURDIR)/ -nostdlib \
+            -lkmodc++ -lkmod -lcc_kext -isysroot $(SDK)
 
 $(BUILD)/kobj/%.o: src/%.cpp $(MODEL_HDRS) $(KEXT_HDRS) Makefile
 	@mkdir -p $(dir $@)
 	$(CXX) $(STD) -fapple-kext $(STRICT) $(KFLAGS) $(TP_FLAGS) -c $< -o $@
-$(BUILD)/kobj/kext/kmod_info.o: src/kext/kmod_info.c Makefile
+$(BUILD)/kobj/kmod_cpu.o: src/kext/kmod_info.c Makefile
 	@mkdir -p $(dir $@)
-	clang $(WARN) $(KFLAGS) -c $< -o $@
+	clang $(WARN) $(KFLAGS) -DRCPU_BUNDLE_ID=com.ryzentosh.cpu -DRCPU_REFUSE_UNLOAD=1 -c $< -o $@
+$(BUILD)/kobj/kmod_mceblock.o: src/kext/kmod_info.c Makefile
+	@mkdir -p $(dir $@)
+	clang $(WARN) $(KFLAGS) -DRCPU_BUNDLE_ID=com.ryzentosh.cpu.mceblock -DRCPU_REFUSE_UNLOAD=0 -c $< -o $@
+
+# finish-binary <bundle> <name>: dSYM, strip, and the checks every shipped binary must pass.
+define finish-binary
+	dsymutil $(1)/Contents/MacOS/$(2) -o $(BUILD)/$(2).kext.dSYM
+	strip -S $(1)/Contents/MacOS/$(2)
+	@! nm -ap $(1)/Contents/MacOS/$(2) | grep -E ' (SO|OSO) ' || { echo "kext: debug map left in $(2)"; exit 1; }
+	@! strings -a $(1)/Contents/MacOS/$(2) | grep -q '/Users/' || { echo "kext: a home path in $(2)"; exit 1; }
+endef
+
+# check-plist <plist> <bundle id>: valid, the expected bundle id, and the Makefile's VERSION (which kmod_info takes).
+define check-plist
+	plutil -lint -s $(1)
+	@for k in CFBundleShortVersionString CFBundleVersion OSBundleCompatibleVersion; do \
+	  v=$$(/usr/libexec/PlistBuddy -c "Print :$$k" $(1)); \
+	  [ "$$v" = "$(VERSION)" ] || { echo "kext: $(1) $$k is $$v, Makefile VERSION is $(VERSION)"; exit 1; }; \
+	done
+	@[ "$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' $(1))" = "$(2)" ] || { echo "kext: $(1) bundle id"; exit 1; }
+endef
 
 kext: $(KEXT)
-$(KEXT): $(KOBJS) src/kext/Info.plist
-	@rm -rf $@ && mkdir -p $@/Contents/MacOS
-	ZERO_AR_DATE=1 $(CXX) -arch x86_64 -Xlinker -kext -Xlinker -oso_prefix -Xlinker $(CURDIR)/ -nostdlib -lkmodc++ -lkmod \
-	  -lcc_kext -isysroot $(SDK) $(KOBJS) -o $@/Contents/MacOS/RyzentoshCPU
+$(KEXT): $(KOBJS) $(POBJS) src/kext/Info.plist src/mceblock/Info.plist
+	@rm -rf $@ && mkdir -p $@/Contents/MacOS $(PLUGIN)/Contents/MacOS
+	$(KLINK) $(KOBJS) -o $@/Contents/MacOS/RyzentoshCPU
+	$(KLINK) $(POBJS) -o $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock
 	@# The IOKit classes' metaclass constructors are static initializers by design (libkmodc++ runs them); the model
 	@# code must have none.
 	@! nm $(filter $(BUILD)/kobj/model/%,$(KOBJS)) | grep -E '__GLOBAL__sub_I|__cxx_global' || { echo "kext: static initializer in model code"; exit 1; }
-	dsymutil $@/Contents/MacOS/RyzentoshCPU -o $(BUILD)/RyzentoshCPU.kext.dSYM
-	strip -S $@/Contents/MacOS/RyzentoshCPU
-	@! nm -ap $@/Contents/MacOS/RyzentoshCPU | grep -E ' (SO|OSO) ' || { echo "kext: debug map left in the binary"; exit 1; }
-	@! strings -a $@/Contents/MacOS/RyzentoshCPU | grep -q '/Users/' || { echo "kext: a home path in the binary"; exit 1; }
+	@# The PlugIn must not depend on VirtualSMC or Lilu: it works without them (ADR-0001 §5).
+	@! nm -u $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock | grep -iE 'vsmc|virtualsmc|lilu' || { echo "kext: the MCE block imports VirtualSMC/Lilu"; exit 1; }
+	$(call finish-binary,$@,RyzentoshCPU)
+	$(call finish-binary,$(PLUGIN),RyzentoshCPUMCEBlock)
 	cp src/kext/Info.plist $@/Contents/Info.plist
-	plutil -lint -s $@/Contents/Info.plist
-	@echo "kext: $@ (not signed; OpenCore injection doesn't need a signature)"
+	cp src/mceblock/Info.plist $(PLUGIN)/Contents/Info.plist
+	$(call check-plist,$@/Contents/Info.plist,com.ryzentosh.cpu)
+	$(call check-plist,$(PLUGIN)/Contents/Info.plist,com.ryzentosh.cpu.mceblock)
+	@echo "kext: $@ with PlugIns/RyzentoshCPUMCEBlock.kext (not signed; OpenCore injection doesn't need a signature)"
 
 # Every undefined symbol is exported by a library the Info.plist declares: Apple's from the pinned KDK, Lilu's and
 # VirtualSMC's from the pinned release binaries (tools/kext/fetch-deps.sh, sha256-checked).
@@ -74,8 +105,10 @@ KDK ?= /Library/Developer/KDKs/KDK_26.7.1_25G241.kdk
 symbols: $(KEXT)
 	tools/kext/fetch-deps.sh $(BUILD)/deps
 	tools/kext/check_symbols.sh $(KEXT) "$(KDK)" $(BUILD)/deps
+	tools/kext/check_symbols.sh $(PLUGIN) "$(KDK)" $(BUILD)/deps
 
-# OpenCore's own linker on a copy of the boot KC, with Lilu and VirtualSMC injected first (local only).
+# OpenCore's own linker on a copy of the boot KC: Lilu, VirtualSMC, RyzentoshCPU and the PlugIn; then the PlugIn alone
+# (local only).
 kclink: $(KEXT)
 	tools/kext/fetch-deps.sh $(BUILD)/deps
 	tools/kext/kclink.sh $(KEXT) $(BUILD)/deps
@@ -84,15 +117,18 @@ analyze:
 	for f in $(MODEL_SRCS); do \
 	  $(CXX) $(STD) --analyze -Xclang -analyzer-werror -Xclang -analyzer-output=text $$f -o /dev/null || exit 1; \
 	done
-	for f in $(KEXT_SRCS); do \
+	for f in $(KEXT_SRCS) $(MCE_SRCS); do \
 	  $(CXX) $(STD) -fapple-kext $(KFLAGS) $(TP_FLAGS) --analyze -Xclang -analyzer-werror -Xclang -analyzer-output=text $$f -o /dev/null || exit 1; \
 	done
 
-# Release zip: the kext plus licences; sha256 next to it.
+# Release zip: the kext plus licences (ours, and the BSD-3-Clause texts of the vendored SDK headers compiled into it);
+# sha256 next to it.
 package: $(KEXT)
-	@rm -rf $(BUILD)/pkg && mkdir -p $(BUILD)/pkg
+	@rm -rf $(BUILD)/pkg && mkdir -p $(BUILD)/pkg/third_party
 	cp -R $(KEXT) $(BUILD)/pkg/
 	cp LICENSE NOTICE.md PROVENANCE.md $(BUILD)/pkg/
+	cp third_party/Lilu/LICENSE.txt $(BUILD)/pkg/third_party/Lilu-LICENSE.txt
+	cp third_party/VirtualSMCSDK/LICENSE.txt $(BUILD)/pkg/third_party/VirtualSMC-LICENSE.txt
 	cd $(BUILD)/pkg && ZERO_AR_DATE=1 zip -qrX ../RyzentoshCPU-$(VERSION).zip .
 	cd $(BUILD) && shasum -a 256 RyzentoshCPU-$(VERSION).zip | tee RyzentoshCPU-$(VERSION).zip.sha256
 

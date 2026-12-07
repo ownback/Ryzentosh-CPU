@@ -22,8 +22,9 @@ constexpr uint16_t kSp78CantBeRead = 0x8000;
 uint16_t encodeSignedFixed(int64_t milli, unsigned fractionBits);
 
 inline uint16_t encodeSp78(int32_t milliC) { return encodeSignedFixed(milliC, 8); }
-inline uint16_t encodeSp96(uint64_t milliW) {
-	return encodeSignedFixed(milliW > INT32_MAX ? INT32_MAX : static_cast<int64_t>(milliW), 6);
+// spa5: signed, 10 integer bits, 5 fraction bits (the type a real iMacPro1,1 uses for PCPT).
+inline uint16_t encodeSpa5(uint64_t milliW) {
+	return encodeSignedFixed(milliW > INT32_MAX ? INT32_MAX : static_cast<int64_t>(milliW), 5);
 }
 
 inline void storeBigEndian16(uint8_t out[2], uint16_t v) {

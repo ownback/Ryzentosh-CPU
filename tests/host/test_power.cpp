@@ -107,6 +107,21 @@ TEST(counter_reset_is_rejected) {
 	CHECK(m.milliwatts() >= 34999 && m.milliwatts() <= 35001);
 }
 
+TEST(invalidate_after_wake) {
+	PackagePowerMeter m;
+	CHECK(m.configure(kPwrUnitEsu16));
+	CHECK(m.sample(steps16(1000), kSec) == PackagePowerMeter::Outcome::Baseline);
+	CHECK(m.sample(steps16(31000), 2 * kSec) == PackagePowerMeter::Outcome::Updated);   // 30 W
+	m.invalidate();
+	CHECK(m.configured());
+	CHECK(!m.hasValue());
+	// A counter that reset to a value above the old baseline would have given a plausible wrong sample; after
+	// invalidate() it is a fresh baseline instead.
+	CHECK(m.sample(steps16(40000), 2 * kSec + 200 * kMs) == PackagePowerMeter::Outcome::Baseline);
+	CHECK(m.sample(steps16(60000), 3 * kSec + 200 * kMs) == PackagePowerMeter::Outcome::Updated);  // 20 W
+	CHECK(m.milliwatts() >= 19999 && m.milliwatts() <= 20001);
+}
+
 TEST(clock_going_backwards_rebaselines) {
 	PackagePowerMeter m;
 	CHECK(m.configure(kPwrUnitEsu16));

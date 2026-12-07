@@ -5,10 +5,15 @@
 #include "SensorKeys.h"
 #include "Platform.h"
 
+#include <IOKit/IOMessage.h>
+#include <libkern/libkern.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
+
 #include "../model/SmcEncoding.h"
 #include "../model/ZenThermal.h"
 
 using namespace RyzentoshCPUModel;
+using RyzentoshCPUKeys::Cache;
 using RyzentoshCPUKeys::CachedKey;
 
 // IOPCIDevice is marked deprecated in favour of PCIDriverKit; see RyzentoshCPU.h for why this is a kext.
@@ -17,9 +22,22 @@ using RyzentoshCPUKeys::CachedKey;
 OSDefineMetaClassAndStructors(RyzentoshCPU, IOService)
 
 namespace {
-// The plugin record VirtualSMC reads our keys from. Created once by the first successful start() and never freed
-// (see SensorKeys.h). A second instance can't submit again.
+// The plugin record VirtualSMC reads our keys from. Once VirtualSMC accepts it, it keeps the pointer for the life of
+// the system, so from then on it is never freed (SensorKeys.h). Until then it belongs to the instance that built it,
+// which frees it when it stops: a later instance can then start cleanly.
 VirtualSMCAPI::Plugin *gPlugin = nullptr;
+bool gSubmitted = false;
+
+void freeUnsubmittedPlugin() {
+	if (!gPlugin || gSubmitted)
+		return;
+	// KeyStorage is a Lilu evector: deinit() runs VirtualSMC's deleter on each key value, then frees the array.
+	gPlugin->data.deinit();
+	gPlugin->dataHidden.deinit();
+	delete gPlugin;
+	gPlugin = nullptr;
+}
+
 // Adds one cache-backed key to gPlugin. Ownership: valueWithData() initialises our object in place and deletes it if
 // that fails; addKey() takes it over and deletes it if the insert fails (VirtualSMC 1.3.8 kern_vsmcapi.cpp). Our own
 // allocation is checked first: given nullptr, valueWithData() would quietly create a static value instead.
@@ -35,6 +53,13 @@ bool addCachedKey(SMC_KEY key, SMC_KEY_TYPE type, SMC_KEY_ATTRIBUTES attr, const
 		return false;
 	[[clang::suppress]] return VirtualSMCAPI::addKey(key, gPlugin->data, initialised);
 }
+
+// Thread-side locked update of the cache's owner pointer.
+void setOwner(Cache *c, RyzentoshCPU *owner) {
+	auto s = RyzentoshCPUKeys::lockThreadSide(c);
+	c->owner = owner;
+	RyzentoshCPUKeys::unlockThreadSide(c, s);
+}
 } // namespace
 
 IOService *RyzentoshCPU::probe(IOService *provider, SInt32 *score) {
@@ -44,22 +69,19 @@ IOService *RyzentoshCPU::probe(IOService *provider, SInt32 *score) {
 	// Only the root complex of node 0: bus 0, device 0, function 0 (the device Linux's amd_node.c uses for SMN).
 	if (dev->getBusNumber() != 0 || dev->getDeviceNumber() != 0 || dev->getFunctionNumber() != 0)
 		return nullptr;
-	if (!isZen(RyzentoshCPUPlatform::identifyCpu()))
+	// Family 19h only: its Tctl needs no per-model offset, and its RAPL MSRs are the documented ones (ADR-0001 §3).
+	if (!isSupportedForSensors(RyzentoshCPUPlatform::identifyCpu()))
 		return nullptr;
 	return IOService::probe(provider, score);
 }
 
 bool RyzentoshCPU::smnRead(uint32_t address, uint32_t &value) {
-	// Index/data pair in the root complex's config space. Only refresh() (gated on our work loop) and start()
-	// (before the timer exists) call this, so the pair is never used concurrently by us. Nothing else in macOS
-	// uses it (ADR-0001 §3.3).
+	// Index/data pair in the root complex's config space. Only start() (before the timer exists) and refresh() (on
+	// our work loop, gated) call this, so we never use the pair concurrently. Nothing else in macOS uses it
+	// (ADR-0001 §3.3).
 	pci->configWrite32(kSmnIndexOffset, address);
 	value = pci->configRead32(kSmnDataOffset);
 	return value != 0xFFFFFFFFu;
-}
-
-bool RyzentoshCPU::readMsr(uint32_t msr, uint64_t &value) {
-	return RyzentoshCPUPlatform::readMsrSafely(msr, value);
 }
 
 void RyzentoshCPU::detectCcds() {
@@ -80,13 +102,14 @@ bool RyzentoshCPU::start(IOService *provider) {
 	if (!IOService::start(provider))
 		return false;
 
-	pci = OSDynamicCast(IOPCIDevice, provider);
-	if (!pci || gPlugin) {
-		RCPU_LOG("start: %s", pci ? "a plugin was already submitted" : "provider is not a PCI device");
+	auto dev = OSDynamicCast(IOPCIDevice, provider);
+	if (!dev || gPlugin) {
+		RCPU_LOG("start: %s", dev ? "another instance owns the VirtualSMC plugin" : "provider is not a PCI device");
 		IOService::stop(provider);
 		return false;
 	}
-	pci->retain();
+	dev->retain();
+	pci = dev;
 	cpu = RyzentoshCPUPlatform::identifyCpu();
 
 	auto cache = RyzentoshCPUKeys::sharedCache();
@@ -105,8 +128,9 @@ bool RyzentoshCPU::start(IOService *provider) {
 
 	bool havePower = false;
 	uint64_t msr = 0;
-	if (cpuidHasRapl(RyzentoshCPUPlatform::cpuidEdx(0x80000007)) && readMsr(kMsrRaplPowerUnit, msr) &&
-	    power.configure(msr) && readMsr(kMsrPkgEnergyStatus, msr)) {
+	if (cpuidHasRapl(RyzentoshCPUPlatform::cpuidEdx(0x80000007)) &&
+	    RyzentoshCPUPlatform::readMsrSafely(kMsrRaplPowerUnit, msr) && power.configure(msr) &&
+	    RyzentoshCPUPlatform::readMsrSafely(kMsrPkgEnergyStatus, msr)) {
 		havePower = true;
 	} else {
 		RCPU_LOG("start: RAPL package energy unavailable, PCPT not published");
@@ -132,61 +156,96 @@ bool RyzentoshCPU::start(IOService *provider) {
 
 	detectCcds();
 
-	gPlugin = new VirtualSMCAPI::Plugin {"RyzentoshCPU", parseModuleVersion("0.1.0"), VirtualSMCAPI::Version, {}, {}};
+	gPlugin = new VirtualSMCAPI::Plugin {xStringify(PRODUCT_NAME), parseModuleVersion(xStringify(MODULE_VERSION)),
+	                                     VirtualSMCAPI::Version, {}, {}};
 	if (!gPlugin) {
 		cleanup();
 		IOService::stop(provider);
 		return false;
 	}
-	// VirtualSMC expects a plugin's keys in ascending key order: 'PCPT' < 'TCXc'.
-	bool ok = true;
+	// VirtualSMC expects a plugin's keys in ascending key order: 'PCPT' < 'TCXc'. The initial bytes are never served
+	// (PCPT is "not readable" until pcptValid; TCXc's cache starts at "can't be read").
+	bool addedPower = false, addedTemp = false;
 	if (havePower) {
 		uint8_t zero[2] = {0, 0};
-		ok &= addCachedKey(RyzentoshCPUKeys::kKeyPCPT, SmcKeyTypeSp96, SMC_KEY_ATTRIBUTE_READ, zero,
-		                   CachedKey::Field::PCPT);
+		addedPower = addCachedKey(RyzentoshCPUKeys::kKeyPCPT, SmcKeyTypeSpa5,
+		                          SMC_KEY_ATTRIBUTE_READ | SMC_KEY_ATTRIBUTE_PRIVATE_WRITE, zero, CachedKey::Field::PCPT);
 	}
 	if (haveTemp) {
 		uint8_t cant[2];
 		storeBigEndian16(cant, kSp78CantBeRead);
-		ok &= addCachedKey(RyzentoshCPUKeys::kKeyTCXc, SmcKeyTypeSp78,
-		                   SMC_KEY_ATTRIBUTE_READ | SMC_KEY_ATTRIBUTE_PRIVATE_WRITE, cant, CachedKey::Field::TCXc);
+		addedTemp = addCachedKey(RyzentoshCPUKeys::kKeyTCXc, SmcKeyTypeSp78,
+		                         SMC_KEY_ATTRIBUTE_READ | SMC_KEY_ATTRIBUTE_PRIVATE_WRITE, cant, CachedKey::Field::TCXc);
 	}
-	if (!ok)
-		RCPU_LOG("start: a key couldn't be added; serving the rest");
-
-	IOSimpleLockLock(cache->lock);
-	cache->owner = this;
-	IOSimpleLockUnlock(cache->lock);
-
-	// First reading now, in thread context (the timer isn't armed yet, so nothing runs concurrently). It also sets
-	// the power baseline and schedules the single follow-up that makes the first power window.
-	refresh();
-
-	vsmcNotifier = VirtualSMCAPI::registerHandler(vsmcPublished, this);
-	if (!vsmcNotifier) {
-		RCPU_LOG("start: couldn't register for VirtualSMC");
-		IOSimpleLockLock(cache->lock);
-		cache->owner = nullptr;
-		IOSimpleLockUnlock(cache->lock);
+	if (!addedPower && !addedTemp) {
+		RCPU_LOG("start: no key could be added");
 		cleanup();
 		IOService::stop(provider);
 		return false;
 	}
+	if (havePower != addedPower || haveTemp != addedTemp)
+		RCPU_LOG("start: a key couldn't be added; serving the rest");
+	snprintf(servedKeys, sizeof(servedKeys), "%s%s%s", addedPower ? "PCPT" : "", addedPower && addedTemp ? " " : "",
+	         addedTemp ? "TCXc" : "");
 
-	setProperty("SMCKeys", (havePower && haveTemp) ? "PCPT TCXc" : havePower ? "PCPT" : "TCXc");
+	// Re-baseline the power meter on every wake: the energy counter's value across S3 is not defined, and a counter
+	// that came back above the old baseline would give a plausible but wrong first window.
+	powerNotifier = registerPrioritySleepWakeInterest(powerEvent, this, nullptr);
+	if (!powerNotifier && addedPower)
+		RCPU_LOG("start: no sleep/wake notifications; PCPT may be wrong for one window after a wake");
+
+	setOwner(cache, this);
+
+	// First reading, on the work loop like every later one. It sets the power baseline and arms the follow-up that
+	// makes the first window; the keys are submitted to VirtualSMC after it (or now, when there is no power key).
+	workLoop->runAction([](OSObject *target, void *, void *, void *, void *) -> IOReturn {
+		static_cast<RyzentoshCPU *>(target)->refresh();
+		return kIOReturnSuccess;
+	}, this);
+
 	registerService();
 	return true;
 }
 
+void RyzentoshCPU::submitKeys() {
+	// Runs on the work loop, once (RefreshSequencer). If VirtualSMC is already published, the handler runs now.
+	vsmcNotifier = VirtualSMCAPI::registerHandler(vsmcPublished, this);
+	if (!vsmcNotifier)
+		RCPU_LOG("couldn't register for VirtualSMC; no keys are served");
+}
+
 bool RyzentoshCPU::vsmcPublished(void *target, void *, IOService *vsmc, IONotifier *) {
-	if (!target || !vsmc || !gPlugin)
+	auto self = static_cast<RyzentoshCPU *>(target);
+	if (!self || !vsmc || !gPlugin || gSubmitted)
 		return false;
-	IOReturn ret = vsmc->callPlatformFunction(VirtualSMCAPI::SubmitPlugin, true, target, gPlugin, nullptr, nullptr);
+	IOReturn ret = vsmc->callPlatformFunction(VirtualSMCAPI::SubmitPlugin, true, self, gPlugin, nullptr, nullptr);
 	if (ret != kIOReturnSuccess) {
 		RCPU_LOG("VirtualSMC refused the plugin: 0x%x", ret);
 		return false;
 	}
+	gSubmitted = true;
+	self->setProperty("SMCKeys", self->servedKeys);
+	RCPU_LOG("serving %s through VirtualSMC", self->servedKeys);
 	return true;
+}
+
+IOReturn RyzentoshCPU::powerEvent(void *target, void *, UInt32 messageType, IOService *, void *, vm_size_t) {
+	if (messageType != kIOMessageSystemHasPoweredOn)
+		return kIOReturnSuccess;
+	auto self = static_cast<RyzentoshCPU *>(target);
+	auto cache = RyzentoshCPUKeys::sharedCache();
+	if (!self || !cache)
+		return kIOReturnSuccess;
+	auto s = RyzentoshCPUKeys::lockThreadSide(cache);
+	if (cache->owner == self) {
+		cache->wakePending = true;
+		cache->pcptValid = false;
+		// One refresh now that takes the new baseline (and arms its follow-up); an already-armed one does the same.
+		if (!cache->refreshArmed)
+			cache->refreshArmed = self->armRefreshLocked(kReadRefreshDelayMs);
+	}
+	RyzentoshCPUKeys::unlockThreadSide(cache, s);
+	return kIOReturnSuccess;
 }
 
 bool RyzentoshCPU::armRefreshLocked(uint32_t delayMs) {
@@ -194,12 +253,7 @@ bool RyzentoshCPU::armRefreshLocked(uint32_t delayMs) {
 }
 
 bool RyzentoshCPU::armRefreshForReadLocked(uint64_t lastRefreshNs) {
-	uint64_t now = RyzentoshCPUPlatform::nowNs();
-	uint64_t age = now > lastRefreshNs ? now - lastRefreshNs : 0;
-	uint32_t delayMs = kReadRefreshDelayMs;
-	if (lastRefreshNs != 0 && age < kMinRefreshIntervalNs)
-		delayMs = static_cast<uint32_t>((kMinRefreshIntervalNs - age) / 1000000) + 1;
-	return armRefreshLocked(delayMs);
+	return armRefreshLocked(readRefreshDelayMs(lastRefreshNs, RyzentoshCPUPlatform::nowNs()));
 }
 
 void RyzentoshCPU::refresh() {
@@ -207,13 +261,20 @@ void RyzentoshCPU::refresh() {
 	if (!cache)
 		return;
 
+	auto s = RyzentoshCPUKeys::lockThreadSide(cache);
+	bool woke = cache->wakePending;
+	cache->wakePending = false;
+	RyzentoshCPUKeys::unlockThreadSide(cache, s);
+	if (woke)
+		power.invalidate();
+
 	uint32_t reg = 0;
 	TempReading t = smnRead(kSmnThermalBase, reg) ? decodeTctl(reg) : TempReading {false, 0};
 
 	uint64_t now = RyzentoshCPUPlatform::nowNs();
 	auto outcome = PackagePowerMeter::Outcome::NotConfigured;
 	uint64_t energy = 0;
-	if (power.configured() && readMsr(kMsrPkgEnergyStatus, energy))
+	if (power.configured() && RyzentoshCPUPlatform::readMsrSafely(kMsrPkgEnergyStatus, energy))
 		outcome = power.sample(static_cast<uint32_t>(energy), now);
 
 	if (t.valid != lastTempValid) {
@@ -221,48 +282,62 @@ void RyzentoshCPU::refresh() {
 		lastTempValid = t.valid;
 	}
 
-	IOSimpleLockLock(cache->lock);
+	auto step = sequencer.afterRefresh(outcome);
+
+	s = RyzentoshCPUKeys::lockThreadSide(cache);
 	cache->tcxc = t.valid ? encodeSp78(t.milliC) : kSp78CantBeRead;
-	if (power.hasValue())
-		cache->pcpt = encodeSp96(power.milliwatts());
+	cache->pcptValid = power.hasValue();
+	cache->pcpt = power.hasValue() ? encodeSpa5(power.milliwatts()) : 0;
 	cache->lastRefreshNs = now;
 	cache->refreshArmed = false;
-	bool needWindow = outcome == PackagePowerMeter::Outcome::Baseline ||
-	                  outcome == PackagePowerMeter::Outcome::Rejected;
-	if (needWindow && !followUpPending && cache->owner) {
-		followUpPending = true;
+	bool stopped = cache->owner != this;
+	if (step.armFollowUp && !stopped) {
 		cache->refreshArmed = armRefreshLocked(kFollowUpDelayMs);
-	} else {
-		followUpPending = false;
+		if (!cache->refreshArmed)
+			step = sequencer.followUpNotArmed();
 	}
-	IOSimpleLockUnlock(cache->lock);
+	RyzentoshCPUKeys::unlockThreadSide(cache, s);
+
+	if (step.submitNow && !stopped)
+		submitKeys();
 }
 
 void RyzentoshCPU::cleanup() {
-	if (vsmcNotifier) {
-		vsmcNotifier->remove();
-		vsmcNotifier = nullptr;
-	}
+	// Timer first: removeEventSource() takes the work loop's gate, so no refresh() is running or can start after it,
+	// and nothing can call submitKeys() concurrently with the notifier removal below.
 	if (timer) {
 		timer->cancelTimeout();
 		if (workLoop)
 			workLoop->removeEventSource(timer);
 		OSSafeReleaseNULL(timer);
 	}
+	if (powerNotifier) {
+		powerNotifier->remove();
+		powerNotifier = nullptr;
+	}
+	if (vsmcNotifier) {
+		vsmcNotifier->remove();
+		vsmcNotifier = nullptr;
+	}
 	OSSafeReleaseNULL(workLoop);
 	OSSafeReleaseNULL(pci);
+	freeUnsubmittedPlugin();
 }
 
 void RyzentoshCPU::stop(IOService *provider) {
-	// Not expected in practice (the root complex never goes away and the kext refuses to unload), but defined:
-	// the keys stay registered in VirtualSMC and report "can't be read" / 0 W instead of a frozen value.
+	// Not expected in practice (the root complex never goes away and the kext refuses to unload), but defined: the
+	// keys stay registered in VirtualSMC; TCXc reports "can't be read" and PCPT "not readable" instead of a frozen
+	// value.
 	if (auto cache = RyzentoshCPUKeys::sharedCache()) {
-		IOSimpleLockLock(cache->lock);
-		cache->owner = nullptr;
-		cache->tcxc = kSp78CantBeRead;
-		cache->pcpt = 0;
-		cache->refreshArmed = false;
-		IOSimpleLockUnlock(cache->lock);
+		auto s = RyzentoshCPUKeys::lockThreadSide(cache);
+		if (cache->owner == this) {
+			cache->owner = nullptr;
+			cache->tcxc = kSp78CantBeRead;
+			cache->pcptValid = false;
+			cache->pcpt = 0;
+			cache->refreshArmed = false;
+		}
+		RyzentoshCPUKeys::unlockThreadSide(cache, s);
 	}
 	cleanup();
 	IOService::stop(provider);

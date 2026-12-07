@@ -2,7 +2,7 @@
 // Copyright (c) 2026 ownback and the Ryzentosh contributors.
 
 #include "RyzentoshCPUMCEBlock.h"
-#include "Platform.h"
+#include "../kext/Platform.h"
 
 OSDefineMetaClassAndStructors(RyzentoshCPUMCEBlock, IOService)
 

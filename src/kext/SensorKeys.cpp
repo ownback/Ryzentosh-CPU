@@ -14,8 +14,8 @@ Cache *gCache = nullptr;
 Cache *sharedCache() {
 	if (gCache)
 		return gCache;
-	// Only start() of the single RyzentoshCPU instance gets here before gCache is set (IOKit starts it once, in
-	// thread context), so a plain check-then-set is enough.
+	// Only start() of the single RyzentoshCPU instance gets here before gCache is set (IOKit starts it in thread
+	// context, and probe() admits one device), so a plain check-then-set is enough.
 	auto c = IONewZero(Cache, 1);
 	if (!c)
 		return nullptr;
@@ -33,10 +33,15 @@ SMC_RESULT CachedKey::readAccess() {
 	// gCache is set before any key exists, and never freed.
 	Cache *c = gCache;
 	IOSimpleLockLock(c->lock);
+	bool valid = field_ == Field::TCXc || c->pcptValid;
 	uint16_t code = field_ == Field::TCXc ? c->tcxc : c->pcpt;
 	if (!c->refreshArmed && c->owner)
 		c->refreshArmed = c->owner->armRefreshForReadLocked(c->lastRefreshNs);
 	IOSimpleLockUnlock(c->lock);
+	// A temperature key carries Apple's in-band "can't be read" code (0x8000) instead; power has no such code, so a
+	// power reading that doesn't exist yet is an SMC read error, as for any key the SMC can't read.
+	if (!valid)
+		return SmcNotReadable;
 	RyzentoshCPUModel::storeBigEndian16(data, code);
 	return SmcSuccess;
 }
