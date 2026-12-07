@@ -21,7 +21,7 @@ Cache *sharedCache() {
 		return nullptr;
 	c->lock = IOSimpleLockAlloc();
 	if (!c->lock) {
-		IODeleteZero(c, Cache, 1);
+		IODelete(c, Cache, 1);
 		return nullptr;
 	}
 	c->tcxc = RyzentoshCPUModel::kSp78CantBeRead;
