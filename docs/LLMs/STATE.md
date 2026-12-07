@@ -1,11 +1,14 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 ~04:55Z by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
+Updated: 2026-12-07 ~05:10Z by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
 
 ## Phase
-v0.1 (release 0.1.0-alpha, step 5). **`v0.1.0-rc1` is tagged** (git tag only, no public download). Handed to the EFI
-Lead. **The CPU candidate is next** (USB is blocked on the PLATFORM tag): ownback/Ryzentosh-EFI#34, built on
-hygiene b5ba07d2. The EFI Lead verified every hash and has copies of the zip on the bench and on the Dell.
+v0.1 (release 0.1.0-alpha, step 5). **The EFI#34 hardware run (boot 04:55:58Z) is KEPT as the dev baseline.**
+- P0–P4 passed: structure, keys, MCE block and parity are all good.
+- P5 failed only on its absolute thresholds. Power 30 → 72 W and temperature +6 °C under 24 `yes`; the keys track
+  the load.
+- P5 is recalibrated as a script fix (not an rc2): relative criteria and an ALU load that reports the effective
+  clock (pcheck commit 99fb2dd).
 
 ## rc1
 - **Tag:** `v0.1.0-rc1`, annotated (object 4d91701), on commit `9ccab28ce844c622b805c9ceab7a18db3aa7798f`. The tag
@@ -59,8 +62,15 @@ hygiene b5ba07d2. The EFI Lead verified every hash and has copies of the zip on 
 - **Bench scratch clone** `~/tmp-ryzentosh-cpu`: **keep it until the candidate passes** (Orchestrator), then delete
   it.
 
+## Findings in progress
+- **Boost under macOS without PM** (Orchestrator point 4). Single-thread: **5226 MHz effective vs the 4400 MHz TSC**
+  (dependent-ADD chain), so the core boosts without the OS. The all-core run was cut off by a reboot at 05:03Z; it
+  needs one rerun of the new p-checks (slot requested from the Orchestrator). Then write F-0001 in
+  `docs/LLMs/FINDINGS.md` for the post-0.1 PM work.
+
 ## Next step
-1. Wait for the Orchestrator to send the p-checks output after the EFI#34 boot.
+1. Rerun p-checks @99fb2dd on the bench when the Orchestrator frees it (all-core clock, new P5, P1 provider line).
+   Then write F-0001 and delete `~/tmp-ryzentosh-cpu`.
 2. CPU candidate boot (the EFI Lead and the Orchestrator run it): ADR-0001 §8 P1–P8. Evaluate the results; fix
    anything that fails as rc2.
 3. After it passes: the Orchestrator merges the PR; I delete `~/tmp-ryzentosh-cpu`.
