@@ -1,6 +1,6 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 evening by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/b0-vecload`.
+Updated: 2026-12-07 evening by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `ci/pcheck-build`.
 
 ## Phase
 **Phase 2: B0 done, A0 (RE) running** (brief from the Root Orchestrator 2026-12-07: CPU before GPU; track A hypervisor, track B power
@@ -24,7 +24,8 @@ management). v0.1 is done: PR #2 merged 2026-12-07 05:10Z (205e641, squash), rc1
   Bench /tmp is clean.
 
 ## Next step
-1. Merge the B0 PR.
+1. B0 merged as CPU#4 (2775e28). PR #5 (CI builds tools/pcheck) waits for a CI run: GitHub created no Actions run in
+   this repo after 19:04:52Z (none for #4's head/merge or #5); githubstatus green; reported to the Orchestrator.
 2. A0 result → commit the RE notes, then ADR-0004 draft (A1/A2), with the parity-vs-workaround argument for taking
    AppleHV's match category and writing `hv_support_available` (Orchestrator: reviewer must rule on it).
 3. ADR-0002 (B1 C-states) once 0008 returns `_CST`; its review before any candidate.
