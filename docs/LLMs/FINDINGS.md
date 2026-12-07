@@ -2,6 +2,33 @@
 
 Measured facts that shape later work. Newest first.
 
+## F-0004: macOS "before" numbers for track B: idle 28 W, vector load about 105–112 W at about 4.8 GHz (2026-12-07)
+
+**Question (PHASE2-PLAN B0):** what does the package draw at idle and under a heavy vector load on the current EFI
+(RyzentoshCPU v0.1.0-rc1 live, no CPU PM), as the reference for B1 (C-states) and for the PPT question (F-0001 item 3)?
+
+**Method:** `tools/pcheck/b0-measure.sh` reads PCPT (package power from RAPL) and TCXc (Tctl) through AppleSMC once a
+second. The load is `tools/pcheck/vecload.c`: 24 threads, each running 12 independent chains of the chaotic map
+`x <- x*x - 1.9` as fused multiply-adds (so operand bits keep toggling), for 60 s. Bench run 2026-12-07 19:07–19:17Z,
+25G241, uptime about 20 min, bench otherwise idle. Read-only, as the user.
+
+| Run | PCPT W (mean / median / max) | TCXc °C (median / max) | Throughput | Implied all-core clock |
+|---|---|---|---|---|
+| Idle, 120 s after 30 s settle | 28.3 / 28.1 / 35.5 | 48.1 / 52.8 | n/a | n/a |
+| AVX-512 FMA, 24 threads, 60 s | 102.7 / 104.8 / 111.0 | 77.4 / 78.4 | 918.9 GFLOP/s | about 4.79 GHz (at 1 zmm FMA per cycle per core) |
+| AVX2 FMA, 24 threads, 60 s | 108.9 / 111.6 / 112.5 | 76.3 / 78.6 | 918.2 GFLOP/s | about 4.78 GHz (at 2 ymm FMAs per cycle per core) |
+| 1 thread, 3 s (AVX-512 / AVX2) | n/a | n/a | 80.1 / 82.3 GFLOP/s | about 5.0 / 5.1 GHz |
+
+- A first version whose chains converged to a constant drew only about 87 W at about 4.96 GHz, the same clock. The
+  difference is data-dependent switching power, which is why the load now uses a chaotic map.
+- **Package power peaks at about 112 W, well below the 162 W PPT, at about 4.8 GHz all-core and 78 °C Tctl.** The
+  limiter isn't temperature (the X3D limit is 89 °C) and isn't the OS (macOS sets no limits here). Likely candidates
+  are the firmware's current limits (TDC/EDC) or the X3D voltage cap.
+- **Open until bridge 0008 Part B (same load class on Linux):** if Linux reaches the same ~110 W and ~4.8 GHz, this is
+  the hardware/firmware envelope and macOS has no gap. If Linux goes clearly higher, the gap is ours to find.
+- **Idle reference for B1:** 28 W package and 48 °C with every core in `hlt` (F-0003). B1's exit is measured against
+  this and against Linux's all-C-states idle (0008 Part A step 8).
+
 ## F-0003: CPU power management on 25G241: the Apple interface exists, and no existing AMD project uses it well (2026-12-07)
 
 **Question (Orchestrator, phase 2 track B):** what does macOS give a real Intel Mac for CPU power management, what can
