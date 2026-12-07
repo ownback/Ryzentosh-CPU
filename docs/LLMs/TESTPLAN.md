@@ -10,7 +10,7 @@
 | OpenCore can inject it after Lilu and VirtualSMC, and the PlugIn alone | `make kclink` | bench (boot KC copy) | rerun after review fixes |
 | P1 loads; services attached as designed | `kmutil showloaded`, ioreg | candidate boot | pending |
 | P2 no AppleIntelMCEReporter, no panic (weak while the root has board-ix) | `kmutil showloaded`, ioreg | candidate boot | pending |
-| P2b as P2 with board-id restored (E-AGDP candidate): the real MCE test | `kmutil showloaded`, ioreg | E-AGDP candidate | pending |
+| P2b as P2 with board-id restored (E-AGDP candidate): the real MCE test | `kmutil showloaded`, ioreg | E-AGDP candidate (post-0.1) | pending |
 | P3 TCXc (sp78, 0x81) and PCPT (spa5, 0x81) readable as SMC keys | SMC key reader | candidate boot | pending |
 | P4 idle values plausible vs Linux k10temp/rapl (bridge 0007) | compare | candidate boot | pending |
 | P5 values follow an all-core load and recover | `yes` × 24, 60 s | candidate boot | pending |
