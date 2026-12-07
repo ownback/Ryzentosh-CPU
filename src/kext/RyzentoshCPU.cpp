@@ -20,6 +20,19 @@ namespace {
 // The plugin record VirtualSMC reads our keys from. Created once by the first successful start() and never freed
 // (see SensorKeys.h). A second instance can't submit again.
 VirtualSMCAPI::Plugin *gPlugin = nullptr;
+// Adds one cache-backed key to gPlugin. Ownership: valueWithData() initialises our object in place and deletes it if
+// that fails; addKey() takes it over and deletes it if the insert fails (VirtualSMC 1.3.8 kern_vsmcapi.cpp). Our own
+// allocation is checked first: given nullptr, valueWithData() would quietly create a static value instead.
+bool addCachedKey(SMC_KEY key, SMC_KEY_TYPE type, SMC_KEY_ATTRIBUTES attr, const uint8_t init[2], CachedKey::Field field) {
+	auto value = new CachedKey(field);
+	if (!value)
+		return false;
+	auto initialised = VirtualSMCAPI::valueWithData(init, 2, type, value, attr);
+	if (!initialised)
+		return false;
+	// VirtualSMC owns the object from here on, whatever addKey() returns; the analyzer can't see across that call.
+	[[clang::suppress]] return VirtualSMCAPI::addKey(key, gPlugin->data, initialised);
+}
 } // namespace
 
 IOService *RyzentoshCPU::probe(IOService *provider, SInt32 *score) {
@@ -127,16 +140,14 @@ bool RyzentoshCPU::start(IOService *provider) {
 	bool ok = true;
 	if (havePower) {
 		uint8_t zero[2] = {0, 0};
-		ok &= VirtualSMCAPI::addKey(RyzentoshCPUKeys::kKeyPCPT, gPlugin->data,
-		        VirtualSMCAPI::valueWithData(zero, sizeof(zero), SmcKeyTypeSp96, new CachedKey(CachedKey::Field::PCPT),
-		                                     SMC_KEY_ATTRIBUTE_READ));
+		ok &= addCachedKey(RyzentoshCPUKeys::kKeyPCPT, SmcKeyTypeSp96, SMC_KEY_ATTRIBUTE_READ, zero,
+		                   CachedKey::Field::PCPT);
 	}
 	if (haveTemp) {
 		uint8_t cant[2];
 		storeBigEndian16(cant, kSp78CantBeRead);
-		ok &= VirtualSMCAPI::addKey(RyzentoshCPUKeys::kKeyTCXc, gPlugin->data,
-		        VirtualSMCAPI::valueWithData(cant, sizeof(cant), SmcKeyTypeSp78, new CachedKey(CachedKey::Field::TCXc),
-		                                     SMC_KEY_ATTRIBUTE_READ | SMC_KEY_ATTRIBUTE_PRIVATE_WRITE));
+		ok &= addCachedKey(RyzentoshCPUKeys::kKeyTCXc, SmcKeyTypeSp78,
+		                   SMC_KEY_ATTRIBUTE_READ | SMC_KEY_ATTRIBUTE_PRIVATE_WRITE, cant, CachedKey::Field::TCXc);
 	}
 	if (!ok)
 		RCPU_LOG("start: a key couldn't be added; serving the rest");
