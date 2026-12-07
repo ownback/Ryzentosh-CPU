@@ -1,14 +1,14 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 ~05:10Z by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
+Updated: 2026-12-07 ~05:12Z by the Ryzentosh-CPU Lead (claude-opus-5-5 / high), branch `feat/v0.1-sensors-mce`.
 
 ## Phase
-v0.1 (release 0.1.0-alpha, step 5). **The EFI#34 hardware run (boot 04:55:58Z) is KEPT as the dev baseline.**
-- P0–P4 passed: structure, keys, MCE block and parity are all good.
-- P5 failed only on its absolute thresholds. Power 30 → 72 W and temperature +6 °C under 24 `yes`; the keys track
-  the load.
-- P5 is recalibrated as a script fix (not an rc2): relative criteria and an ALU load that reports the effective
-  clock (pcheck commit 99fb2dd).
+v0.1 (release 0.1.0-alpha, step 5): **hardware-verified.**
+- EFI#34 (CPU) is KEPT as the dev baseline; the USB candidate (#35) runs on top of it.
+- `p-checks.sh` @99fb2dd on #35 (boot 05:04:05Z): **all pass, 0 FAILs**, P0–P5 plus P8.
+- PR #2 has been reported to the Orchestrator for merging.
+- [FINDINGS F-0001](FINDINGS.md): the CPU boosts under macOS without PM (1 thread 5268 MHz; 24 threads median 4958
+  MHz). The low power comes from the light load.
 
 ## rc1
 - **Tag:** `v0.1.0-rc1`, annotated (object 4d91701), on commit `9ccab28ce844c622b805c9ceab7a18db3aa7798f`. The tag
@@ -59,22 +59,17 @@ v0.1 (release 0.1.0-alpha, step 5). **The EFI#34 hardware run (boot 04:55:58Z) i
   - It covers P0–P5 and P8. P6 is covered by design; P7 sleep is N/A for 0.1 (the firmware framebuffer blocks sleep).
   - The command and the expected values went to the Orchestrator.
   - A dry run on the dev EFI worked; the reader decoded SMCProcessorAMD's PCPT.
-- **Bench scratch clone** `~/tmp-ryzentosh-cpu`: **keep it until the candidate passes** (Orchestrator), then delete
-  it.
-
-## Findings in progress
-- **Boost under macOS without PM** (Orchestrator point 4). Single-thread: **5226 MHz effective vs the 4400 MHz TSC**
-  (dependent-ADD chain), so the core boosts without the OS. The all-core run was cut off by a reboot at 05:03Z; it
-  needs one rerun of the new p-checks (slot requested from the Orchestrator). Then write F-0001 in
-  `docs/LLMs/FINDINGS.md` for the post-0.1 PM work.
+- **Bench scratch clone:** deleted 2026-12-07 ~05:10Z, after the passing run.
 
 ## Next step
-1. Rerun p-checks @99fb2dd on the bench when the Orchestrator frees it (all-core clock, new P5, P1 provider line).
-   Then write F-0001 and delete `~/tmp-ryzentosh-cpu`.
-2. CPU candidate boot (the EFI Lead and the Orchestrator run it): ADR-0001 §8 P1–P8. Evaluate the results; fix
-   anything that fails as rc2.
-3. After it passes: the Orchestrator merges the PR; I delete `~/tmp-ryzentosh-cpu`.
-4. After 0.1: P2b with board-id restored (E-AGDP), per-CCD keys with the topology work, PM, AMD-V.
+1. The Orchestrator merges PR #2 (without deleting the branch).
+2. Open item to look at: the kext's own `os_log` lines (e.g. "serving PCPT TCXc through VirtualSMC") didn't show up in
+   `log show --last boot` on the bench. The kext works; the cause could be early-boot kernel log retention.
+3. After 0.1, from F-0001:
+   - idle power vs the Linux baseline (C-states);
+   - CPPC / X3D CCD-aware scheduling;
+   - a vector load to check PPT.
+   Also: P2b with board-id (E-AGDP), per-CCD keys (topology), PM, AMD-V.
 
 ## Blockers
 None.
