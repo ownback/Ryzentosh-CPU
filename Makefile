@@ -57,7 +57,9 @@ $(KEXT): $(KOBJS) src/kext/Info.plist
 	@rm -rf $@ && mkdir -p $@/Contents/MacOS
 	ZERO_AR_DATE=1 $(CXX) -arch x86_64 -Xlinker -kext -Xlinker -oso_prefix -Xlinker $(CURDIR)/ -nostdlib -lkmodc++ -lkmod \
 	  -lcc_kext -isysroot $(SDK) $(KOBJS) -o $@/Contents/MacOS/RyzentoshCPU
-	@! nm $@/Contents/MacOS/RyzentoshCPU | grep -E '__GLOBAL__sub_I|__cxx_global' || { echo "kext: static initializer"; exit 1; }
+	@# The IOKit classes' metaclass constructors are static initializers by design (libkmodc++ runs them); the model
+	@# code must have none.
+	@! nm $(filter $(BUILD)/kobj/model/%,$(KOBJS)) | grep -E '__GLOBAL__sub_I|__cxx_global' || { echo "kext: static initializer in model code"; exit 1; }
 	dsymutil $@/Contents/MacOS/RyzentoshCPU -o $(BUILD)/RyzentoshCPU.kext.dSYM
 	strip -S $@/Contents/MacOS/RyzentoshCPU
 	@! nm -ap $@/Contents/MacOS/RyzentoshCPU | grep -E ' (SO|OSO) ' || { echo "kext: debug map left in the binary"; exit 1; }
