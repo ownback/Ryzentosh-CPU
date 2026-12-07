@@ -20,7 +20,7 @@ WARN   := -Wall -Wextra -Werror -Wshadow
 STRICT := $(WARN) -Wconversion -Wsign-conversion -fno-exceptions -fno-rtti -Wframe-larger-than=1024
 STD    := -std=gnu++17
 
-.PHONY: all test kext symbols kclink analyze package clean
+.PHONY: all test kext symbols kclink analyze pcheck package clean
 all: test kext
 
 $(BUILD):
@@ -116,6 +116,17 @@ symbols: $(KEXT)
 kclink: $(KEXT)
 	tools/kext/fetch-deps.sh $(BUILD)/deps
 	tools/kext/kclink.sh $(KEXT) $(BUILD)/deps
+
+# The bench check tools (tools/pcheck/, user space, x86_64): built here so CI catches a break before a bench run.
+CC ?= clang
+PCHECK_BINS := $(BUILD)/pcheck/smckey $(BUILD)/pcheck/cpufreq $(BUILD)/pcheck/vecload
+pcheck: $(PCHECK_BINS)
+$(BUILD)/pcheck/smckey: tools/pcheck/smckey.c
+	@mkdir -p $(@D)
+	$(CC) -arch x86_64 -O1 $(WARN) -o $@ $< -framework IOKit -framework CoreFoundation
+$(BUILD)/pcheck/cpufreq $(BUILD)/pcheck/vecload: $(BUILD)/pcheck/%: tools/pcheck/%.c
+	@mkdir -p $(@D)
+	$(CC) -arch x86_64 -O2 $(WARN) -o $@ $<
 
 analyze:
 	for f in $(MODEL_SRCS); do \
