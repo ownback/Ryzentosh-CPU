@@ -11,6 +11,9 @@
 using namespace RyzentoshCPUModel;
 using RyzentoshCPUKeys::CachedKey;
 
+// IOPCIDevice is marked deprecated in favour of PCIDriverKit; see RyzentoshCPU.h for why this is a kext.
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+
 OSDefineMetaClassAndStructors(RyzentoshCPU, IOService)
 
 namespace {

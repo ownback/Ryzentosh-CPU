@@ -23,6 +23,11 @@
 #include "../model/CpuIdentity.h"
 #include "../model/PackagePower.h"
 
+// The SDK marks IOPCIDevice "Use PCIDriverKit". A VirtualSMC plugin has to live in the kernel next to VirtualSMC, and
+// DriverKit has no SMC family, so this is a kext (ADR-0001 §4).
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+
 class RyzentoshCPU : public IOService {
 	OSDeclareDefaultStructors(RyzentoshCPU)
 
@@ -64,3 +69,5 @@ private:
 	bool followUpPending {false};
 	bool lastTempValid {true};   // for logging the valid/invalid transitions once each
 };
+
+#pragma clang diagnostic pop
