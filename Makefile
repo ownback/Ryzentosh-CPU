@@ -91,6 +91,10 @@ $(KEXT): $(KOBJS) $(POBJS) src/kext/Info.plist src/mceblock/Info.plist
 	@! nm $(filter $(BUILD)/kobj/model/%,$(KOBJS)) | grep -E '__GLOBAL__sub_I|__cxx_global' || { echo "kext: static initializer in model code"; exit 1; }
 	@# The PlugIn must not depend on VirtualSMC or Lilu: it works without them (ADR-0001 §5).
 	@! nm -u $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock | grep -iE 'vsmc|virtualsmc|lilu' || { echo "kext: the MCE block imports VirtualSMC/Lilu"; exit 1; }
+	@# kmod_info names: each binary carries its own bundle id, never the unexpanded macro name.
+	@strings -a $@/Contents/MacOS/RyzentoshCPU | grep -qx 'com.ryzentosh.cpu' || { echo "kext: kmod name of RyzentoshCPU"; exit 1; }
+	@strings -a $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock | grep -qx 'com.ryzentosh.cpu.mceblock' || { echo "kext: kmod name of the PlugIn"; exit 1; }
+	@! strings -a $@/Contents/MacOS/RyzentoshCPU $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock | grep -q RCPU_BUNDLE_ID || { echo "kext: unexpanded kmod name"; exit 1; }
 	$(call finish-binary,$@,RyzentoshCPU)
 	$(call finish-binary,$(PLUGIN),RyzentoshCPUMCEBlock)
 	cp src/kext/Info.plist $@/Contents/Info.plist

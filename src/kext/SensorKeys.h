@@ -8,8 +8,9 @@
 // lock and, at most, arms a one-shot refresh. It never touches PCI config space or MSRs and never blocks. The thread
 // side takes the same lock with interrupts disabled, so a reader on the same CPU can never spin on it.
 //
-// The cache and the plugin record are allocated once and never freed: VirtualSMC keeps pointers to our key objects
-// (and their vtables) for the life of the system, and VirtualSMC plugins can't be unloaded (our kmod stop fails).
+// The cache is allocated once and never freed, and the plugin record is static: once submitted, VirtualSMC keeps
+// pointers to both and to our key objects (and their vtables) for the life of the system, and VirtualSMC plugins can't
+// be unloaded (our kmod stop fails).
 
 #pragma once
 
@@ -34,10 +35,9 @@ struct Cache {
 	IOSimpleLock *lock;
 	uint16_t tcxc;            // host-order sp78 code (kSp78CantBeRead when Tctl is unreadable)
 	uint16_t pcpt;            // host-order spa5 code, meaningful only when pcptValid
-	bool pcptValid;           // false until the first power window, after a wake, and after stop
+	bool pcptValid;           // false until the first power window, after a sleep until the next one, and after stop
 	uint64_t lastRefreshNs;   // when the cache was last refreshed (0 = never)
 	bool refreshArmed;        // a refresh is already scheduled
-	bool wakePending;         // the system woke: the power meter must drop its window before the next sample
 	RyzentoshCPU *owner;      // the service that refreshes the cache; nullptr once it has stopped (not retained)
 };
 

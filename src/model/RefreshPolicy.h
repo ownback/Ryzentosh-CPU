@@ -4,7 +4,7 @@
 // When RyzentoshCPU reads the hardware, and when it submits its keys to VirtualSMC. Pure logic, host-testable.
 //
 // Nothing is polled: a key read arms one refresh (no sooner than kMinRefreshIntervalNs after the last one). After a
-// power baseline (first sample, gap, reset, wake) exactly one follow-up refresh is scheduled, so a power window
+// power baseline (first sample, gap, reset, sleep) exactly one follow-up refresh is scheduled, so a power window
 // exists. The keys are submitted to VirtualSMC only once that first window has been tried, so PCPT never shows a
 // placeholder at boot.
 

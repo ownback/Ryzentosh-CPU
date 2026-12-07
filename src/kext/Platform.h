@@ -55,4 +55,29 @@ inline uint64_t nowNs() {
 	return ns;
 }
 
+struct Clocks {
+	uint64_t nowNs;     // mach_absolute_time: stops while the system sleeps (x86)
+	uint64_t asleepNs;  // mach_continuous_time - mach_absolute_time: the total time asleep so far
+};
+
+// Both clocks, read close together. continuous - absolute only changes across a sleep, but reading the two clocks
+// isn't atomic: a pair read further apart than 1 ms is retried (twice), so the error stays far below the power meter's
+// sleep tolerance. Should all three tries be preempted, the last pair is used; the worst case is one spurious power
+// re-baseline.
+inline Clocks readClocks() {
+	uint64_t a1 = 0, c = 0, a2 = 0, spanNs = 0;
+	for (int i = 0; i < 3; i++) {
+		a1 = mach_absolute_time();
+		c = mach_continuous_time();
+		a2 = mach_absolute_time();
+		absolutetime_to_nanoseconds(a2 - a1, &spanNs);
+		if (spanNs <= 1000ULL * 1000)
+			break;
+	}
+	Clocks k {0, 0};
+	absolutetime_to_nanoseconds(a1, &k.nowNs);
+	absolutetime_to_nanoseconds(c > a1 ? c - a1 : 0, &k.asleepNs);
+	return k;
+}
+
 } // namespace RyzentoshCPUPlatform

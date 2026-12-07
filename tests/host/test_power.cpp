@@ -107,19 +107,30 @@ TEST(counter_reset_is_rejected) {
 	CHECK(m.milliwatts() >= 34999 && m.milliwatts() <= 35001);
 }
 
-TEST(invalidate_after_wake) {
+TEST(sleep_inside_window_rebaselines) {
 	PackagePowerMeter m;
 	CHECK(m.configure(kPwrUnitEsu16));
-	CHECK(m.sample(steps16(1000), kSec) == PackagePowerMeter::Outcome::Baseline);
-	CHECK(m.sample(steps16(31000), 2 * kSec) == PackagePowerMeter::Outcome::Updated);   // 30 W
-	m.invalidate();
+	uint64_t asleep = 7 * kSec;    // the system already slept 7 s before this baseline
+	CHECK(m.sample(steps16(1000), kSec, asleep) == PackagePowerMeter::Outcome::Baseline);
+	CHECK(m.sample(steps16(31000), 2 * kSec, asleep + 2 * kMs) == PackagePowerMeter::Outcome::Updated);  // 30 W; jitter ok
+	// The system sleeps 1 h. The absolute clock doesn't move, the asleep total does. The counter came back above the
+	// baseline: 9 J over 0.2 s would be a plausible but wrong 45 W. It is a fresh baseline instead, the old value gone.
+	asleep += 3600 * kSec;
+	CHECK(m.sample(steps16(40000), 2 * kSec + 200 * kMs, asleep) == PackagePowerMeter::Outcome::Baseline);
 	CHECK(m.configured());
 	CHECK(!m.hasValue());
-	// A counter that reset to a value above the old baseline would have given a plausible wrong sample; after
-	// invalidate() it is a fresh baseline instead.
-	CHECK(m.sample(steps16(40000), 2 * kSec + 200 * kMs) == PackagePowerMeter::Outcome::Baseline);
-	CHECK(m.sample(steps16(60000), 3 * kSec + 200 * kMs) == PackagePowerMeter::Outcome::Updated);  // 20 W
+	CHECK(m.sample(steps16(60000), 3 * kSec + 200 * kMs, asleep) == PackagePowerMeter::Outcome::Updated);  // 20 W
 	CHECK(m.milliwatts() >= 19999 && m.milliwatts() <= 20001);
+}
+
+TEST(sleep_is_detected_before_too_soon) {
+	PackagePowerMeter m;
+	CHECK(m.configure(kPwrUnitEsu16));
+	CHECK(m.sample(0, kSec, 0) == PackagePowerMeter::Outcome::Baseline);
+	CHECK(m.sample(steps16(20000), 2 * kSec, 0) == PackagePowerMeter::Outcome::Updated);
+	// 10 ms of absolute time, but a sleep in between: not "too soon", a re-baseline.
+	CHECK(m.sample(steps16(20000), 2 * kSec + 10 * kMs, 30 * kSec) == PackagePowerMeter::Outcome::Baseline);
+	CHECK(!m.hasValue());
 }
 
 TEST(clock_going_backwards_rebaselines) {

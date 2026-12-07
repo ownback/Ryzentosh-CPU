@@ -34,14 +34,21 @@ bool PackagePowerMeter::configure(uint64_t raplPowerUnitMsr) {
 	return true;
 }
 
-PackagePowerMeter::Outcome PackagePowerMeter::sample(uint32_t energyRaw, uint64_t nowNs) {
+PackagePowerMeter::Outcome PackagePowerMeter::sample(uint32_t energyRaw, uint64_t nowNs, uint64_t asleepNs) {
 	if (!configured())
 		return Outcome::NotConfigured;
 
-	if (!haveBaseline_ || nowNs < baseNs_ || nowNs - baseNs_ > maxWindowNs_) {
+	bool slept = haveBaseline_ && (asleepNs > baseAsleepNs_ ? asleepNs - baseAsleepNs_ : baseAsleepNs_ - asleepNs) >
+	                              kSleepToleranceNs;
+	if (slept) {
+		hasValue_ = false;
+		milliwatts_ = 0;
+	}
+	if (!haveBaseline_ || slept || nowNs < baseNs_ || nowNs - baseNs_ > maxWindowNs_) {
 		haveBaseline_ = true;
 		baseRaw_ = energyRaw;
 		baseNs_ = nowNs;
+		baseAsleepNs_ = asleepNs;
 		return Outcome::Baseline;
 	}
 
@@ -58,6 +65,7 @@ PackagePowerMeter::Outcome PackagePowerMeter::sample(uint32_t energyRaw, uint64_
 
 	baseRaw_ = energyRaw;
 	baseNs_ = nowNs;
+	baseAsleepNs_ = asleepNs;
 	if (mw > kMaxPlausibleMilliW)
 		return Outcome::Rejected;
 

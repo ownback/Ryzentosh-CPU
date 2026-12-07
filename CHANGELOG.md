@@ -7,8 +7,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
 - **RyzentoshCPU.kext v0.1** (ADR-0001), AMD family 19h: CPU die temperature (`TCXc`, sp78, from Tctl, as on
   MacPro7,1) and package power (`PCPT`, spa5, from RAPL, as on iMacPro1,1) served through VirtualSMC without a polling
   thread; replaces SMCProcessorAMD. Unreadable temperature reports Apple's "can't be read" code (0x8000); power with no
-  window yet is an SMC read error. The keys are submitted after the first power window; the power window restarts on
-  every wake.
+  window yet is an SMC read error. The keys are submitted after the first power window; the power window restarts after
+  every sleep (detected from the clocks, no notification).
 - `RyzentoshCPUMCEBlock.kext` PlugIn (kernel KPIs only): holds the `AppleIntelMCEInterruptController` match category
   on AMD so AppleIntelMCEReporter never attaches, with or without `board-id`; replaces AppleMCEReporterDisabler.
 - The release zip carries the BSD-3-Clause texts of the vendored SDK headers.

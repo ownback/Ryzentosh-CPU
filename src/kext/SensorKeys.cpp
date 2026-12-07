@@ -14,8 +14,8 @@ Cache *gCache = nullptr;
 Cache *sharedCache() {
 	if (gCache)
 		return gCache;
-	// Only start() of the single RyzentoshCPU instance gets here before gCache is set (IOKit starts it in thread
-	// context, and probe() admits one device), so a plain check-then-set is enough.
+	// Only the RyzentoshCPU instance holding the plugin claim calls this (start(), refresh(), stop(); see
+	// RyzentoshCPU.cpp), so a plain check-then-set is enough.
 	auto c = IONewZero(Cache, 1);
 	if (!c)
 		return nullptr;

@@ -38,10 +38,13 @@ public:
 	static constexpr uint64_t kMaxPlausibleMilliW = 1000ULL * 1000;
 	// Upper bound for the wrap-safe window, whatever the ESU says.
 	static constexpr uint64_t kMaxWindowCapNs     = 600ULL * 1000 * 1000 * 1000;
+	// A change in the asleep-time total larger than this means the system slept since the baseline. Real sleeps last
+	// seconds; the caller's reading error is far below this.
+	static constexpr uint64_t kSleepToleranceNs   = 10ULL * 1000 * 1000;
 
 	enum class Outcome {
 		NotConfigured, // configure() hasn't succeeded
-		Baseline,      // first sample, or a re-baseline after a gap longer than the wrap-safe window
+		Baseline,      // first sample, a re-baseline after a gap longer than the wrap-safe window, or after a sleep
 		TooSoon,       // window shorter than kMinWindowNs; nothing changed
 		Updated,       // a new value is available
 		Rejected,      // implausible delta (counter reset or misread); re-baselined, the old value stays
@@ -51,11 +54,13 @@ public:
 	// (> 25) that the counter could wrap within kMinWindowNs at kMaxPlausibleMilliW.
 	bool configure(uint64_t raplPowerUnitMsr);
 
-	Outcome sample(uint32_t energyRaw, uint64_t nowNs);
-
-	// Forget the baseline and the value, e.g. after a system wake: the counter may have reset, and the kernel's
-	// monotonic clock doesn't advance during sleep on x86, so the window can't be trusted. Stays configured.
-	void invalidate() { haveBaseline_ = false; hasValue_ = false; milliwatts_ = 0; }
+	// nowNs: a monotonic clock that stops during sleep (mach_absolute_time on x86). asleepNs: the total time the system
+	// has been asleep so far (mach_continuous_time - mach_absolute_time). If it changed since the baseline, the system
+	// slept inside the window: the energy counter's value across sleep isn't defined (it may have reset, possibly to a
+	// value above the baseline) and nowNs didn't see the sleep, so the window is dropped together with the old value
+	// (a re-baseline; hasValue() is false until the next window). This needs no sleep/wake notification, so no
+	// notification ordering can let a cross-sleep window through.
+	Outcome sample(uint32_t energyRaw, uint64_t nowNs, uint64_t asleepNs = 0);
 
 	bool configured() const { return esu_ != 0; }
 	bool hasValue() const { return hasValue_; }
@@ -69,6 +74,7 @@ private:
 	bool haveBaseline_ {false};
 	uint32_t baseRaw_ {0};
 	uint64_t baseNs_ {0};
+	uint64_t baseAsleepNs_ {0};
 	bool hasValue_ {false};
 	uint64_t milliwatts_ {0};
 };

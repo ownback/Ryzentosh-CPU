@@ -5,9 +5,8 @@
 #include "SensorKeys.h"
 #include "Platform.h"
 
-#include <IOKit/IOMessage.h>
 #include <libkern/libkern.h>
-#include <IOKit/pwr_mgt/RootDomain.h>
+#include <libkern/OSAtomic.h>
 
 #include "../model/SmcEncoding.h"
 #include "../model/ZenThermal.h"
@@ -23,22 +22,18 @@ OSDefineMetaClassAndStructors(RyzentoshCPU, IOService)
 
 namespace {
 // The plugin record VirtualSMC reads our keys from: static storage, constant-initialised (empty key vectors, no static
-// initializer). Once VirtualSMC accepts it, it keeps the pointer for the life of the system (SensorKeys.h). Until then
-// it belongs to the instance that filled it (gPlugin points at it), which empties it when it stops: a later instance
-// can then start cleanly.
+// initializer). Once VirtualSMC accepts it, it keeps the pointer for the life of the system (SensorKeys.h).
+//
+// Ownership: IOKit creates an instance for every host bridge the personality matches and frees the ones whose probe()
+// declines, possibly while the real instance is mid-start on another thread. So only the instance that wins
+// gPluginClaimed (a compare-and-swap in start(), recorded in its ownsPlugin) ever touches gPlugin, the shared cache's
+// owner field or gSubmitted; every other instance's free() touches no global. The owner empties an unsubmitted record
+// when it stops and gives up the claim, so a later instance can start cleanly. A submitted record stays claimed
+// forever: VirtualSMC can't take a plugin back, and there is no second submission.
 [[clang::require_constant_initialization]] VirtualSMCAPI::Plugin gPluginStorage {nullptr, 0, 0, {}, {}};
-VirtualSMCAPI::Plugin *gPlugin = nullptr;
-bool gSubmitted = false;
-
-void releaseUnsubmittedPlugin() {
-	if (!gPlugin || gSubmitted)
-		return;
-	// KeyStorage is a Lilu evector: deinit() runs VirtualSMC's deleter on each key value, frees the array and leaves
-	// the vector empty.
-	gPlugin->data.deinit();
-	gPlugin->dataHidden.deinit();
-	gPlugin = nullptr;
-}
+volatile UInt32 gPluginClaimed = 0;
+VirtualSMCAPI::Plugin *gPlugin = nullptr;   // the owner's record; written only by the owner
+bool gSubmitted = false;                    // written only in vsmcPublished(), i.e. for the owner
 
 // Adds one cache-backed key to gPlugin. Ownership: valueWithData() initialises our object in place and deletes it if
 // that fails; addKey() takes it over and deletes it if the insert fails (VirtualSMC 1.3.8 kern_vsmcapi.cpp). Our own
@@ -105,11 +100,20 @@ bool RyzentoshCPU::start(IOService *provider) {
 		return false;
 
 	auto dev = OSDynamicCast(IOPCIDevice, provider);
-	if (!dev || gPlugin) {
-		RCPU_LOG("start: %s", dev ? "another instance owns the VirtualSMC plugin" : "provider is not a PCI device");
+	if (!dev) {
+		RCPU_LOG("start: provider is not a PCI device");
 		IOService::stop(provider);
 		return false;
 	}
+	if (!OSCompareAndSwap(0, 1, &gPluginClaimed)) {
+		// Either another instance is running, or an earlier one submitted the keys and stopped: VirtualSMC can't take
+		// a plugin back or accept it twice, so the keys stay with that submission (reporting "can't be read").
+		RCPU_LOG("start: %s", gSubmitted ? "the keys were submitted by an earlier instance; not serving again"
+		                                 : "another instance is serving the keys");
+		IOService::stop(provider);
+		return false;
+	}
+	ownsPlugin = true;
 	dev->retain();
 	pci = dev;
 	cpu = RyzentoshCPUPlatform::identifyCpu();
@@ -187,12 +191,6 @@ bool RyzentoshCPU::start(IOService *provider) {
 	snprintf(servedKeys, sizeof(servedKeys), "%s%s%s", addedPower ? "PCPT" : "", addedPower && addedTemp ? " " : "",
 	         addedTemp ? "TCXc" : "");
 
-	// Re-baseline the power meter on every wake: the energy counter's value across S3 is not defined, and a counter
-	// that came back above the old baseline would give a plausible but wrong first window.
-	powerNotifier = registerPrioritySleepWakeInterest(powerEvent, this, nullptr);
-	if (!powerNotifier && addedPower)
-		RCPU_LOG("start: no sleep/wake notifications; PCPT may be wrong for one window after a wake");
-
 	setOwner(cache, this);
 
 	// First reading, on the work loop like every later one. It sets the power baseline and arms the follow-up that
@@ -228,25 +226,6 @@ bool RyzentoshCPU::vsmcPublished(void *target, void *, IOService *vsmc, IONotifi
 	return true;
 }
 
-IOReturn RyzentoshCPU::powerEvent(void *target, void *, UInt32 messageType, IOService *, void *, vm_size_t) {
-	if (messageType != kIOMessageSystemHasPoweredOn)
-		return kIOReturnSuccess;
-	auto self = static_cast<RyzentoshCPU *>(target);
-	auto cache = RyzentoshCPUKeys::sharedCache();
-	if (!self || !cache)
-		return kIOReturnSuccess;
-	auto s = RyzentoshCPUKeys::lockThreadSide(cache);
-	if (cache->owner == self) {
-		cache->wakePending = true;
-		cache->pcptValid = false;
-		// One refresh now that takes the new baseline (and arms its follow-up); an already-armed one does the same.
-		if (!cache->refreshArmed)
-			cache->refreshArmed = self->armRefreshLocked(kReadRefreshDelayMs);
-	}
-	RyzentoshCPUKeys::unlockThreadSide(cache, s);
-	return kIOReturnSuccess;
-}
-
 bool RyzentoshCPU::armRefreshLocked(uint32_t delayMs) {
 	return timer && timer->setTimeoutMS(delayMs) == kIOReturnSuccess;
 }
@@ -260,21 +239,16 @@ void RyzentoshCPU::refresh() {
 	if (!cache)
 		return;
 
-	auto s = RyzentoshCPUKeys::lockThreadSide(cache);
-	bool woke = cache->wakePending;
-	cache->wakePending = false;
-	RyzentoshCPUKeys::unlockThreadSide(cache, s);
-	if (woke)
-		power.invalidate();
-
 	uint32_t reg = 0;
 	TempReading t = smnRead(kSmnThermalBase, reg) ? decodeTctl(reg) : TempReading {false, 0};
 
-	uint64_t now = RyzentoshCPUPlatform::nowNs();
+	// The sleep check is in the meter: a change in the asleep-time total drops the window (PackagePower.h).
+	auto clocks = RyzentoshCPUPlatform::readClocks();
+	uint64_t now = clocks.nowNs;
 	auto outcome = PackagePowerMeter::Outcome::NotConfigured;
 	uint64_t energy = 0;
 	if (power.configured() && RyzentoshCPUPlatform::readMsrSafely(kMsrPkgEnergyStatus, energy))
-		outcome = power.sample(static_cast<uint32_t>(energy), now);
+		outcome = power.sample(static_cast<uint32_t>(energy), now, clocks.asleepNs);
 
 	if (t.valid != lastTempValid) {
 		RCPU_LOG("Tctl %s (SMN 0x%x)", t.valid ? "readable again" : "unreadable, TCXc reports 'can't be read'", reg);
@@ -283,17 +257,20 @@ void RyzentoshCPU::refresh() {
 
 	auto step = sequencer.afterRefresh(outcome);
 
-	s = RyzentoshCPUKeys::lockThreadSide(cache);
-	cache->tcxc = t.valid ? encodeSp78(t.milliC) : kSp78CantBeRead;
-	cache->pcptValid = power.hasValue();
-	cache->pcpt = power.hasValue() ? encodeSpa5(power.milliwatts()) : 0;
-	cache->lastRefreshNs = now;
-	cache->refreshArmed = false;
+	auto s = RyzentoshCPUKeys::lockThreadSide(cache);
+	// After stop() the cache keeps its "can't be read" markers: a refresh that was already running writes nothing.
 	bool stopped = cache->owner != this;
-	if (step.armFollowUp && !stopped) {
-		cache->refreshArmed = armRefreshLocked(kFollowUpDelayMs);
-		if (!cache->refreshArmed)
-			step = sequencer.followUpNotArmed();
+	if (!stopped) {
+		cache->tcxc = t.valid ? encodeSp78(t.milliC) : kSp78CantBeRead;
+		cache->pcptValid = power.hasValue();
+		cache->pcpt = power.hasValue() ? encodeSpa5(power.milliwatts()) : 0;
+		cache->lastRefreshNs = now;
+		cache->refreshArmed = false;
+		if (step.armFollowUp) {
+			cache->refreshArmed = armRefreshLocked(kFollowUpDelayMs);
+			if (!cache->refreshArmed)
+				step = sequencer.followUpNotArmed();
+		}
 	}
 	RyzentoshCPUKeys::unlockThreadSide(cache, s);
 
@@ -310,24 +287,38 @@ void RyzentoshCPU::cleanup() {
 			workLoop->removeEventSource(timer);
 		OSSafeReleaseNULL(timer);
 	}
-	if (powerNotifier) {
-		powerNotifier->remove();
-		powerNotifier = nullptr;
-	}
+	// remove() waits for a handler that is already running, so gSubmitted is final after this.
 	if (vsmcNotifier) {
 		vsmcNotifier->remove();
 		vsmcNotifier = nullptr;
 	}
 	OSSafeReleaseNULL(workLoop);
 	OSSafeReleaseNULL(pci);
-	releaseUnsubmittedPlugin();
+	releasePlugin();
+}
+
+void RyzentoshCPU::releasePlugin() {
+	// Only the owner; an instance that never won the claim (a declined or refused one) touches no global here.
+	if (!ownsPlugin)
+		return;
+	ownsPlugin = false;
+	if (gSubmitted)
+		return;   // VirtualSMC holds the record now: it and the claim stay
+	if (gPlugin) {
+		// KeyStorage is a Lilu evector: deinit() runs VirtualSMC's deleter on each key value, frees the array and
+		// leaves the vector empty, ready for a later owner.
+		gPlugin->data.deinit();
+		gPlugin->dataHidden.deinit();
+		gPlugin = nullptr;
+	}
+	OSCompareAndSwap(1, 0, &gPluginClaimed);
 }
 
 void RyzentoshCPU::stop(IOService *provider) {
 	// Not expected in practice (the root complex never goes away and the kext refuses to unload), but defined: the
 	// keys stay registered in VirtualSMC; TCXc reports "can't be read" and PCPT "not readable" instead of a frozen
 	// value.
-	if (auto cache = RyzentoshCPUKeys::sharedCache()) {
+	if (auto cache = ownsPlugin ? RyzentoshCPUKeys::sharedCache() : nullptr) {
 		auto s = RyzentoshCPUKeys::lockThreadSide(cache);
 		if (cache->owner == this) {
 			cache->owner = nullptr;

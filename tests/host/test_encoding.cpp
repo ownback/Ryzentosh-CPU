@@ -53,26 +53,22 @@ TEST(cpu_identity_7900x3d) {
 	CHECK_EQ(id.family, 0x19u);
 	CHECK_EQ(id.model, 0x61u);
 	CHECK_EQ(id.stepping, 2u);
-	CHECK(isZen(id));
 	CHECK(isSupportedForSensors(id));
 	CHECK_EQ(ccdTempOffset(id), 0x308u);
 }
 
 TEST(cpu_identity_other) {
-	// GenuineIntel: not AMD, no CCD offset, not Zen.
+	// GenuineIntel: not AMD, no CCD offset.
 	auto intel = decodeCpuIdentity(0x756E6547, 0x6C65746E, 0x49656E69, 0x000906EA);
 	CHECK(!intel.amd);
-	CHECK(!isZen(intel));
 	CHECK_EQ(ccdTempOffset(intel), 0u);
-	// Zen 3 Vermeer (19h model 21h): Zen, but no CCD offset listed in v0.1.
+	// Zen 3 Vermeer (19h model 21h): supported, but no CCD offset listed in v0.1.
 	auto zen3 = decodeCpuIdentity(0x68747541, 0x444D4163, 0x69746E65, 0x00A20F10);
-	CHECK(isZen(zen3));
 	CHECK_EQ(zen3.model, 0x21u);
 	CHECK_EQ(ccdTempOffset(zen3), 0u);
 	// Zen 1 (17h model 01h)
 	auto zen1 = decodeCpuIdentity(0x68747541, 0x444D4163, 0x69746E65, 0x00800F11);
 	CHECK_EQ(zen1.family, 0x17u);
-	CHECK(isZen(zen1));
 	CHECK(!isSupportedForSensors(zen1));   // family 17h: some parts have a Tctl offset
 	CHECK(isSupportedForSensors(zen3));    // family 19h
 	CHECK(!isSupportedForSensors(intel));

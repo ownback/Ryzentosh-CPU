@@ -59,6 +59,16 @@ TEST(too_soon_follow_up_does_not_rearm) {
 	CHECK(!s.afterRefresh(O::TooSoon).armFollowUp);
 }
 
+TEST(baseline_during_follow_up_gets_no_second_follow_up) {
+	// A sleep while the follow-up is pending: the follow-up itself becomes a baseline. By the never-chain rule it
+	// arms nothing; the next key read produces the window (PCPT reads "not readable" until then). Documented, benign.
+	RefreshSequencer s;
+	s.afterRefresh(O::NotConfigured);
+	CHECK(s.afterRefresh(O::Baseline).armFollowUp);
+	CHECK(!s.afterRefresh(O::Baseline).armFollowUp);
+	CHECK(!s.afterRefresh(O::Updated).armFollowUp);
+}
+
 TEST(unarmed_follow_up_still_submits) {
 	RefreshSequencer s;
 	CHECK(s.afterRefresh(O::Baseline).armFollowUp);

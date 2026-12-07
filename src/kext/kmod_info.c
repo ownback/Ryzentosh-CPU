@@ -29,4 +29,7 @@ __private_extern__ kmod_stop_func_t *_antimain = 0;
 __private_extern__ kmod_start_func_t *_realmain = 0;
 __private_extern__ int _kext_apple_cc = __APPLE_CC__;
 
-__attribute__((visibility("default"))) KMOD_EXPLICIT_DECL(RCPU_BUNDLE_ID, RCPU_STR(MODULE_VERSION), _start, _stop)
+// KMOD_EXPLICIT_DECL stringifies its name argument directly, which would give the literal "RCPU_BUNDLE_ID": one more
+// macro level expands RCPU_BUNDLE_ID first. The Makefile checks each binary carries its own bundle id.
+#define RCPU_KMOD_DECL(id, version, start, stop) KMOD_EXPLICIT_DECL(id, version, start, stop)
+__attribute__((visibility("default"))) RCPU_KMOD_DECL(RCPU_BUNDLE_ID, RCPU_STR(MODULE_VERSION), _start, _stop)

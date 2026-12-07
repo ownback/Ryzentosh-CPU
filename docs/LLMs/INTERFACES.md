@@ -6,7 +6,7 @@ External contracts of RyzentoshCPU.kext v0.1.
 
 | Key | Type | Attr | Value | Real-Mac reference |
 |---|---|---|---|---|
-| `PCPT` | spa5 | 0x81 | CPU package power, W (RAPL); read error SmcNotReadable until the first window and for ~1 s after a wake | iMacPro1,1 (MacPro7,1 has none: ADR-0001 §9 Q4) |
+| `PCPT` | spa5 | 0x81 | CPU package power, W (RAPL); read error SmcNotReadable until the first window and for about 0.5 s after the first read following a sleep | iMacPro1,1 (MacPro7,1 has none: ADR-0001 §9 Q4) |
 | `TCXc` | sp78 | 0x81 | CPU die temperature, °C (Tctl); 0x8000 "can't be read" when the register is unreadable | MacPro7,1 |
 
 A key is absent when its source didn't read correctly at start. The keys appear in VirtualSMC about 0.5 s after start
@@ -31,7 +31,7 @@ Two `Kernel/Add` entries: `RyzentoshCPU.kext` (after Lilu and VirtualSMC) and
 - VirtualSMC ≥ 1.0 plugin API (`VirtualSMCAPI::registerHandler`, `addKey`, `valueWithData`, `SubmitPlugin`).
   Tested against 1.3.8.
 - Apple KPIs: iokit, libkern, mach, unsupported (`rdmsr_carefully`), IOPCIFamily; the PlugIn only iokit, libkern, mach.
-- Power management: `registerPrioritySleepWakeInterest` (`kIOMessageSystemHasPoweredOn`).
+- Clocks: `mach_absolute_time`, `mach_continuous_time` (sleep detection; no power-management registration).
 - Hardware: SMN index/data at config 0x60/0x64 of PCI 00:00.0 (exclusive user in macOS), MSRs C001_0299 / C001_029B.
 
 ## Conflicts

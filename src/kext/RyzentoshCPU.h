@@ -7,8 +7,9 @@
 //
 // Refresh model (ADR-0001 §4, src/model/RefreshPolicy.h): nothing runs while nobody reads a key. A key read copies
 // the cached value and arms a one-shot timer on our work loop; the timer reads the hardware once and updates the
-// cache. The only self-scheduled refresh is a single follow-up after a power baseline (boot, wake), so a power window
-// exists. The keys are submitted to VirtualSMC after that first follow-up. No polling thread, no per-CPU threads.
+// cache. The only self-scheduled refresh is a single follow-up after a power baseline (boot, gap, sleep), so a power
+// window exists. The keys are submitted to VirtualSMC after that first follow-up. No polling thread, no per-CPU
+// threads, no sleep/wake notification (the power meter detects a sleep from the clocks itself).
 //
 // Hooks for later releases (not used in v0.1): smnRead() is the one place SMN is accessed, and the per-CCD
 // temperature sensors are detected at start (property "CCDTemperatureSensors") for the topology work.
@@ -52,15 +53,14 @@ private:
 	void detectCcds();
 	void submitKeys();
 	void cleanup();
+	void releasePlugin();
 	static bool vsmcPublished(void *target, void *refCon, IOService *vsmc, IONotifier *notifier);
-	static IOReturn powerEvent(void *target, void *refCon, UInt32 messageType, IOService *provider, void *arg,
-	                           vm_size_t argSize);
 
 	IOPCIDevice *pci {nullptr};
 	IOWorkLoop *workLoop {nullptr};
 	IOTimerEventSource *timer {nullptr};
 	IONotifier *vsmcNotifier {nullptr};
-	IONotifier *powerNotifier {nullptr};
+	bool ownsPlugin {false};     // this instance won gPluginClaimed (RyzentoshCPU.cpp)
 	RyzentoshCPUModel::CpuIdentity cpu {};
 	RyzentoshCPUModel::PackagePowerMeter power {};
 	RyzentoshCPUModel::RefreshSequencer sequencer {};
