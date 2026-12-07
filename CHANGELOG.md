@@ -3,6 +3,19 @@
 Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: research → alpha → beta → stable.
 
 ## [Unreleased]
+### Documentation (phase 2 design, no code yet)
+- ADR-0004 (proposed, revision 4, approved by the Fable review with its fixes applied): Hypervisor.framework on AMD
+  SVM, a `RyzentoshCPUHV` PlugIn on Apple's `hv_set_traps`/`hv_set_callbacks` path that holds AppleHV's match category
+  and, from its own `start()`, publishes `kern.hv_support` at the address Apple's exported `hv_get_support()` reads
+  (no Lilu), only before the root volume is mounted. Its code will start from amdhv (MIT, a rewrite of RyzenHV), after
+  a licence audit. RE notes A0b (AppleHV callbacks, contexts, symbols) and A0c (Virtualization.framework's
+  `kern.hv_support` check, remoted as its first reader). A research note on two other AMD-V backends, AMDVirt and
+  amdhv (MIT, read only).
+- ADR-0002 (draft, waits for bridge 0008): CPU idle states through `pmKextRegister`, choosing from the firmware's
+  `_CST` and honouring drivers' latency limits.
+- FINDINGS F-0003 corrected: what trulyspinach's power-management kext writes (HWCR bit 30 at start, bit 25 only from
+  its boost switch) and that none of its idle variants is enabled in its checked-in build.
+
 ### Added
 - **RyzentoshCPU.kext v0.1** (ADR-0001), AMD family 19h: CPU die temperature (`TCXc`, sp78, from Tctl, as on
   MacPro7,1) and package power (`PCPT`, spa5, from RAPL, as on iMacPro1,1) served through VirtualSMC without a polling
