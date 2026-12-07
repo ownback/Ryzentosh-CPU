@@ -22,19 +22,21 @@ using RyzentoshCPUKeys::CachedKey;
 OSDefineMetaClassAndStructors(RyzentoshCPU, IOService)
 
 namespace {
-// The plugin record VirtualSMC reads our keys from. Once VirtualSMC accepts it, it keeps the pointer for the life of
-// the system, so from then on it is never freed (SensorKeys.h). Until then it belongs to the instance that built it,
-// which frees it when it stops: a later instance can then start cleanly.
+// The plugin record VirtualSMC reads our keys from: static storage, constant-initialised (empty key vectors, no static
+// initializer). Once VirtualSMC accepts it, it keeps the pointer for the life of the system (SensorKeys.h). Until then
+// it belongs to the instance that filled it (gPlugin points at it), which empties it when it stops: a later instance
+// can then start cleanly.
+[[clang::require_constant_initialization]] VirtualSMCAPI::Plugin gPluginStorage {nullptr, 0, 0, {}, {}};
 VirtualSMCAPI::Plugin *gPlugin = nullptr;
 bool gSubmitted = false;
 
-void freeUnsubmittedPlugin() {
+void releaseUnsubmittedPlugin() {
 	if (!gPlugin || gSubmitted)
 		return;
-	// KeyStorage is a Lilu evector: deinit() runs VirtualSMC's deleter on each key value, then frees the array.
+	// KeyStorage is a Lilu evector: deinit() runs VirtualSMC's deleter on each key value, frees the array and leaves
+	// the vector empty.
 	gPlugin->data.deinit();
 	gPlugin->dataHidden.deinit();
-	delete gPlugin;
 	gPlugin = nullptr;
 }
 
@@ -156,13 +158,10 @@ bool RyzentoshCPU::start(IOService *provider) {
 
 	detectCcds();
 
-	gPlugin = new VirtualSMCAPI::Plugin {xStringify(PRODUCT_NAME), parseModuleVersion(xStringify(MODULE_VERSION)),
-	                                     VirtualSMCAPI::Version, {}, {}};
-	if (!gPlugin) {
-		cleanup();
-		IOService::stop(provider);
-		return false;
-	}
+	gPluginStorage.product = xStringify(PRODUCT_NAME);
+	gPluginStorage.version = parseModuleVersion(xStringify(MODULE_VERSION));
+	gPluginStorage.apiver = VirtualSMCAPI::Version;
+	gPlugin = &gPluginStorage;
 	// VirtualSMC expects a plugin's keys in ascending key order: 'PCPT' < 'TCXc'. The initial bytes are never served
 	// (PCPT is "not readable" until pcptValid; TCXc's cache starts at "can't be read").
 	bool addedPower = false, addedTemp = false;
@@ -321,7 +320,7 @@ void RyzentoshCPU::cleanup() {
 	}
 	OSSafeReleaseNULL(workLoop);
 	OSSafeReleaseNULL(pci);
-	freeUnsubmittedPlugin();
+	releaseUnsubmittedPlugin();
 }
 
 void RyzentoshCPU::stop(IOService *provider) {
