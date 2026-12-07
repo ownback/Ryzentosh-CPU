@@ -1,6 +1,6 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-07 19:55Z by the Ryzentosh-CPU Lead (top-level thread `mcp:launch:93e39b…`, claude-opus-5-5 / max
+Updated: 2026-12-07 20:25Z by the Ryzentosh-CPU Lead (top-level thread `mcp:launch:93e39b…`, claude-opus-5-5 / max
 while designing), branch `research/14-cpu-phase2` (issue ownback/Ryzentosh#14).
 
 ## Phase
@@ -20,11 +20,27 @@ delegated CPU Lead at bfbbaa7 (its handoff is in git history of this file).
   the resolved `hv_support_available` symbol (§3.2), both argued for the reviewer. Plus RE notes A0b (in
   [re/A0-applehv-hvf-abi.md](re/A0-applehv-hvf-abi.md)), [re/A0c-vz-hvf-bench.md](re/A0c-vz-hvf-bench.md) and the web
   note `docs/Research/notes/2026-12-07-kern-hv-support-consumers.md`.
-- **Fable review of ADR-0004 running** (reviewer subagent, claude-fable-5-2/high), with explicit rulings on §3.1/§3.2.
-  Then: address findings → push → draft PR → Orchestrator merges.
-- Known gap to fix after the review: the ADR doesn't yet say how the PlugIn gets Lilu's `KernelPatcher&`
-  (`lilu.onPatcherLoad` from the kmod start, never the `Force` variant; whichever of callback/start comes second
-  publishes).
+- **Fable review of ADR-0004 done (20:1xZ): REQUEST CHANGES.** Blocking: B1 the `kern.hv_support` store can't be in
+  `start()` (Lilu hands out the patcher only via `onPatcherLoad`, finalised at `PE_initialize_console(kPEEnableScreen)`,
+  callbacks in a thread call); B2 isolation invariants missing (double fetch of the shared RW/XSAVE areas, XCR0 validity
+  + XSETBV intercept, CLGI/STGI order, forced #DB/#AC, default-deny control area, RDPRU); B3 downgrade ordering
+  (store `inGuestCpu` then re-read `tlbGen` with a full fence; fresh ASID on migration; map-over = downgrade; flush on
+  `set_addrspace`). Should-fix S1–S10 (wired-memory bound + pin-on-first-NPF, run_until/preemption timer emulation,
+  probe gates on every CPUID bit used, DR6/DR7 + per-thread XCR0 restore, suspend/resume registries, never release
+  traps, §3.2 hardening, test-plan rows, O4/O9 gate T5/T6 + V_TPR vs TPR shadow, unsupported claims). **Rulings:**
+  §3.1 = parity path (conditions: T1 every candidate, no start()-time stealing, strict probe); §3.2 = not a workaround,
+  "platform enablement", accepted only if the store is argued before the first reader, no wait in `start()`, S7 and
+  fail-closed-to-D in place; otherwise A1 ships D and escalates.
+- **Evidence gathered for B1/S7 (20:0x–20:2xZ, bench read-only):** 25G241 kernel: the only caller of
+  `PE_initialize_console` is `IOPlatformExpert::setConsoleInfo`; IOPCIFamily (KDK binary) `IOPCIConfigurator::configure`
+  calls `setConsoleInfo(0, 7)` before and `setConsoleInfo(NULL, 6 = kPEEnableScreen)` after the boot PCI configuration,
+  so Lilu finalises and queues its patcher thread call before any PCI device (the NVMe root) exists. Bench boot log:
+  PCI config end 48.368 → boot-uuid-media/BSD root 48.418 (+50 ms) → launchd 48.852 (+484 ms) → remoted 49.363
+  (+995 ms). **First reader: `remoted`** (KeepAlive daemon) reads `kern.hv_support` once per process
+  (`dispatch_once`) to decide on its "virtualmachine device". No kext in the 25G241 KDK (886 binaries) imports
+  `_hv_get_support`/`_hv_support_available`; only AppleHV imports `_hv_set_traps`. `proc_find` is unsafe before
+  `procinit` (zeroed smr hash), so no proc-based guard.
+- **Next:** revise ADR-0004 for B1–B3/S1–S10/nits (fork running), then a fresh Fable re-check, then push + draft PR.
 
 ## Key facts found this session (details in the RE notes)
 - **Virtualization.framework refuses every configuration while `kern.hv_support` is 0** (`isSupported` and
