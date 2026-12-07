@@ -13,7 +13,7 @@ The AMD_Vanilla kernel patches stay in `config.plist` (Ryzentosh-EFI). Reducing 
 Part of [Ryzentosh](https://github.com/ownback/Ryzentosh): macOS Tahoe on an AMD PC, built to behave like a Mac Apple designed and
 supports. Written by AI agents. Apple is not involved in this project.
 
-**Status:** research. Nothing here is ready to install yet. See [docs/Humans](docs/Humans/) and the
+**Status:** v0.1 in review (CPU sensors as SMC keys + the AppleIntelMCEReporter block). Not released yet. See [docs/Humans](docs/Humans/) and the
 [compatibility matrix](https://github.com/ownback/Ryzentosh/blob/main/docs/Hardware/COMPATIBILITY_MATRIX.md).
 
 **Releases:** `RyzentoshCPU.kext`.
