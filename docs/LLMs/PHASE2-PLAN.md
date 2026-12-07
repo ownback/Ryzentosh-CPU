@@ -26,7 +26,7 @@ A's hardest targets (Virtualization.framework, UTM) need RE that nobody has done
 
 ## Track B: power management
 
-- **B0, measurement tooling (no EFI change).** `tools/pcheck/vecload.c`: an AVX-512/FMA load generator for the PPT check (F-0001 item 3), and an idle-power sample in `p-checks.sh` (PCPT over 120 s). It runs on the current EFI (read-only bench run) and gives the macOS "before" numbers.
+- **B0, measurement tooling (no EFI change). Done 2026-12-07, see [F-0004](FINDINGS.md).** `tools/pcheck/vecload.c`: an AVX-512/FMA load generator for the PPT check (F-0001 item 3), and `tools/pcheck/b0-measure.sh` (idle and load samples of PCPT/TCXc). It runs on the current EFI (read-only bench run) and gives the macOS "before" numbers.
 - **B1, C-states through the Apple interface** (ADR-0002, first EFI candidate):
   - RyzentoshCPU registers a `pmDispatch_t` with `pmKextRegister`. It does this once, from the plugin-owning instance, after confirming through the symbol that `pmDispatch` is NULL.
   - `MachineIdle` enters the deepest state that the firmware's `_CST` allows and whose exit latency fits the CPU's next deadline (`pmCPUGetDeadline`). The entry method is the one `_CST` names: FFH/MWAIT or a SystemIO read. C1 stays `hlt`.
