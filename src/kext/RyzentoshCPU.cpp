@@ -27,10 +27,12 @@ bool addCachedKey(SMC_KEY key, SMC_KEY_TYPE type, SMC_KEY_ATTRIBUTES attr, const
 	auto value = new CachedKey(field);
 	if (!value)
 		return false;
-	auto initialised = VirtualSMCAPI::valueWithData(init, 2, type, value, attr);
+	// From here VirtualSMC owns the object on every path (it deletes it on its failures); the analyzer can't see
+	// across these calls, hence the two suppressions.
+	VirtualSMCValue *initialised = nullptr;
+	[[clang::suppress]] initialised = VirtualSMCAPI::valueWithData(init, 2, type, value, attr);
 	if (!initialised)
 		return false;
-	// VirtualSMC owns the object from here on, whatever addKey() returns; the analyzer can't see across that call.
 	[[clang::suppress]] return VirtualSMCAPI::addKey(key, gPlugin->data, initialised);
 }
 } // namespace
