@@ -73,4 +73,9 @@ all of them are fixed and pushed (d4d989c). Next: a macOS rebuild on the bench, 
   - SMCProcessorAMD and AppleMCEReporterDisabler are removed.
 
 ## Blockers
-None. Waiting on the Fable re-check; then tag rc1 and send the EFI Lead the tag and sha256.
+None. Waiting on the Fable re-check. Then tag rc1 and send the EFI Lead (WIP branch `feat/cpu-v0.1`, entries already
+applied) all of:
+- the tag commit;
+- the zip sha256;
+- the sha256 of each bundle file (both binaries, both Info.plists);
+- the zip's path on the bench.
