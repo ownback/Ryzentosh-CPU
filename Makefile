@@ -121,6 +121,7 @@ analyze:
 	  $(CXX) $(STD) -fapple-kext $(KFLAGS) $(TP_FLAGS) --analyze -Xclang -analyzer-werror -Xclang -analyzer-output=text $$f -o /dev/null || exit 1; \
 	done
 
+PKG_TIME := $(shell TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M.%S 2>/dev/null || echo 202601010000.00)
 # Release zip: the kext plus licences (ours, and the BSD-3-Clause texts of the vendored SDK headers compiled into it);
 # sha256 next to it.
 package: $(KEXT)
@@ -129,7 +130,12 @@ package: $(KEXT)
 	cp LICENSE NOTICE.md PROVENANCE.md $(BUILD)/pkg/
 	cp third_party/Lilu/LICENSE.txt $(BUILD)/pkg/third_party/Lilu-LICENSE.txt
 	cp third_party/VirtualSMCSDK/LICENSE.txt $(BUILD)/pkg/third_party/VirtualSMC-LICENSE.txt
-	cd $(BUILD)/pkg && ZERO_AR_DATE=1 zip -qrX ../RyzentoshCPU-$(VERSION).zip .
+	@# Reproducible: fixed modes, every mtime = the commit time (UTC), entries in sorted order, no extra attributes.
+	cd $(BUILD)/pkg && find . -type d -exec chmod 755 {} + && find . -type f -exec chmod 644 {} + && \
+	  chmod 755 RyzentoshCPU.kext/Contents/MacOS/RyzentoshCPU \
+	    RyzentoshCPU.kext/Contents/PlugIns/RyzentoshCPUMCEBlock.kext/Contents/MacOS/RyzentoshCPUMCEBlock && \
+	  find . -exec env TZ=UTC touch -h -t $(PKG_TIME) {} + && \
+	  find . -mindepth 1 | LC_ALL=C sort | TZ=UTC zip -qX -D ../RyzentoshCPU-$(VERSION).zip -@
 	cd $(BUILD) && shasum -a 256 RyzentoshCPU-$(VERSION).zip | tee RyzentoshCPU-$(VERSION).zip.sha256
 
 clean:
