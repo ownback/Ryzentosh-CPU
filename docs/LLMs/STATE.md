@@ -7,9 +7,12 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
 **Phase 2, B1 implementation.**
 - CPU#9 (ADR-0002 revision 3) is merged (689f28e). Main is merged into the feature branch (fd94dee).
 - B1 host model, part 1 is committed (088a69d): the `_CST` parser and CPU drops, the FADT reader, the idle choice and
-  predictor (H1, H2, H6 and the H5 drop cases), written tests first. 86 host tests.
-- Next: part 2 (shape pins and the decode helper, the CPU join H4, the gate runner H5, the layout constants H3), then
-  part 3 (the kext glue), the bench build, a Fable code review, and the C0 dry-run candidate to the Orchestrator.
+  predictor (H1, H2, H6 and the H5 drop cases), written tests first.
+- Part 2 is committed (f7ed2f9): the fail-closed build check (SHA-256 pins of masked kernel-function shapes, generated
+  from the KDK kernel), the PM layouts (H3) and the CPU join (H4). 123 host tests. ADR-0002 §12 records the
+  implementation decisions.
+- Next: part 3 (the gate runner, H5), then part 4 (the kext glue), the bench build, a Fable code review, and the C0
+  dry-run candidate to the Orchestrator. Draft PR: CPU#10.
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
 
 ## Merged
@@ -41,7 +44,7 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
   - Orchestrator on the merge: the PM PlugIn links kpi.private only for `_mh_execute_header` (accepted, since delivery
     is by OC injection); C0 covers callbacks-only plus the table build.
 
-## In flight: B1 implementation (branch `feature/14-b1-cstates`, from fe448de; main merged at fd94dee)
+## In flight: CPU#10, B1 implementation (branch `feature/14-b1-cstates`, from fe448de; main merged at fd94dee; draft PR #10)
 - **Part 1** (088a69d; implementer claude-opus-5-5/high, reviewed by the Lead): pure model code in `src/model`,
   written tests first.
   - `AcpiObject.h`: a non-owning view of an evaluated ACPI object. The kext adapter builds it from the OSObject tree.
@@ -62,11 +65,27 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
     - a present PM1b block that isn't SystemIO, or is above 0xFFFF, also drops type 3;
     - the predictor's step-down skips states above `maxType`;
     - `readFadt` only reports the type-3 drop; the per-CPU pipeline (part 2) applies it before gate 9.
-- **Part 2** (next): `ShapePin` (our own SHA-256 with the NIST vectors, the masked-shape matcher, `ripTarget`, the
-  bounds check of ADR-0004 §3.2 condition 3), the pin generator and the 25G241 pins; `CpuJoin` (H4); the gate runner
-  over an abstract platform (H5), with a C0 variant; the x86_lcpu layout constants (H3); the ADR-0002 implementation
-  note (hashed shapes, the choices above); a PROVENANCE row for the xnu pmCPU.h layout facts.
-- **Part 3**: the kext glue. The RyzentoshCPUPM PlugIn, its kernel thread, the IOKit/ACPI adapters, MachineIdle's
+- **Part 2** (f7ed2f9; implementer claude-opus-5-5/high, reviewed by the Lead):
+  - `Sha256.*`: FIPS 180-4, streaming, kernel-safe, with the NIST examples.
+  - `KernelShape.*`: masked whole-function shape pins, the RIP-target decode, and ADR-0004 condition 3's slide and
+    bounds checks. It is the one helper B1 and A1 share.
+  - `tools/kshape/gen_pins.py` → `KernelPins25G241.h`: extents, masks, SHA-256 digests, DWARF layout numbers and the
+    LC_UUID (1291D44A-C0CD-3AC7-A9E4-CA2749B33959); no Apple code bytes. `make pins` / `make shapes-check` (local).
+    The Lead recomputed all five digests from the kernel file with an independent parser; the `_pmDispatch` and
+    `_pmInitDone` decodes resolve.
+  - `PmLayout.h`: our own `pmDispatch_t`/`pmCallBacks_t` declarations, static_asserted against the DWARF and the
+    pinned instructions; `makeDispatchTable` sets the five B1 fields only.
+  - `CpuJoin.*`: the CPU-set gate and the `_CST` source per CPU.
+  - `HotPath.h`: the one definition of `RCPU_HOT_INLINE`.
+  - 123 tests and 11261 checks, g++ and clang++; the freestanding build has no undefined symbols outside our own
+    code and no static initializers; `--analyze` is clean; `shapes-check` passes.
+  - ADR-0002 §12 records the implementation notes: hashed shapes; `initComplete`'s two decoded targets are checked
+    too; `getsegbynamefromheader` (kpi.private) for condition 3; part 1's parser choices; the H4 typo (C00C); no
+    stack arrays on the idle path (the stack protector would add `___stack_chk_fail`).
+- **Part 3** (next): the gate runner over an abstract platform (§5.2–§5.3, H5), with the C0 dry-run mode; the
+  `start()` claim and its refusal; the FADT type-3 drop applied before gate 9; shared identical tables; the per-CPU
+  block layout (§5.3 step 10).
+- **Part 4**: the kext glue. The RyzentoshCPUPM PlugIn, its kernel thread, the IOKit/ACPI adapters, MachineIdle's
   MONITOR/MWAIT, port and HLT entry, the sysctl and properties, the unload refusal; Makefile targets (symbols,
   kclink, the H7 audit) and the C0/C7 builds.
 
@@ -110,8 +129,8 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
 - `machdep.cpu.signature` 0xA60F12 (19h/61h stepping 2); `machdep.cpu.microcode_version` 186 (AMD_Vanilla constant).
 
 ## Next steps
-1. B1 part 2, then part 3 (above), each by the implementer (claude-opus-5-5/high), tests first. The Lead reviews
-   and commits.
+1. B1 parts 3 and 4 (above), each by the implementer (claude-opus-5-5/high), tests first. The Lead reviews and
+   commits.
 2. Bench build (`make kext symbols kclink analyze`, read-only), the Fable code review, then the C0 dry-run candidate
    to the Orchestrator (artifact path + sha256). The registering candidate follows C0.
 3. A1 code only after B1 has passed its candidate boot (one EFI change at a time).
@@ -161,7 +180,7 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
   (shared cache, codesign, SDK headers; /tmp/a0c removed). Earlier thread: ~19:00Z, 19:07–19:17Z, ~19:40Z.
 
 Models used this phase: claude-opus-5-5/max (Lead, design and ADR revisions), claude-opus-5-5/high
-(reverse-engineer ×2: A0b, A0c; implementer for B1 part 1), claude-haiku-5-5/medium (web-researcher),
+(reverse-engineer ×2: A0b, A0c; implementer for B1 parts 1–2), claude-haiku-5-5/medium (web-researcher),
 claude-fable-5-2/high (reviewer). Earlier: opus/high Lead, sonnet/medium survey, opus A0.
 
 ## v0.1 record

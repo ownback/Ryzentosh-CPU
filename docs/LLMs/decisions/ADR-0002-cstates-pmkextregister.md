@@ -1,6 +1,8 @@
 # ADR-0002: B1, CPU idle states through `pmKextRegister`
 
 - Status: **Proposed; revision 3 (2026-12-08), re-checked by Fable: approve with nits, applied (§11).**
+  - The Orchestrator merged it in CPU#9 (689f28e) and the implementation started (CPU#10). §12 records the
+    decisions taken while implementing.
   - The kernel side is settled from the 25G241 kernel and KDK.
   - The firmware side is read from the board's own ACPI tables (BIOS 4005, §3.7) and the bench's registry (§3.5).
   - The Orchestrator approved where `_CST` is read from (§5.2, option a) and that B1 doesn't depend on Ryzentosh-ACPI#3
@@ -264,8 +266,9 @@ are its own (§5.5). The sources are `drivers/acpi/processor_idle.c`, `arch/x86/
     `current_thread`);
   - kpi.unsupported (`pmKextRegister`, `pmCPUControl`'s address, `getsectdatafromheader`, `ml_get_apicid`,
     `real_ncpus`, `cpu_number`);
-  - **kpi.private, only for `_mh_execute_header`**, which the bounds check needs to find the kernel's sections, as in
-    ADR-0004 §3.2. It brings ADR-0004's delivery risk (§7);
+  - **kpi.private, only for `_mh_execute_header` and `getsegbynamefromheader`**, which the bounds check needs to find
+    the kernel's sections and its `__TEXT` vmaddr, as in ADR-0004 §3.2 (§12 item 3). It brings ADR-0004's delivery
+    risk (§7);
   - kpi.bsd (`sysctl_register_oid`, §5.7);
   - `com.apple.iokit.IOACPIFamily` (`evaluateObject`, `evaluateInteger`, `getACPITableData`).
   - The kpi.bsd, kpi.mach, kpi.private and kpi.unsupported names were checked against the 25G241 symbol sets on
@@ -612,7 +615,7 @@ Tests come first: host tests are written before the code. Numeric pass marks are
 | H1 | `_CST` parser: a fixture of the BIOS 4005 package (§3.7), plus malformed packages (bad count, wrong types, missing register, unknown space, duplicates, more than 8 states) | host |
 | H2 | State choice as a pure function: budget (`rtcPop` 0 = unbounded, past = 0), latency limit (a limit under 1 µs still allows C1; the initial limit is none), the predictor's constants (`early` > `hit` steps down; halving every 32 wakes keeps every counter below 64), and BM_STS demotion (the choice re-runs over the type-1 and type-2 states) | host |
 | H3 | Dispatch-table audit: exactly the five fields set; the struct sizes and offsets match the 25G241 DWARF; 0x1590 + 0x60 = 0x15f0 and 0x1590 + 0x68 = 0x15f8 (§5.3 step 5) | host |
-| H4 | The join (§5.2) over a model of the bench's nubs, keyed by `processor-number`: CPU 2 (PR01, p 2) → C002, CPU 1 (PR0C) → C001, CPU 12 (PR06, p 12, APIC 16) → C012. Also: a provider `_CST` wins over the device's; no matching device, or two, gives HLT with the reason; a non-Integer `_UID` doesn't match; the CPU set has a gap, a duplicate, an out-of-range number or an APIC mismatch → refusal | host |
+| H4 | The join (§5.2) over a model of the bench's nubs, keyed by `processor-number`: CPU 2 (PR01, p 2) → C002, CPU 1 (PR0C) → C001, CPU 12 (PR06, p 12, APIC 16) → C00C (`_UID` 12; the names are hex, §12 item 5). Also: a provider `_CST` wins over the device's; no matching device, or two, gives HLT with the reason; a non-Integer `_UID` doesn't match; the CPU set has a gap, a duplicate, an out-of-range number or an APIC mismatch → refusal | host |
 | H5 | Every refusal (§5.2, §5.3) gives no registration and exactly one reason. The cases: a `kernel_thread_start` failure; a NULL from `waitForMatchingService`; a shape mismatch in `pmKextRegister`, `pmCPUControl`, `setPop`, `GetLCPU` or `initComplete`; an address outside `__common`; `pmDispatch` non-NULL at step 2 or step 11; `xcpm.mode` ≠ 0 or a `sysctlbyname` error; a gap, duplicate, out-of-range number or APIC mismatch in the CPU set; `GetLCPU(n)` NULL or a `cpu_num` mismatch; an unreadable FADT or a non-zero `CST_CNT`; no CPU keeping a state of type 2 or 3 (no `_CST` anywhere, or everything dropped by the FADT, ARAT or MWAIT checks); the service terminated before step 4 or step 11. The drops are tested on their own too: no ARAT removes types 2 and 3, and unusable MWAIT turns an FFH C1 into HLT. Also the single-instance claim | host |
 | H6 | FADT reader, over whole tables including the 36-byte header (as `getACPITableData` returns them): FADT revision 1/2 (32-bit blocks) vs ≥ 3 (X_ blocks, used only when the table holds them and they are non-zero); a table too short for the X_ blocks; no PM1b. Type 3 dropped for: the hardware-reduced flag, a non-SystemIO PM1a, a PM1a address of 0, PM1_EVT_LEN < 4. An unreadable table or a non-zero `CST_CNT` → refusal | host |
 | H7 | Build audit of the kext binary: `MachineIdle` calls nothing but `_cpu_number` and `_mach_absolute_time`, the four setters and getters call nothing, and none of them references a lock or allocator symbol | host (`make audit`) |
@@ -734,3 +737,46 @@ each against the kernel, the symbol sets, the bench and GitHub before applying i
 
 Models: design, kernel facts and revisions 2 and 3 by claude-opus-5-5/max (Lead); review 1 and the re-check by
 claude-fable-5-2/high (reviewer). No code yet.
+
+## 12. Implementation notes (2026-12-08, CPU#10)
+
+Decisions taken while implementing. None changes the design; they are recorded so that the code review can check the
+code against them.
+
+1. **The build check stores digests, not bytes** (§5.3 steps 1 and 5).
+   - A pin is the function's DWARF extent, the offsets of its masked fields, and the SHA-256 of its bytes with those
+     fields zeroed. The repository holds no Apple code bytes (licensing rule 7).
+   - Masked are every RIP-relative disp32 and the rel32 of every direct call or jump that leaves the function; that is
+     what §5.3 means by RIP-relative displacements. Internal branches, all other displacements and all immediates are
+     hashed as they are.
+   - `tools/kshape/gen_pins.py` derives `src/model/KernelPins25G241.h` from the KDK kernel and its DWARF, and
+     `make shapes-check` re-derives it and compares (local only). The generator cross-checks:
+     - `pmCPUControl`'s only mask resolves to `_pmDispatch`, 8-byte aligned inside `__DATA,__common`;
+     - `pmKextRegister` stores `setPop`, `pmInitComplete` and `pmGetLogicalCPU` into callback slots +0x00, +0x10 and
+       +0x18, and compares the version with 102;
+     - `setPop` stores at +0x15f0 and +0x15f8 from `%gs:0`, and `pmGetLogicalCPU` adds 0x1590.
+   - Extents (DWARF, end exclusive): `pmKextRegister` 493 bytes, `pmCPUControl` 35, `setPop` 108, `pmGetLogicalCPU`
+     34, `pmInitComplete` 57. The Lead recomputed every digest from the kernel file with an independent parser.
+   - Which of `setPop`'s two stores is `rtcPop` is read from the DWARF, so H3's identity for `rtcPop` and
+     `rtcDeadline` is a consistency check. `GetLCPU`'s 0x1590 is read from its code.
+2. **§5.3 step 5 also checks two decoded targets of `initComplete`.** Its first RIP-relative load must resolve to the
+   same `_pmDispatch` address as `pmCPUControl`'s (step 1), and its final store (`_pmInitDone`) must lie inside
+   `__DATA,__common`, 4-byte aligned. A mismatch is a refusal, like a shape mismatch.
+3. **`getsegbynamefromheader` comes from kpi.private.** ADR-0004's condition 3 needs the `__TEXT` vmaddr of the
+   kernel's in-memory header, and only the Private set exports that function (checked 2026-12-08). The library is
+   already linked for `_mh_execute_header`, so §7's delivery risk is unchanged. §5.1 is corrected.
+4. **Parser and drop details** (§5.2 steps 4–5, §5.3 steps 7–8):
+   - A HALT entry's address is stored as 0, so two HALT C1 entries are duplicates. After the MWAIT→HALT fallback, a
+     HALT state equal to an earlier one is dropped too.
+   - An MWAIT hint beyond 32 bits is unusable, because it doesn't fit EAX.
+   - A PM1b block that is present but isn't SystemIO, or whose address is above 0xFFFF, also drops type 3.
+   - The predictor's step-down skips states above the current maximum type.
+   - The FADT reader only reports the type-3 drop. The per-CPU pipeline applies it before gate 9.
+5. **H4's example.** CPU 12 reads the `_CST` of the device whose `_UID` is 12. That device is `C00C`, because the
+   names are hex (C000–C017 for UIDs 0–23). §8 is corrected.
+6. **H7 and the stack protector.** Darwin's compiler guards every stack array of 8 bytes or more with
+   `___stack_chk_guard` and `___stack_chk_fail`. `MachineIdle` and the four setters and getters therefore have no
+   stack arrays, so H7's "calls nothing but `cpu_number` and `mach_absolute_time`" holds. The model's hot-path helpers
+   are always inlined (`HotPath.h`) and have none.
+
+Models: implementer claude-opus-5-5/high; Lead review claude-opus-5-5.

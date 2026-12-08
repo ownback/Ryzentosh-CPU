@@ -11,6 +11,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   - the choice of idle state on each idle entry, from the time to the next timer, the drivers' latency limits and a
     small per-CPU predictor of early wake-ups.
   - 49 new host tests (86 in all).
+- The fail-closed build check for B1: the five kernel functions B1 relies on are matched against SHA-256 digests of
+  their shapes (relocatable fields masked), generated from the 25G241 KDK kernel by `tools/kshape/gen_pins.py`. The
+  repository holds digests and offsets only, no Apple code. `make shapes-check` re-derives them. The same helper
+  checks the section bounds for ADR-0004.
+- The kernel's PM table layouts, checked at compile time against the KDK's debug information, and the join of the
+  CPUs to the firmware's processor devices by `_UID`. 37 new host tests (123 in all).
 
 ### Documentation (phase 2 design)
 - ADR-0004 (proposed, revision 4, approved by the Fable review with its fixes applied): Hypervisor.framework on AMD
@@ -42,6 +48,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   - New tests: gate refusals, the FADT reader, a build audit of the idle path, a dry-run candidate (C0), a panic in
     C3, audio and wake-heavy load, and numeric pass marks for idle power and residency.
   - PHASE2-PLAN's B1 bullet now matches the ADR.
+- ADR-0002 §12 records the implementation decisions (hashed shapes, two extra decode checks, the H4 device name).
 - ADR-0004 adds a speed test (T15, against Linux KVM on the same machine) and user reports from r/Ryzentosh. On AMD,
   Parallels needs AMFI off, which breaks DRM, and the native path avoids that.
 - FINDINGS F-0003 corrected: what trulyspinach's power-management kext writes (HWCR bit 30 at start, bit 25 only from
