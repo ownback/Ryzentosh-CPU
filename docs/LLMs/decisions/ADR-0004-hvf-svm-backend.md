@@ -508,7 +508,7 @@ file is copied:
    tree from the SDK header and A0's tables, not copied.
 4. Closed (Orchestrator, 2026-12-08): no upstream issue. amdhv's contributors have no copyright lines of their own:
    the only copyright line in the tree at 627b9f1 is `LICENSE:3`, which the README says is RyzenHV's and must be
-   kept. The full history at 627b9f1 has 219 commits. The GitHub contributors are nofendian17, bluefield-creator
+   kept. The full history at 627b9f1 has 219 commits. The GitHub contributors are nofendian17, OverlordDev, bluefield-creator
    (three SVM commits in files A1 would copy, among them `core/Vm.cpp`, `core/VmRun.cpp`, `svm/MsrMap.hpp` and
    `vmcs/VmcsState.hpp`), Astral420 and suwardhana, and PROVENANCE lists every git author name. The MIT grant in the
    repository's LICENSE covers all of their contributions. The Orchestrator confirmed that its ruling covers every
@@ -1311,8 +1311,8 @@ whose `start()` follows the root mount runs as D, and T1 counts such boots (§3.
 | O13 | AppleHV's answer for task trap 11 and thread trap 13 on a VM without the in-kernel APIC (HV_NO_DEVICE is inferred) | RE of AppleHV traps 11 and 13 |
 | O14 | AppleHV's guest-XCR0 rule: which values it accepts and when it loads them (rw pending flag 0x20, A0) | RE of AppleHV `prepare_run` |
 | O16 | VZ and AMD's CPUID. AMDVirt reports that VZ (15.1) copies leaf 0x80000008 EBX from the host, so its Linux guest sees AMD's IBPB bit, writes MSR 0x49, and VZ injects #GP (§7). Does VZ on 25G241 make 0x49 native through `hv_vcpu_enable_native_msr` (it imports it, §4.3; 0x49 is in AppleHV's `msr_rlut`, A0)? Either way the backend doesn't absorb the exit: a non-native 0x49 write goes to the client as with AppleHV (§2 item 3). If VZ's answer then breaks Linux guests, that is VZ reacting to AMD's CPUID, classified with evidence at T5 | RE of the VZ XPC's native-MSR calls, before T5 |
-| O18 | Does A2 (the in-kernel APIC and VMCS shadowing) land in phase 2 or later? No named client needs it, but parity requires it (§5) | **Answered** by the Orchestrator on 2026-12-08: phase 2, last in track A. A1 may ship first with the A2 rows partial (§5) |
 | O17 | Bind guest memory at `hv_vm_map` (a memory entry for the range, pinned lazily from it) instead of at first touch, to match AppleHV's `mach_vm_remap` binding (§4.7, §8) | implementation, with a T7 case that replaces the host mapping between map and first touch |
+| O18 | Does A2 (the in-kernel APIC and VMCS shadowing) land in phase 2 or later? No named client needs it, but parity requires it (§5) | **Answered** by the Orchestrator on 2026-12-08: phase 2, last in track A. A1 may ship first with the A2 rows partial (§5) |
 
 ## 12. Review record
 
@@ -1536,8 +1536,10 @@ ownback/Ryzentosh#19) and asked for its items 4, 6 and 7 in this PR. The Lead re
 sources at the audit's commits, and RyzenHV issue 4. There is no design change, and the re-check above doesn't cover
 these edits:
 - §2 item 1 and §3.2: current QEMU and UTM don't read `kern.hv_support` (C12). Revision 4's reading of RyzenHV issue 4
-  as a sysctl check is corrected. The publish is still required for VZ (A0c Q1) and `remoted` (§3.2.1).
+  as a sysctl check is corrected. The publish is still required for VZ (A0c Q1) and `remoted` (§3.2.1). (Superseded
+  by the delta re-check below: UTM reads it through VZ.)
 - §5: no named client needs A2 (C12, C13). A2 is built when a client needs it, and the parity gaps stay open.
+  (Superseded by the delta re-check below: A2 is still owed, and the Orchestrator placed it in phase 2, O18.)
 - Outside this ADR: the SMU mailbox triples and SMN access (PHASE2-PLAN), and F-0004's answer for the ~112 W ceiling
   (the X3D voltage cap, C5).
 

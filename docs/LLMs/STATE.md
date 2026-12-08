@@ -6,7 +6,8 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
 ## Phase
 **Phase 2.**
 - CPU#8 (ADR-0004 revision 5) is merged.
-- CPU#9 (ADR-0002 revision 3, plus the ADR-0004 delta fixes and the Orchestrator's rulings) is in one Fable re-check.
+- CPU#9 (ADR-0002 revision 3, plus the ADR-0004 delta fixes and the Orchestrator's rulings): the Fable re-check
+  approved with nits, and they are applied. It is ready for the Orchestrator's merge.
 - Then the B1 host side, tests first, by an implementer subagent at Opus 5.5/high.
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
 
@@ -75,15 +76,24 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
   - `pmDispatch` by decoding `pmCPUControl`, re-read just before registering;
   - a fail-closed build check: whole-function shapes of `pmKextRegister`, `pmCPUControl` and `setPop` (which pins
     the `rtcPop` offsets), plus test C7;
-  - the join runs after the platform root nub is quiet, on one kernel thread;
+  - the join runs on one kernel thread, once the root nub has finished matching and the processor and ACPI0007
+    nubs are quiet;
   - the FADT through `getACPITableData`, BM_RLD not written, and the predictor constants;
   - the parity gap (deadline, urgency and RT hooks) recorded, measured by C8 and closed in B1.1;
   - §5.9 lists the PHASE2-PLAN deviations, and the PHASE2-PLAN B1 bullet now matches;
-  - the PlugIn never unloads: `thread_call_cancel_wait` is kpi.private and `thread_call_isactive` isn't exported
-    (25G241 symbol sets, checked 2026-12-08);
+  - the PlugIn never unloads: the worker blocks without bound, a registered table can't be withdrawn, and no
+    linked KPI joins a kernel thread. kpi.private is linked only for `_mh_execute_header`, as in ADR-0004;
   - tests H5–H7, C0 (dry run), C7–C10 and numeric marks.
-- Next: one Fable re-check covering ADR-0002 rev 3, the ADR-0004 delta fixes (55e7832) and the ruling edits. Then
-  mark ready.
+- **Re-check** (claude-fable-5-2/high, on 22e799e): APPROVE WITH NITS. Six should-fix items and 13 nits, all text or
+  test plan. Verified and applied (ADR-0002 §11 has the map):
+  - `IOResources` sits under the root nub (bench), so the wait now covers only the processor and ACPI0007 nubs;
+  - `_mh_execute_header` is only in kpi.private;
+  - C0 runs through §5.3 step 10;
+  - the build check also matches `GetLCPU` and `initComplete`;
+  - a non-zero `CST_CNT` is a refusal;
+  - there are per-CPU counters;
+  - OverlordDev is added to the amdhv contributors.
+- Next: mark CPU#9 ready, then the B1 host side.
 
 ## Orchestrator decisions this session (2026-12-08)
 - **ADR-0002 `_CST`: option (a), generic.** Lookup order:

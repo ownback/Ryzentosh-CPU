@@ -1,12 +1,12 @@
 # ADR-0002: B1, CPU idle states through `pmKextRegister`
 
-- Status: **draft, revision 3 (2026-12-08), for the Fable re-check.**
+- Status: **Proposed; revision 3 (2026-12-08), re-checked by Fable: approve with nits, applied (§11).**
   - The kernel side is settled from the 25G241 kernel and KDK.
   - The firmware side is read from the board's own ACPI tables (BIOS 4005, §3.7) and the bench's registry (§3.5).
   - The Orchestrator approved where `_CST` is read from (§5.2, option a) and that B1 doesn't depend on Ryzentosh-ACPI#3
     (§5.8).
-  - Review 1 (Fable) requested changes: two blocking items and ten should-fix items. Revision 3 applies all of them
-    (§11).
+  - Review 1 (Fable) requested changes: two blocking items and ten should-fix items. Revision 3 applies all of them,
+    and its re-check approved with nits, which are applied too (§11).
   - The Orchestrator ruled on 2026-12-08 that `pmDispatch` is read by decoding `pmCPUControl`, with no Lilu, as a
     recorded deviation that fails closed (§5.9 item 4, O8).
   - Bridge 0008 still owes the Linux idle numbers (the B1 target) and the C-state MSRs (O3, O4). They set the
@@ -257,44 +257,60 @@ are its own (§5.5). The sources are `drivers/acpi/processor_idle.c`, `arch/x86/
     Orchestrator can switch idle states off alone without losing the sensors.
 - Personality: `IOResources`, `IOResourceMatch` IOKit, `IOMatchCategory` RyzentoshCPUPM, `IOClass` RyzentoshCPUPM. It
   starts early and does all waiting on its own kernel thread (§5.2).
-- Libraries, all public KPIs, with no Lilu. Each symbol was checked against the 25G241 symbol sets (2026-12-08):
-  - kpi.iokit (`waitQuiet`, `waitForMatchingService`, `getMatchingServices`);
+- Libraries, with no Lilu:
+  - kpi.iokit (`waitForMatchingService`, `getMatchingServices`, `waitQuiet`);
   - kpi.libkern (`sysctlbyname`, an alias of `kernel_sysctlbyname`, ADR-0004 §3.2);
   - kpi.mach (`mach_absolute_time`, `kernel_thread_start`, `thread_deallocate`, `thread_terminate`,
     `current_thread`);
   - kpi.unsupported (`pmKextRegister`, `pmCPUControl`'s address, `getsectdatafromheader`, `ml_get_apicid`,
-    `real_ncpus`, `cpu_number`), and `_mh_execute_header` as ADR-0004 §3.2 established;
+    `real_ncpus`, `cpu_number`);
+  - **kpi.private, only for `_mh_execute_header`**, which the bounds check needs to find the kernel's sections, as in
+    ADR-0004 §3.2. It brings ADR-0004's delivery risk (§7);
   - kpi.bsd (`sysctl_register_oid`, §5.7);
   - `com.apple.iokit.IOACPIFamily` (`evaluateObject`, `evaluateInteger`, `getACPITableData`).
-  - Not used: `thread_call_cancel_wait` is only in kpi.private, and `thread_call_isactive` isn't exported (§7
-    Lifecycle).
+  - The kpi.bsd, kpi.mach, kpi.private and kpi.unsupported names were checked against the 25G241 symbol sets on
+    2026-12-08. The kpi.iokit and kpi.libkern names follow xnu's export lists, and `getACPITableData` was checked in
+    IOACPIFamily and AppleACPIPlatform (§3.7). `kclink` proves all of them at build (B1).
 - Logging: os_log subsystem `com.ryzentosh.cpu`, category `pm`.
 
-### 5.2 Start: collect, join and build
+### 5.2 Start: wait, collect and parse
 
-**`start()`** claims the single instance (compare-and-swap, as v0.1). It retains the service for the worker, starts one
-kernel thread with `kernel_thread_start`, drops the thread reference (`thread_deallocate`), sets `CStatesPhase` =
-"waiting for platform" and returns. Everything below runs on that worker thread. It may block for a long time in
-step 1, which thread calls aren't meant for. There is no notification handler, so there is no concurrency to lock
-against.
+**`start()`** claims the single instance (compare-and-swap, as v0.1). It sets `CStatesPhase` = "waiting for
+platform", retains the service for the worker, starts one kernel thread with `kernel_thread_start`, and drops the
+thread reference (`thread_deallocate`). Then it returns.
+- If the thread can't be started, `start()` releases the retain, publishes the refusal (§5.3) and still returns true,
+  so that the reason stays visible in ioreg.
+- Everything below runs on the worker thread. It may block for a long time in step 1, which thread calls aren't meant
+  for.
+- There is no notification handler, so there is no concurrency to lock against.
 
-1. **Wait for the platform to be quiet:** find the `IOPlatformExpertDevice` root nub with `waitForMatchingService`,
-   then call its `waitQuiet()`, with no timeout.
-   - The root nub stays busy until AppleACPIPlatformExpert's `start()` has returned. Every nub registered below it
-     keeps it busy until that nub's matching has finished, because IOService busy counts propagate to providers. So
-     once it is quiet, the `PRxx` providers, their `AppleACPICPU` nubs and the ACPI0007 devices are all registered
-     and matched, and the join below doesn't depend on the order in which they were published (review 1,
-     should-fix 3).
-   - This assumes AppleACPIPlatformExpert publishes its ACPI nubs during its `start()`. C0 checks the result: 24
-     CPUs and 24 devices on this board.
-   - There is no timer. If the platform never goes quiet, nothing registers, and ioreg shows the phase.
-   - The PlugIn sits under `IOResources`, a child of the registry root and outside the root nub's subtree, so the
-     wait can't include itself.
-2. **Collect the CPUs.**
-   - For every `AppleACPICPU`, read its provider's `processor-number` n, `processor-id` p and `processor-lapic` a.
+1. **Wait for the nubs B1 reads** (review 1, should-fix 3).
+   1. `waitForMatchingService(serviceMatching("IOPlatformExpertDevice"))`, with no timeout.
+      - It returns the root nub once that nub has finished matching. That is after AppleACPIPlatformExpert's
+        `start()` has returned: the call waits for the matched state, which is set only after `probeCandidates`
+        returns (public xnu `IOService.cpp`).
+      - The worker releases the reference. A NULL result is a refusal.
+   2. **The ACPI nub set is final at that point.** Both of the platform expert's namespace scans run inside its
+      `start()`, and they register every nub they create before the expert registers itself (AppleACPIPlatform):
+      - `scanNameSpace1` (called at 0xe97) → `foundACPICPU` → `configureNub` → `configureProcessor`, with
+        `registerService` at 0x3417;
+      - `scanNameSpace2` (called at 0x1055) → `foundACPIDevice` → `configureNub`, with `registerService` at 0x2d57;
+      - the expert's own `registerService` at 0x10d3.
+      On the bench, all 90 `IOACPIPlatformDevice` nubs are direct children of the expert.
+   3. `waitQuiet()`, with no timeout, on every nub that AppleACPICPU's personality matches (`nameMatching("processor")`)
+      and on every ACPI0007 nub. A quiet processor nub has finished matching, so its AppleACPICPU has started and has
+      set `processor-number` on it (§3.5).
+   - The wait covers only the nubs B1 reads. It doesn't wait for the rest of the machine: no PCI driver, no
+     `IOResources` client, and not the busy count that keeps the root nub busy until kernelmanagerd has launched
+     (public xnu `IOStartIOKit.cpp`).
+   - There is no deadlock: `start()` returns before the worker waits, and the worker holds no busy count.
+     `IOResources`, the PlugIn's provider, is itself a child of the root nub (bench, 2026-12-08). That is one reason
+     the worker doesn't wait on the root nub (alternative L).
+   - There is no timer. If a processor nub never goes quiet, nothing registers, and ioreg shows the phase.
+2. **Collect the CPUs.** For every `AppleACPICPU`, read its provider's `processor-number` n, `processor-id` p and
+   `processor-lapic` a.
    - **Tables are keyed by n, xnu's CPU number, never by `IOCPUNumber`** (§3.5).
-   - The set must be exactly n = 0 … `real_ncpus` − 1, each once, with a = `ml_get_apicid(n)` for every n. Otherwise
-     nothing is registered (gate 5).
+   - §5.3 step 3 checks the set.
 3. **Where each CPU's `_CST` comes from** (option a, approved by the Orchestrator on 2026-12-08). For CPU n, the first
    of these that applies:
    1. `_CST` on the provider itself, if it has one. That is a real Mac's layout, and a future SSDT could add one.
@@ -313,66 +329,86 @@ against.
      vendor code in Bit Width (2 = AMD here) isn't checked, as in Linux.
    - SystemIO (space 1) → port read.
    - A C1 entry that can't use MWAIT → HLT.
-   - States are sorted by latency, with duplicates and malformed entries dropped (and logged). No more than 8 states.
-5. **Read the FADT once:** `getACPITableData("FACP", 0)` on CPU 0's provider (§3.7).
+   - States are sorted by latency. Malformed entries and duplicates are dropped and logged. A duplicate has the same
+     type, entry method and register as an earlier kept entry, and the first one is kept. No more than 8 states.
+   - "Deeper than C1" means ACPI type 2 or 3.
+5. **Read the FADT once:** `getACPITableData("FACP", 0)` on CPU 0's provider (§3.7). It returns the whole table,
+   header included. A table that can't be read is a refusal, because `CST_CNT` (below) can't be checked without it.
    - From it come the PM1a and PM1b status ports for BM_STS. These are the X_PM1x_EVT_BLK addresses when the table is
      long enough to hold them and they are non-zero, else PM1x_EVT_BLK. The PM1a control port (X_PM1a_CNT_BLK or
      PM1a_CNT_BLK) is taken the same way, only to log BM_RLD (§5.5).
-   - **Every type-3 state is dropped if** the table can't be read, the FADT is hardware-reduced (flags bit 20), the
-     PM1a block isn't SystemIO, or PM1_EVT_LEN is below 4 (no 16-bit status register) (review 1, should-fix 5).
-6. **Build the tables.** Identical tables are stored once and shared read-only. Each CPU gets a wired block,
-   cache-line aligned:
-   - one 64-byte line reserved as its MONITOR target, never written;
-   - the table pointer and the CPU's cached `x86_lcpu` address (from `GetLCPU(n)`, §5.3 step 3) in their own line;
-   - the counters (§5.5) in their own lines.
-   The two latency limits are global, like the kernel's, in one wired line of their own that only the setters write
-   (§5.6). Nothing here changes after registration except the counters and the limits.
-7. **Gates, then registration** (§5.3).
+   - `CST_CNT` (offset 95) is read and logged. If it is non-zero, the firmware expects the OS to write it to `SMI_CMD`
+     before it uses `_CST` (ACPI 6.5 §5.2.9; Linux does that write). B1 writes no `SMI_CMD`, so a non-zero `CST_CNT`
+     is a refusal. The bench's is expected to be 0 (§3.7; C0 confirms it).
+   - **Every type-3 state is dropped if** the FADT is hardware-reduced (flags bit 20), the PM1a block isn't SystemIO,
+     its address is 0, or PM1_EVT_LEN is below 4 (no 16-bit status register) (review 1, should-fix 5).
+6. **Then the gates** (§5.3). The per-CPU blocks are built only at §5.3 step 10, once the drops are known and the
+   callbacks have given each CPU's `x86_lcpu` address.
 
 - There is no P_BLK path. B1 never reads a `Processor ()` object's PblkAddress or the FADT's P_LVL ports (§5.8).
 
 ### 5.3 Registration gate (fail closed)
 
-The steps run in this order. Any failure stops the sequence.
-- Nothing is registered. Step 3's callbacks-only call, if it already ran, has no other effect.
+The steps run in this order, after §5.2. Any failure, here or in §5.2, stops the sequence:
+- Nothing is registered. Step 4's callbacks-only call, if it already ran, has no other effect.
 - Exactly one fault line names the check.
 - The service publishes `CStatesRegistered = false` with `CStatesReason`, and no sysctl subtree is created.
 - The rest of RyzentoshCPU keeps working, and the kernel's `hlt` idle stays.
 
 1. **Build check, part 1, before any call into the PM interface.** Whole-function shape matches against the pinned
-   25G241 bytes, with RIP-relative displacements masked. It uses the same decoder and bounds check as ADR-0004 §3.2:
-   one helper in `src/model`, host-tested once.
-   - `pmKextRegister`: this pins the version compare (`cmpl $0x66`) and the callbacks layout. A different build can't
-     reach its panicking version check (review 1, should-fix 2).
-   - `pmCPUControl`: its single RIP-relative load gives `_pmDispatch`'s address (§3.1). The address must lie inside the
-     kernel's `__DATA,__common`, taken from `_mh_execute_header` through `getsectdatafromheader`.
-2. **`pmDispatch` reads NULL** through that address, **and `machdep.xcpm.mode` is 0** (`sysctlbyname`).
-3. **`pmKextRegister(102, NULL, &callbacks)`.** With a NULL table this only fills the callbacks (§3.1). It is the
-   earliest point at which `GetLCPU` exists (review 1, blocking B2). The worker first checks that the service hasn't
-   been terminated (`isInactive()`, §7 Lifecycle), and checks again before step 10.
-4. **Build check, part 2:** `callbacks.setRTCPop`, the kernel's `setPop`, matches its pinned shape.
-   - `setPop` stores `rtcPop` and `rtcDeadline` at +0x15f0 and +0x15f8 of the per-CPU data (§3.2). Those
-     displacements are part of the shape.
-   - So this pins the offsets `MachineIdle` reads, not just `cpu_num`.
-5. **Identity and layout** (review 1, blocking B1):
-   - `GetLCPU(n)->cpu_num == n` for every n < `real_ncpus`;
-   - every provider's `processor-lapic` equals `ml_get_apicid(n)` (§5.2 step 2).
-6. **ARAT** (CPUID 6 EAX bit 2). Without it, every state of type 2 or 3 is dropped.
-7. **MWAIT usable**, if any table uses FFH. This needs:
+   25G241 bytes. RIP-relative displacements are masked. Every other displacement and every immediate is compared
+   exactly. It uses the same decoder and bounds check as ADR-0004 §3.2: one helper in `src/model`, host-tested once.
+   - `pmKextRegister`: its body, 0xffffff80003efe50–0xffffff80003f003c. (The `nm` span runs on through static helpers
+     to `pmUnRegister`.)
+     - It pins the version compare (`cmpl $0x66`) and the callback slot offsets, so a different build can't reach its
+       panicking version check (review 1, should-fix 2).
+     - It doesn't pin which function sits in each slot, because the slots are filled by RIP-relative `leaq`s. Step 5
+       checks the ones B1 uses.
+   - `pmCPUControl`: 35 bytes. Its single RIP-relative load gives `_pmDispatch`'s address (§3.1). The address must lie
+     inside the kernel's `__DATA,__common`, found from `_mh_execute_header` through `getsectdatafromheader`.
+   - The pinned bytes come from the KDK kernel. C0 confirms them against the running kernel, which OpenCore has
+     patched with the AMD_Vanilla patches.
+2. **`pmDispatch` reads NULL** through that address, **and `machdep.xcpm.mode` is 0** (`sysctlbyname`; an error is a
+   refusal).
+3. **The CPU set** (review 1, blocking B1), checked before any callback exists:
+   - exactly n = 0 … `real_ncpus` − 1, each once;
+   - every provider's `processor-lapic` equals `ml_get_apicid(n)`.
+4. **`pmKextRegister(102, NULL, &callbacks)`**, after a check that the service is still active (`isInactive()`, §7
+   Lifecycle). With a NULL table this only fills the callbacks (§3.1). It is the earliest point at which `GetLCPU`
+   exists (review 1, blocking B2).
+5. **Build check, part 2:** the functions in the callback slots B1 uses match their pinned shapes.
+   - `setRTCPop`, the kernel's `setPop`: it stores `rtcPop` and `rtcDeadline` at +0x15f0 and +0x15f8 of the per-CPU
+     data (§3.2).
+   - `GetLCPU`, the kernel's `pmGetLogicalCPU` (34 bytes): it returns the CPU's per-CPU data + 0x1590, or NULL
+     (`leaq 0x1590(%rcx)` at 0xffffff80003ef652, `cmoveq` at 0xffffff80003ef65c).
+   - `initComplete` (0xffffff80003f0080–0xffffff80003f00b8): it sets `pmInitDone`.
+   - With the DWARF offsets, 0x1590 + 0x60 = 0x15f0 and 0x1590 + 0x68 = 0x15f8. So the `rtcPop` that `MachineIdle`
+     reads through `GetLCPU(n)` is the field `setPop` writes. H3 tests that identity.
+6. **`GetLCPU(n)` is non-NULL and `GetLCPU(n)->cpu_num == n`** for every n.
+7. **ARAT** (CPUID 6 EAX bit 2). Without it, every state of type 2 or 3 is dropped.
+8. **MWAIT usable**, if any table uses FFH. This needs:
    - CPUID 1 ECX bit 3 (MONITOR);
    - CPUID 5 ECX bits 0 and 1 (EMX, IBE);
    - a non-zero sub-state count in CPUID 5 EDX for the hint's C-state, as in Linux.
    Otherwise an FFH C1 becomes HLT, and deeper FFH entries are dropped.
-8. **At least one CPU keeps a state deeper than C1** after the drops of §5.2 step 5 (FADT) and steps 6–7. Otherwise
+9. **At least one CPU keeps a state of type 2 or 3** after the drops of §5.2 step 5 (FADT) and steps 7–8. Otherwise
    nothing is registered: C1 alone gains nothing over the kernel's `hlt`. This also covers "no usable `_CST`
    anywhere".
-9. **Immediately before registering**, `pmDispatch` is read again through the decoded address and must still be NULL.
-   - Only XCPM could fill it in the kernel, and its mode is 0 (§3.1).
-   - A third-party kext registering between this read and the next step is the window every `pmKextRegister` caller
-     has. It is accepted.
-10. **`pmKextRegister(102, &dispatch, &callbacks)`, then `callbacks.initComplete()`.**
+10. **Build the tables.** Identical tables are stored once and shared read-only. Each CPU gets a wired block, aligned
+    to the largest monitor-line size (CPUID 5 EBX):
+    - one monitor line reserved as its MONITOR target, never written;
+    - the table pointer and the CPU's `x86_lcpu` address (from step 6) in their own line;
+    - the counters (§5.5) in their own lines.
+    The two latency limits are global, like the kernel's, in one wired line of their own that only the setters write
+    (§5.6). Nothing here changes after registration except the counters and the limits.
+11. **Immediately before registering**, the service is checked again (`isInactive()`), and `pmDispatch` is read
+    again through the decoded address. It must still be NULL.
+    - Only XCPM could fill it in the kernel, and its mode is 0 (§3.1).
+    - A third-party kext registering between this read and the next step is the window every `pmKextRegister` caller
+      has. It is accepted.
+12. **`pmKextRegister(102, &dispatch, &callbacks)`, then `callbacks.initComplete()`.**
 
-After step 10:
+After step 12:
 - **It is never undone:** `pmUnRegister` isn't exported.
 - The sysctl subtree is registered (§5.7).
 - The PlugIn stays loaded, as it does in every phase (§7 Lifecycle).
@@ -401,7 +437,7 @@ Contract:
 
 Choosing a state:
 1. `now = mach_absolute_time()` (nanoseconds on x86). `rtcPop` is read from the CPU's `x86_lcpu`, whose address its
-   block holds (§5.2 step 6). The budget depends on it:
+   block holds (§5.3 step 10). The budget depends on it:
    - `rtcPop == 0`: no timer is armed, and the budget is unbounded (§3.2);
    - `rtcPop ≤ now`: the budget is 0;
    - otherwise the budget is `rtcPop − now`.
@@ -411,15 +447,15 @@ Choosing a state:
    board. B1 doesn't use the firmware's `_LPI` residencies (§3.7).
 4. **Candidate:** the deepest allowed state whose target residency is ≤ the budget.
 5. **Predictor.** These constants are B1's own, so H2 can be written first.
-   - Each CPU keeps two 16-bit saturating counters per state, `hit[s]` and `early[s]`.
+   - Each CPU keeps two 16-bit counters per state, `hit[s]` and `early[s]`.
    - After each wake from state s with a measured idle time d (`mach_absolute_time` delta): if d is below the target
      residency of s, `early[s]` += 1; otherwise `hit[s]` += 1.
-   - Every 32 wakes on that CPU, all its counters are halved.
+   - Every 32 wakes on that CPU, all its counters are halved, which keeps every counter below 64.
    - While s is deeper than C1 and `early[s]` > `hit[s]`, s steps down one state.
 6. **Type 3 only:** read BM_STS (16-bit `inw` of the PM1a status port, and PM1b if present). If bit 4 is set:
    - write `0x0010` to that port to clear it. The register is write-1-to-clear, so the other status bits are
      untouched;
-   - use the deepest allowed type-1/2 state instead.
+   - choose again with steps 4–5 over the type-1 and type-2 states only.
    There is no ARB_DIS and no WBINVD (Zen, §4.2).
 
 **BM_RLD (decided, review 1 should-fix 5): not written.**
@@ -455,7 +491,9 @@ Entering it:
   - the gate results and the registration.
 - The service carries `CStatesPhase`, `CStatesRegistered` and, on refusal, `CStatesReason`.
 - After registration only, a read-only sysctl subtree `machdep.ryzentosh.cpu.cstate` gives the state table and the
-  per-state usage and time, summed over CPUs. An IOKit property `CStates` on the service shows the same for ioreg.
+  per-state usage and time, summed over CPUs.
+- An IOKit property `CStates` on the service shows the same for ioreg, plus each CPU's usage per state, so a CPU that
+  never leaves C1 shows up.
 - There is no timer and no polling: the counters are read only when someone asks.
 
 ### 5.8 What B1 does not do
@@ -505,6 +543,7 @@ PHASE2-PLAN's B1 bullet is updated in the same PR to match. Recorded here as rev
 | I. Read `pmDispatch` through Lilu's symbol resolver (revision 2) | Rejected (Orchestrator, 2026-12-08; O8) in favour of the decode (§5.3, §5.9). Lilu adds a dependency, a TooLate case and an asynchronous latch for a read the decode does in place |
 | J. An event-driven join (publish notifications for both sides, commit when complete) | Rejected. It still needs a decision point for a CPU with no device, which only a quiet point gives. One wait for quiet is simpler: no lock and no notifier to remove |
 | K. Key tables by `IOCPUNumber` (revision 2) | Wrong: it is AppleACPICPU's start order, not xnu's CPU number (§3.5, review 1 B1) |
+| L. Wait for the root nub to be quiet (revision 3 as first written) | Rejected after the re-check. `IOResources`, the PlugIn's own provider, is a child of the root nub, and the root nub stays busy until kernelmanagerd has launched. So B1 would wait for user space and for every `IOResources`-matched driver, none of which it reads. §5.2 step 1 waits only on the processor and ACPI0007 nubs |
 
 ## 7. Consequences and risks
 
@@ -527,32 +566,38 @@ PHASE2-PLAN's B1 bullet is updated in the same PR to match. Recorded here as rev
   - the decode of `pmCPUControl` for `_pmDispatch`;
   - the version 102 contract;
   - the `x86_lcpu` offsets (`cpu_num`, `rtcPop`).
-  The build check (§5.3 steps 1 and 4) verifies all three against the pinned build's bytes at run time. Any other
+  The build check (§5.3 steps 1 and 5) verifies all three against the pinned build's bytes at run time. Any other
   build fails closed (C7). Each new pinned macOS build gets the same checklist as ADR-0004's write.
-- **The platform must go quiet** before B1 decides (§5.2). If some driver kept the platform busy for good, nothing
-  would register. The phase shows it in ioreg, and C1 checks the time from boot to registration.
+- **kpi.private from a non-Apple kext** (only for `_mh_execute_header`, §5.1). OpenCore injection links it, but an
+  Auxiliary KC install through `kmutil` may refuse it. Delivery stays OpenCore injection, as for ADR-0004 (§7 there).
+- **The processor and ACPI0007 nubs must go quiet** before B1 decides (§5.2 step 1). If one stayed busy for good,
+  nothing would register. The phase shows it in ioreg, and C1 records the time from boot to registration.
 - **`_CST` can't change at run time on this board.** It is a static `Name`, and the AML has no Notify 0x81 (§3.7), so
   B1 reads it once. If a future BIOS adds a Notify 0x81, that is a follow-up.
 - **The `_CST` lookup depends on `processor-id` and `_UID`** (§5.2). Both follow the ACPI rule rather than a private
   detail, and a firmware whose `_UID`s break the rule would mislead Linux the same way. Zero or duplicate matches give
   HLT for that CPU, logged.
 - **Identical tables hide pairing bugs.** On this board all 24 states are identical (§3.7), so a wrong pairing would
-  still pick the same table. Gate 5's APIC cross-check and H4 cover the CPU identity that the tables are keyed by.
+  still pick the same table. §5.3 step 3's APIC cross-check, step 6's `cpu_num` check and H4 cover the CPU identity
+  that the tables are keyed by. The per-CPU counters (§5.7, C1) show that every CPU uses its table.
   Review 1 found that revision 2's H4 passed while proving nothing about the CPU that uses the table.
 - The PlugIn never unloads (Lifecycle, below). A new build needs a reboot, as with any boot-time kext.
 
 ### Lifecycle (review 1, should-fix 9)
 
-- **The PlugIn stays loaded for the life of the boot.** Its kmod stop routine always returns `KERN_FAILURE`.
-  - Before the decision, the worker thread may be running the PlugIn's code. After registration, the kernel calls
-    into it. After a refusal, unloading a boot-time kext gains nothing, and a new build needs a reboot anyway.
-  - Revision 3 first planned to cancel a thread call with `thread_call_cancel_wait` and to allow an unload after a
-    refusal. That call is only in kpi.private on 25G241, and `thread_call_isactive` isn't exported at all. Without
-    them, a public-KPI kext can't prove that its worker has left its code, so the PlugIn never unloads.
+- **The PlugIn stays loaded for the life of the boot.** Its kmod stop routine always returns `KERN_FAILURE`, the
+  pattern v0.1's main kext already uses (`src/kext/kmod_info.c`). The reasons:
+  - After registration, the kernel calls into the PlugIn, and a registered table can never be withdrawn
+    (`pmUnRegister` isn't exported).
+  - Before the decision, the worker may be blocked in §5.2 step 1 for as long as the nubs stay busy. That rules out a
+    thread call, which isn't meant to block without bound. The linked KPIs offer no way to join a kernel thread, so
+    nothing could prove that the worker has left the PlugIn's code.
+  - After a refusal, unloading a boot-time kext gains nothing, and a new build needs a reboot anyway.
 - **The worker** is a kernel thread (§5.2). It holds a retain on the service, releases it when it is done, and ends
   with `thread_terminate(current_thread())`.
-- **If IOKit terminates the service anyway**, `stop()` frees nothing. The worker checks `isInactive()` before §5.3
-  step 3 and before step 10, and stops there without registering.
+- **If IOKit terminates the service anyway** (an unload attempt terminates the services before the kmod stop
+  refuses), `stop()` frees nothing. The worker's `isInactive()` checks before §5.3 steps 4 and 11 are best effort.
+  They can race with termination, which is harmless: nothing is freed, and the worker holds its retain.
 - **On a gate failure:** nothing is registered and no sysctl is created. The service keeps its fault properties.
 - **After registration:** the dispatch table, the per-CPU blocks and the sysctl handler don't depend on the service
   object, and they are never freed. A terminated service would only remove the ioreg properties.
@@ -565,22 +610,22 @@ Tests come first: host tests are written before the code. Numeric pass marks are
 | # | Test | Where |
 |---|---|---|
 | H1 | `_CST` parser: a fixture of the BIOS 4005 package (§3.7), plus malformed packages (bad count, wrong types, missing register, unknown space, duplicates, more than 8 states) | host |
-| H2 | State choice as a pure function: budget (`rtcPop` 0 = unbounded, past = 0), latency limit (a limit under 1 µs still allows C1; the initial limit is none), the predictor's constants (`early` > `hit` steps down; halving every 32 wakes; saturation), BM_STS demotion | host |
-| H3 | Dispatch-table audit: exactly the five fields set; the struct sizes and offsets match the 25G241 DWARF | host |
+| H2 | State choice as a pure function: budget (`rtcPop` 0 = unbounded, past = 0), latency limit (a limit under 1 µs still allows C1; the initial limit is none), the predictor's constants (`early` > `hit` steps down; halving every 32 wakes keeps every counter below 64), and BM_STS demotion (the choice re-runs over the type-1 and type-2 states) | host |
+| H3 | Dispatch-table audit: exactly the five fields set; the struct sizes and offsets match the 25G241 DWARF; 0x1590 + 0x60 = 0x15f0 and 0x1590 + 0x68 = 0x15f8 (§5.3 step 5) | host |
 | H4 | The join (§5.2) over a model of the bench's nubs, keyed by `processor-number`: CPU 2 (PR01, p 2) → C002, CPU 1 (PR0C) → C001, CPU 12 (PR06, p 12, APIC 16) → C012. Also: a provider `_CST` wins over the device's; no matching device, or two, gives HLT with the reason; a non-Integer `_UID` doesn't match; the CPU set has a gap, a duplicate, an out-of-range number or an APIC mismatch → refusal | host |
-| H5 | Every gate refusal (§5.3) gives no registration and exactly one reason. The cases: `pmKextRegister`, `pmCPUControl` or `setPop` shape mismatch; an address outside `__common`; `pmDispatch` non-NULL at step 2 or step 9; `xcpm.mode` ≠ 0; `cpu_num` or APIC mismatch; no CPU keeps a state deeper than C1 (no `_CST` anywhere, or everything dropped by the FADT, ARAT or MWAIT checks); the service terminated before step 3 or step 10. The drops are tested on their own too: no ARAT removes types 2 and 3, and unusable MWAIT turns an FFH C1 into HLT. Also the single-instance claim | host |
-| H6 | FADT reader: FADT revision 1/2 (32-bit blocks) vs ≥ 3 (X_ blocks, used only when non-zero), hardware-reduced flag, no PM1b, a non-SystemIO PM1a → type 3 dropped | host |
+| H5 | Every refusal (§5.2, §5.3) gives no registration and exactly one reason. The cases: a `kernel_thread_start` failure; a NULL from `waitForMatchingService`; a shape mismatch in `pmKextRegister`, `pmCPUControl`, `setPop`, `GetLCPU` or `initComplete`; an address outside `__common`; `pmDispatch` non-NULL at step 2 or step 11; `xcpm.mode` ≠ 0 or a `sysctlbyname` error; a gap, duplicate, out-of-range number or APIC mismatch in the CPU set; `GetLCPU(n)` NULL or a `cpu_num` mismatch; an unreadable FADT or a non-zero `CST_CNT`; no CPU keeping a state of type 2 or 3 (no `_CST` anywhere, or everything dropped by the FADT, ARAT or MWAIT checks); the service terminated before step 4 or step 11. The drops are tested on their own too: no ARAT removes types 2 and 3, and unusable MWAIT turns an FFH C1 into HLT. Also the single-instance claim | host |
+| H6 | FADT reader, over whole tables including the 36-byte header (as `getACPITableData` returns them): FADT revision 1/2 (32-bit blocks) vs ≥ 3 (X_ blocks, used only when the table holds them and they are non-zero); a table too short for the X_ blocks; no PM1b. Type 3 dropped for: the hardware-reduced flag, a non-SystemIO PM1a, a PM1a address of 0, PM1_EVT_LEN < 4. An unreadable table or a non-zero `CST_CNT` → refusal | host |
 | H7 | Build audit of the kext binary: `MachineIdle` calls nothing but `_cpu_number` and `_mach_absolute_time`, the four setters and getters call nothing, and none of them references a lock or allocator symbol | host (`make audit`) |
 | B1 | Bench build: `make kext symbols kclink analyze`. Undefined symbols resolve against the KDK and the declared libraries, and `kclink` is the kmutil validation | bench |
-| C0 | **Dry run** (a test-only build that stops before §5.3 step 3, so no `pmKextRegister`). Logged and in ioreg: the CPU map, every table, the FADT ports, BM_RLD and the gate results. Pass: all gates pass; 24 CPUs and 24 ACPI0007 devices found after the platform wait; 24 tables equal to §3.7; PM1a is 0x800 or the logged value is explained (O9) | candidate |
-| C1 | Registration boot: registration logged, `machdep.ryzentosh.cpu.cstate` shows the table, and its counters increase. The time from boot to registration is recorded | candidate |
-| C2 | Idle power and residency: power from `b0-measure.sh`, residency from the `machdep.ryzentosh.cpu.cstate` counters, 120 s after a 30 s settle. Pass: package idle ≥ 3 W below 28.3 W and within 2 W of Linux's all-states number (0008); C3 holds ≥ 50% of idle time at desktop idle; the mean time per C2/C3 entry is ≥ that state's exit latency (a port read that returns at once shows up as a tiny mean) | candidate |
-| C3 | Latency limit honoured: with a holder active (`IOPlatformMaxBusDelay` < 350 µs, e.g. HDMI audio or a USB transfer), C3 entries are ≤ 1% of idle entries while the limit holds | candidate |
+| C0 | **Dry run**: a test-only build that runs §5.3 steps 1–10, including step 4's callbacks-only call, and stops before step 11, so no table is registered. Logged and in ioreg: the CPU map, every table, the FADT ports, `CST_CNT`, BM_RLD and every check's result. Pass: every check through step 10 passes; 24 CPUs and 24 ACPI0007 devices are found after the wait; the logged (n, p, a) map equals §3.5's table; 24 tables equal §3.7; `CST_CNT` is 0; PM1a is 0x800 or the logged value is explained (O9). The pinned shapes match the running, OpenCore-patched kernel | candidate |
+| C1 | Registration boot: registration logged, `machdep.ryzentosh.cpu.cstate` shows the table, and C2 and C3 entries increase on every one of the 24 CPUs (the per-CPU `CStates` property). The time from boot to registration is recorded | candidate |
+| C2 | Idle power and residency: power from `b0-measure.sh`, residency from the `machdep.ryzentosh.cpu.cstate` counters and the per-CPU `CStates` property, 120 s after a 30 s settle. Pass: package idle ≥ 3 W below 28.3 W and within 2 W of Linux's all-states number (0008); C3 holds ≥ 50% of idle time at desktop idle; every CPU has non-zero C2 and C3 entries; the mean time per C2/C3 entry is ≥ that state's exit latency (a port read that returns at once shows up as a tiny mean) | candidate |
+| C3 | Latency limit honoured: with a holder active (`IOPlatformMaxBusDelay` < 350 µs, e.g. HDMI audio or a USB transfer), two counter reads taken while the limit holds show zero C3 entries between them | candidate |
 | C4 | Sleep/wake ×10. After each wake, residency and idle W return to C2's values. Also P1–P8 sensors, no MCE, no panics, and 1T/24T clocks within 1% (`cpufreq`) | candidate |
 | C5 | 12 h soak with mixed load and idle: no hang, no panic | candidate |
 | C6 | Rollback drill: the PlugIn's entry disabled → `hlt` idle, everything else unchanged | candidate |
-| C7 | **Fail-closed builds**, like ADR-0004 T16: three test-only builds whose expected `pmKextRegister`, `pmCPUControl` or `setPop` shape differs from the kernel's. Each boots with `hlt` idle, exactly one fault line naming the check, `CStatesRegistered = false`, and everything else working | candidate |
-| C8 | **Timer lateness** (the §3.3 gap): a new `tools/pcheck/timerlat.c` measures `mach_wait_until` lateness at idle, 10 000 samples each at 1, 2, 5 and 10 ms, with B1 and with C1 only (entry disabled). Pass: maximum lateness ≤ the deepest allowed state's exit latency + 50 µs (≤ 400 µs here). The p50/p99/max figures become the matrix rows' baseline | candidate |
+| C7 | **Fail-closed builds**, like ADR-0004 T16: three test-only builds whose expected `pmKextRegister`, `pmCPUControl` or `setPop` shape differs from the kernel's. The first two fail before any PM call, the third after the callbacks-only call. Each boots with `hlt` idle, exactly one fault line naming the check, `CStatesRegistered = false`, and everything else working. The `GetLCPU` and `initComplete` mismatches take `setPop`'s path and are covered by H5 | candidate |
+| C8 | **Timer lateness** (the §3.3 gap): a new `tools/pcheck/timerlat.c` measures `mach_wait_until` lateness at idle, 10 000 samples each at 1, 2, 5 and 10 ms, with B1 and with C1 only (entry disabled). Pass: at each interval, B1's p99 and maximum lateness exceed the C1-only run's by no more than the deepest allowed state's exit latency + 50 µs (400 µs here). The p50/p99/max figures become the matrix rows' baseline | candidate |
 | C9 | A forced panic (the Orchestrator's usual method) while the CPUs idle in C3 reaches the panic log and the reboot | candidate |
 | C10 | Audio and wake-heavy load: 30 min of HDMI and USB audio playback at idle with zero dropouts; a wake-heavy benchmark (24 threads with 1 ms timer loops) within 5% of C1-only throughput, at no more package power than C1-only | candidate |
 
@@ -628,33 +673,64 @@ Two items were blocking, ten should-fix, plus nits. The Lead verified each again
 the bench before applying it.
 
 - **Revision 3 (2026-12-08)**, finding → where applied:
-  - **B1, `IOCPUNumber` isn't xnu's CPU number:** §3.5 (bench map), §5.2 step 2 (key by `processor-number`), gate 5
-    (APIC cross-check), H4, alternative K.
-  - **B2, revision 2's gate 6 ran before `GetLCPU` existed:** §3.1 (a NULL table fills the callbacks), §5.3 step 3.
-  - **1, Lilu vs decode:** §3.1, §5.3 steps 1–2 and 9, §5.9 item 4, alternative I, O8. The value is re-read
+  - **B1, `IOCPUNumber` isn't xnu's CPU number:** §3.5 (bench map), §5.2 step 2 (key by `processor-number`), §5.3
+    steps 3 and 6 (the APIC and `cpu_num` checks), H4, alternative K.
+  - **B2, revision 2's gate 6 ran before `GetLCPU` existed:** §3.1 (a NULL table fills the callbacks), §5.3 step 4.
+  - **1, Lilu vs decode:** §3.1, §5.3 steps 1–2 and 11, §5.9 item 4, alternative I, O8. The value is re-read
     immediately before registering. The Orchestrator chose the decode (2026-12-08).
-  - **2, registration could panic on another build:** the build check, §5.3 steps 1 and 4 (`pmKextRegister`,
-    `pmCPUControl`, `setPop`), and C7.
-  - **3, a timing-dependent join:** §5.2 step 1 (wait for the platform to be quiet), alternative J.
+  - **2, registration could panic on another build:** the build check, §5.3 steps 1 and 5, and C7.
+  - **3, a timing-dependent join:** §5.2 step 1, alternatives J and L.
   - **4, unrecorded parity gap:** §2, §3.3, §5.8 (B1.1), §7, C8, O10.
   - **5, type 3:** §5.2 step 5 (the FADT through `getACPITableData`; type 3 dropped if PM1a isn't SystemIO or the
-    table is unreadable or hardware-reduced), §5.5 (BM_RLD not written, with the reasons), H6, O9.
+    table is hardware-reduced; after the re-check an unreadable table is a refusal), §5.5 (BM_RLD not written, with the reasons), H6, O9.
   - **6, defaults:** §5.5 (no table → `sti; hlt; cli`; C1 always allowed; initial limit none), §5.6 (the setters at
     IF=0).
   - **7, predictor:** §5.5 step 5 (constants), §4.2 (the GPL sources are study-only).
   - **8, deviations:** §5.9, and PHASE2-PLAN's B1 bullet.
-  - **9, lifecycle:** §7 Lifecycle. The worker is a kernel thread, and the PlugIn never unloads:
-    `thread_call_cancel_wait` is kpi.private and `thread_call_isactive` isn't exported (25G241 symbol sets). The
-    design has no notifiers or locks.
+  - **9, lifecycle:** §7 Lifecycle. The worker is a kernel thread, and the PlugIn never unloads. The design has no
+    notifiers or locks. (The re-check corrected the reasons, below.)
   - **10, tests:** H5–H7, C0, C7–C10, and numeric marks in C2–C4.
   - **Nits:**
     - `pmCPUSafeMode` is a spin (§3.3);
     - the unit-address order (§3.5);
-    - HWCR is dropped and the leaf-5 EDX check added (§3.6, gate 7);
+    - HWCR is dropped and the leaf-5 EDX check added (§3.6, §5.3 step 8);
     - the `_UID` string fallback is dropped (§5.2);
     - no timer means `rtcPop == 0` (§3.2, §5.5);
-    - the per-CPU block layout (§5.2 step 6);
+    - the per-CPU block layout (§5.3 step 10);
     - G's reason is rewritten (§6).
 
-Models: design, kernel facts and revisions 2 and 3 by claude-opus-5-5/max (Lead); review 1 by claude-fable-5-2/high
-(reviewer). No code yet.
+### Re-check (claude-fable-5-2/high, 2026-12-08, on 22e799e): approve with nits
+
+Both blocking findings and should-fix 1–8 are resolved; 9 and 10 were partly resolved (the lifecycle reasons and some
+tests). The re-check raised six should-fix items and thirteen nits, all text or test-plan fixes. The Lead verified
+each against the kernel, the symbol sets, the bench and GitHub before applying it:
+- **`IOResources` is under the root nub.** On the bench it is a sibling of AppleACPIPlatformExpert under the
+  `IOPlatformExpertDevice`. Revision 3's wait on the root nub would also have waited for kernelmanagerd and every
+  `IOResources` client. §5.2 step 1 now waits for the root nub's matched state and then only on the processor and
+  ACPI0007 nubs (the re-check's Q2 option). Alternative L records the old text.
+- **kpi.private is linked** for `_mh_execute_header`, which only the Private set exports. §5.1 lists it, and §7
+  records ADR-0004's delivery risk. The Lifecycle reasons are restated: the worker blocks without bound, a table can't
+  be withdrawn, and no linked KPI joins a kernel thread.
+- **C0 now runs through §5.3 step 10**, including the callbacks-only call, so the `setPop` shape and `GetLCPU` checks
+  run on the dry run. New pass marks: the (n, p, a) map and `CST_CNT`.
+- **The build check also matches `GetLCPU` and `initComplete`.** It states each shape's extent and compares non-RIP
+  displacements and immediates exactly. 0x1590 + 0x60 = 0x15f0 links `GetLCPU` to `setPop` (H3).
+- **FADT:** a non-zero `CST_CNT` is a refusal, because B1 writes no `SMI_CMD`, and so is an unreadable FADT, whose
+  `CST_CNT` can't be checked. A PM1a address of 0 drops type 3 (H6).
+- **Per-CPU counters** are in the `CStates` property. C1 and C2 require C2 and C3 entries on all 24 CPUs.
+- Nits:
+  - OverlordDev is added to the amdhv contributors (PROVENANCE, ADR-0004).
+  - The gate order: the CPU set is checked before the callbacks, and the tables are built after the drops.
+  - `GetLCPU` NULL and the other missing H5 cases are added.
+  - The predictor: no saturation, a re-choice after BM_STS, and "duplicate" and "deeper" are defined.
+  - `isInactive()` is called best effort.
+  - The phase is set before the thread starts.
+  - C3 needs zero C3 entries, and C8 is relative to C1-only.
+  - The monitor line size comes from CPUID 5 EBX.
+  - The symbol-set claim is narrowed to the sets that were checked.
+  - In ADR-0004, the superseded #17 wording is marked and O17/O18 are reordered.
+  - The pinned bytes are confirmed against the running kernel (C0).
+  - §5.2 step 1's assumption is now a fact, with the scan addresses.
+
+Models: design, kernel facts and revisions 2 and 3 by claude-opus-5-5/max (Lead); review 1 and the re-check by
+claude-fable-5-2/high (reviewer). No code yet.

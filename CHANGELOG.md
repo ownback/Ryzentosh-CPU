@@ -18,14 +18,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
     the CPU's `processor-id`. With no usable `_CST` anywhere, nothing is registered.
   - Records the BIOS 4005 facts: C1 FFH MWAIT, C2 and C3 SystemIO 0x414/0x415, 1/18/350 µs.
   - No P_BLK path and no SSDT change.
-- ADR-0002 revision 3, in review:
+- ADR-0002 revision 3 (the Fable re-check approved it with nits, which are applied):
   - The idle tables are keyed by xnu's CPU number (the provider's `processor-number`) and checked against each CPU's
     APIC ID. AppleACPICPU's `IOCPUNumber` is only its start order.
   - `pmDispatch` is read by decoding the exported `pmCPUControl`, without Lilu. Registration fails closed: on a
     code-shape mismatch (for example a new macOS build) or any failed check, the kernel's `hlt` idle stays and one
     fault line is logged. Test C7 covers it.
-  - The CPU and ACPI device lists are joined only after the platform has finished matching, so the result doesn't
-    depend on the order in which they appear.
+  - The CPU and ACPI device lists are joined only after those devices have finished matching, so the result doesn't
+    depend on the order in which they appear. Nothing else in the machine is waited for.
+  - The idle PlugIn stays loaded for the whole boot.
   - Type-3 states use the FADT's PM1 status port for the bus-master check. BM_RLD is not written.
   - The missing timer-deadline and real-time hooks are recorded as a parity gap, measured by a new timer-lateness test
     (C8) and closed in a follow-up step (B1.1).
