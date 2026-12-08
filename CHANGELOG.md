@@ -14,10 +14,28 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
 - ADR-0002 (draft, waits for bridge 0008): CPU idle states through `pmKextRegister`, choosing from the firmware's
   `_CST` and honouring drivers' latency limits.
 - ADR-0004 adds a speed test (T15, against Linux KVM on the same machine) and user reports from r/Ryzentosh. On AMD,
-  Parallels needs AMFI off, which breaks DRM, and the native path avoids that. UTM's QEMU backend checks
-  `kern.hv_support`.
+  Parallels needs AMFI off, which breaks DRM, and the native path avoids that.
 - FINDINGS F-0003 corrected: what trulyspinach's power-management kext writes (HWCR bit 30 at start, bit 25 only from
   its boost switch) and that none of its idle variants is enabled in its checked-in build.
+- ADR-0004 revision 5, in review:
+  - Finding `kern.hv_support`'s variable through Apple's `hv_get_support()` is now recorded as a deviation from the
+    phase 2 plan's first wording, with the reasons (§3.2.2).
+  - The publish fails closed: on a code-shape or address-bounds mismatch, for example on a new macOS build, nothing is
+    written, `kern.hv_support` stays 0, one fault line is logged, and the rest of the kext keeps working. Test T16
+    covers it. The value is also read back through the sysctl itself.
+  - Pinned guest memory is now checked against xnu's own global wire limit (`vm.global_user_wire_limit`) instead of a
+    budget of the backend's own.
+  - The TSA mitigation (VERW before guest entry) now depends on the CPU's microcode patch level, because Zen 3 and
+    Zen 4 never report the VERW_CLEAR bit.
+  - PHASE2-PLAN's A1 bullet now matches the ADR.
+  - Corrected: current QEMU and UTM don't read `kern.hv_support`. Virtualization.framework does, so VZ guests, Docker
+    Desktop and UTM's Apple backend still need it.
+  - No named client needs the in-kernel APIC or VMCS shadowing (A2). A2 is built when one does; the parity gaps stay
+    open until then.
+- PHASE2-PLAN: the SMU mailbox addresses are confirmed by four code bases, and SMN access goes through the 0x60/0x64
+  pair, as on Linux.
+- FINDINGS F-0004: the ~112 W all-core ceiling is the 7900X3D's stock voltage cap, so macOS isn't missing a power
+  limit.
 
 ### Added
 - **RyzentoshCPU.kext v0.1** (ADR-0001), AMD family 19h: CPU die temperature (`TCXc`, sp78, from Tctl, as on
