@@ -22,10 +22,18 @@ second. The load is `tools/pcheck/vecload.c`: 24 threads, each running 12 indepe
 - A first version whose chains converged to a constant drew only about 87 W at about 4.96 GHz, the same clock. The
   difference is data-dependent switching power, which is why the load now uses a chaotic map.
 - **Package power peaks at about 112 W, well below the 162 W PPT, at about 4.8 GHz all-core and 78 °C Tctl.** The
-  limiter isn't temperature (the X3D limit is 89 °C) and isn't the OS (macOS sets no limits here). Likely candidates
-  are the firmware's current limits (TDC/EDC) or the X3D voltage cap.
-- **Open until bridge 0008 Part B (same load class on Linux):** if Linux reaches the same ~110 W and ~4.8 GHz, this is
-  the hardware/firmware envelope and macOS has no gap. If Linux goes clearly higher, the gap is ours to find.
+  limiter isn't temperature (the X3D limit is 89 °C) and isn't the OS (macOS sets no limits here).
+- **The limiter is the stock X3D voltage cap, not PPT, TDC or EDC** (answered 2026-12-08 by the control plane's #17
+  assumption audit, item C5, `docs/Research/assumptions-2026-12/cpu.md`). Under heavy load the V-Cache CCD is held
+  at about 1.0 V, which caps the all-core clock and with it the power.
+  - SkatterBencher's stock 7900X3D (#58, 2023-03-24): Prime95 with AVX-512 drew 105.8 W at 4275 MHz, without AVX
+    115.1 W at 4578 MHz. With PBO, PPT/TDC/EDC still peaked at 115 W / 96 A / 98 A, far under the stock limits of
+    162 W / 120 A / 180 A.
+  - Tom's Hardware's highest average for the 7900X3D was 114 W. No source shows 140 W or more at stock.
+  - So macOS's 102–112 W at about 4.8 GHz is the stock envelope, and macOS isn't missing a PPT setting. vecload most
+    likely clocks higher than Prime95 because it is lighter per cycle.
+- **Bridge 0008 Part B (the same load class on Linux) is now a confirmation, not a search:** Linux should reach the
+  same ~110 W and ~4.8 GHz. If it goes clearly higher, the gap is ours to find.
 - **Idle reference for B1:** 28 W package and 48 °C with every core in `hlt` (F-0003). B1's exit is measured against
   this and against Linux's all-C-states idle (0008 Part A step 8).
 
@@ -136,7 +144,9 @@ Hypervisor.framework and its clients work, or does it ship a replacement framewo
   - The older "shim" mode (`DYLD_INSERT_LIBRARIES`) is a framework replacement and is out of bounds.
 - **Workarounds in the shipped native mode that do not pass the parity rule:**
   1. `kern.hv_support` is written by **decoding `hv_get_support()`'s machine code** for the variable's address. It is
-     0 after every boot, so a **LaunchDaemon (`rhv autostart`) sets it after login**. The boot-arg path is untested.
+     0 after every boot, so a **LaunchDaemon (`rhv autostart`) sets it from user space** once launchd has started it
+     at boot and the kext is up, after the first readers can run (corrected 2026-12-08; it was "after login"). The
+     boot-arg path is untested.
   2. It **evicts AppleHV** from the trap table at run time (`hv_release_traps` on Apple's live registration) and leaves
      AppleHV's callbacks registered.
   3. **Client patching:** `HvPatch.cpp` byte-patches Docker's HyperKit in process memory (CPUID-vendor and `verify_gla`
@@ -177,7 +187,10 @@ The parity-way replacements (to be decided in ADR-0004):
     `rhv_enable_svm=1 rhv_allow_users=1 amfi_get_out_of_my_way=0x1` and per-app patches that "only match build 57613".
   - Turning AMFI off breaks DRM playback (Netflix); turning it back on loses the hypervisor. A native backend with
     AMFI on keeps both.
-  - UTM's QEMU backend says "Virtualisation is not supported" until `kern.hv_support` is 1 (RyzenHV issue 4).
+  - RyzenHV issue 4: UTM's QEMU backend said "Virtualisation is not supported" until RyzenHV's native mode was on.
+    Corrected 2026-12-08: native mode registers the traps as well as setting `kern.hv_support`, and neither UTM nor
+    QEMU master reads the sysctl (UTM hard-codes hypervisor support on macOS; the #17 audit, C12, re-checked by the
+    Lead). The refusal most likely came from `hv_vm_create` failing without the traps.
 - **Later design (2026-12-07):** ADR-0004 replaces two items above. The address is found by decoding Apple's exported
   `hv_get_support()`, with a bounds check and a root-mount guard, not through a symbol (§3.2). VZ needs none of the
   missing traps (§4.3). A1 still implements address spaces, PIO notifiers and MSI, and the in-kernel APIC is A2's
