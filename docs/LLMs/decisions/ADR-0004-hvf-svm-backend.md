@@ -15,6 +15,8 @@
     - Mitigation A gates on the microcode revision (§4.13).
   - The reviewer's re-check of revision 5 accepted §3.2.2 by name: platform enablement, not a workaround. Its nits are
     applied.
+  - After the re-check, facts from the control plane's #17 audit (§12): current QEMU and UTM don't read
+    `kern.hv_support` (§2), and no named client needs A2 (§5). No design change.
   - Rulings, conditions and the finding-to-section maps are in §12.
   - Next: the ADR is accepted after the A1 candidate boot.
 - Date: 2026-12-07 (revision 5: 2026-12-08)
@@ -79,11 +81,17 @@ A real Intel Mac whose CPU has VT-x with EPT and unrestricted guest (every Intel
    `VZErrorInvalidVirtualMachineConfiguration` otherwise, in the app's process, before the VZ XPC service starts (A0c
    Q1). So with 0 no VZ guest can start at all. macOS reads it at boot too: `remoted` decides once per process whether
    to set up its virtual-machine device from it (§3.2.1). libvirt's HVF probe reads it, and Docker's user docs name it
-   as the check; RyzenHV's author found QEMU builds and Parallels refusing without it (NATIVE.md). UTM's QEMU
-   backend reports "Virtualisation is not supported" until it reads 1 (RyzenHV issue 4,
-   OverlordDev/ryzen-hypervisor.framework#4, resolved by setting it).
-   Hypervisor.framework itself never reads it, and current QEMU master calls `hv_vm_create` directly
-   (`target/i386/hvf/hvf.c`, verified by a direct fetch of QEMU master on 2026-12-07).
+   as the check; RyzenHV's author found QEMU builds and Parallels refusing without it (NATIVE.md).
+   Hypervisor.framework itself never reads it, and neither do current QEMU and UTM (the control plane's #17 audit,
+   C12, re-checked by the Lead at the audit's commits):
+   - No file in QEMU master mentions `hv_support`. `target/i386/hvf/hvf.c` reads only `machdep.tsc.frequency` and
+     `hw.busfrequency` (lines 188-207) and calls `hv_vm_create(HV_VM_DEFAULT)` directly (line 244; qemu/qemu@1774f22).
+   - UTM hard-codes hypervisor support on macOS: `jb_has_hypervisor()` returns true (utmapp/UTM@3d4b8d8
+     `Services/UTMJailbreak.m:253-255`).
+   - In RyzenHV issue 4 (OverlordDev/ryzen-hypervisor.framework#4), UTM's QEMU backend said "Virtualisation is not
+     supported" until RyzenHV's native mode was on. That mode registers the traps as well as setting the sysctl, so
+     the refusal most likely came from `hv_vm_create` failing without traps (inferred). Revision 4 read the issue as
+     a sysctl check; revision 5 corrects that.
 2. **Unmodified Hypervisor.framework works** for clients that pass AppleHV's policy (§4.12): VM/vCPU lifecycle,
    memory map/unmap/protect, address spaces, register/VMCS/MSR access, run and run-until with deadlines, interrupts
    from other threads, TSC sync, PIO notifiers, VMCS shadowing (thread trap 8), and with `HV_VM_ACCEL_APIC` the
@@ -183,7 +191,7 @@ strict `probe()` of §4.2.
   client to (§2 item 1); **Virtualization.framework refuses every configuration while it is 0** (A0c Q1), so Docker
   Desktop's and UTM's VZ backends can't start either; and **`remoted`**, a KeepAlive LaunchDaemon, reads it once per
   process at boot (§3.2.1). libvirt's probe reads it and Docker's user docs name the check; RyzenHV's author reports
-  QEMU builds and Parallels refusing without it.
+  QEMU builds and Parallels refusing without it. Current QEMU and UTM's QEMU backend don't read it (§2 item 1).
 - There is no KPI, boot-arg or sysctl write path for it (`CTLFLAG_RD`).
 - Who writes it in 25G241. Only two places:
   - `kernel_bootstrap()`, where `hv_support_init()` is inlined (`osfmk/kern/startup.c` line 785 per the dSYM; the
@@ -1036,6 +1044,17 @@ the VMCS-shadowing gap (thread trap 8, §4.3): it decides how to close it, and t
 then. A2 has its own candidate boot and tests (VirtualBox NEM with spaces and APIC if a client uses it; a
 framework-level test of every `hv_vm_lapic_*`/`ioapic_*`/`atpic_*` call).
 
+**No named client needs A2** (the control plane's #17 audit, C12/C13, 2026-12-07).
+- QEMU master creates `HV_VM_DEFAULT` VMs, runs `hv_vcpu_run_until(HV_DEADLINE_FOREVER)` and emulates the APIC in user
+  space (`target/i386/hvf/hvf.c:83-104, 244, 1031`). Of the APIC features it asks only for TPR shadow and "virtualize
+  APIC accesses", which A1 offers (§4.8). UTM's QEMU backend is that QEMU.
+- VZ uses neither feature (A0 Q7, §4.3).
+
+So A2 is not a phase-2 deliverable, and it may shrink to nothing. It is built when a client that asks for
+`HV_VM_ACCEL_APIC` or VMCS shadowing turns up. VirtualBox NEM is the one to check (§7). amdhv offers its in-kernel APIC
+only behind a boot-arg, so its author's VirtualBox report doesn't settle it. The parity gaps don't shrink with it: a
+real Mac's AppleHV has both features, so the matrix rows and issues (§8) stay open until A2 closes them.
+
 ## 6. Reuse and provenance
 
 amdhv (MIT, © 2026 Illia Haidai, @627b9f1; ported from RyzenHV @99627c6, same notice; §3.3). The licence audit is
@@ -1427,7 +1446,8 @@ read only) before using it:
 ### Field reports (the #15 survey's read of r/Ryzentosh, 2026-12-07, after CPU#6 merged)
 
 Evidence and one test, no design change:
-- §2 item 1: UTM's QEMU backend refuses while `kern.hv_support` is 0 (RyzenHV issue 4, read by the Lead).
+- §2 item 1: UTM's QEMU backend refuses while `kern.hv_support` is 0 (RyzenHV issue 4, read by the Lead). Corrected
+  in revision 5: RyzenHV's native mode fixed issue 4, and current UTM and QEMU don't read the sysctl (§2 item 1).
 - §2 item 5: the guests must also run at usable speed, so T15 is new. It compares against KVM on the same machine, and
   CPU-bound work must be within 10% of KVM.
 - §2: Parallels on 25G241 needs RyzenHV's shim, `amfi_get_out_of_my_way` and build-locked patches. AMFI off breaks
@@ -1495,6 +1515,18 @@ Nits and where they are applied:
 - §4.7: the check-then-pin race and its bound. §8: our pins can make another process's `mlock` fail.
 - §4.13: a stepping missing from the table means unsupported; the level is checked on every CPU; VERW uses the memory
   operand; the GPL facts get a PROVENANCE row (§6). The AGESA mapping is marked unverified in §8.
+
+### The #17 assumption audit (Orchestrator, 2026-12-08, after the re-check): facts only
+
+The Orchestrator forwarded the control plane's #17 audit (`docs/Research/assumptions-2026-12/cpu.md`,
+ownback/Ryzentosh#19) and asked for its items 4, 6 and 7 in this PR. The Lead re-checked the QEMU, UTM and ryzen_smu
+sources at the audit's commits, and RyzenHV issue 4. There is no design change, and the re-check above doesn't cover
+these edits:
+- §2 item 1 and §3.2: current QEMU and UTM don't read `kern.hv_support` (C12). Revision 4's reading of RyzenHV issue 4
+  as a sysctl check is corrected. The publish is still required for VZ (A0c Q1) and `remoted` (§3.2.1).
+- §5: no named client needs A2 (C12, C13). A2 is built when a client needs it, and the parity gaps stay open.
+- Outside this ADR: the SMU mailbox triples and SMN access (PHASE2-PLAN), and F-0004's answer for the ~112 W ceiling
+  (the X3D voltage cap, C5).
 
 Models: design by claude-opus-5-5/max (Lead); RE by claude-opus-5-5/high (reverse-engineer ×2) and by the Lead (the
 §3.2.1 evidence, the CPUID dump, revision 2's and 3's 25G241 facts); web facts by claude-haiku-5-5/medium

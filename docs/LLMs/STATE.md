@@ -5,8 +5,8 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
 
 ## Phase
 **Phase 2.**
-- CPU#8 (ADR-0004 revision 5) passed its Fable re-check (approve with nits, applied) and is ready for the
-  Orchestrator to merge.
+- CPU#8 (ADR-0004 revision 5) passed its Fable re-check (approve with nits, applied). It also carries the #17
+  audit's facts (items 4, 6, 7) and is ready for the Orchestrator to merge.
 - CPU#9 (ADR-0002 revision 2) is in its first Fable review.
 - Then the B1 host side, tests first, by an implementer subagent at Opus 5.5/high.
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
@@ -56,6 +56,15 @@ ADR-0004 revision 5, at the Orchestrator's request:
   - the pin race;
   - the `mlock` side effect;
   - the TSA stepping, per-CPU check, VERW form and PROVENANCE row.
+- **The #17 assumption audit, items 4, 6 and 7** (Orchestrator, 2026-12-08, after the re-check; facts only, no design
+  change, so not re-reviewed):
+  - item 4: the SMU triples are confirmed in {msg, rsp, args} order. PHASE2-PLAN already had the right labels and
+    this repo's STATE never listed them; the swapped labels were in the control plane's notes, and #15 lists the
+    values in DrogaBox's {msg, arg, rsp} order. SMN goes through 0x60/0x64, as on mainline Linux.
+  - item 6: F-0004 answered. The ~112 W ceiling is the stock X3D voltage cap; macOS isn't missing PPT.
+  - item 7: no named client needs A2 (ADR-0004 §5, PHASE2-PLAN). Also corrected: current QEMU and UTM don't read
+    `kern.hv_support` (ADR-0004 §2 item 1 and §12, F-0002). Re-checked against qemu@1774f22, UTM@3d4b8d8, amkillam
+    `smu.c` and RyzenHV issue 4, which native mode (traps plus sysctl) fixed.
 - CPU#8 is marked ready; the Orchestrator merges.
 
 ## In flight: CPU#9 (branch `research/14-adr0002-cst`, from main 123e7da, docs only)
@@ -94,7 +103,7 @@ ADR-0004 revision 5, at the Orchestrator's request:
 - `machdep.cpu.signature` 0xA60F12 (19h/61h stepping 2); `machdep.cpu.microcode_version` 186 (AMD_Vanilla constant).
 
 ## Next steps
-1. CPU#8: done (re-check passed, nits applied, ready).
+1. CPU#8: done (re-check passed, nits applied, #17 items 4/6/7 folded in, ready).
 2. ADR-0002 revision (CPU#9, written). Folds in:
    - the `_CST` path above;
    - the firmware facts (C1 FFH MWAIT 0, C2 SystemIO 0x414 18 µs, C3 0x415 350 µs, `_CSD` HW_ALL, no `_OSC`/`_PDC`,
@@ -123,7 +132,10 @@ ADR-0004 revision 5, at the Orchestrator's request:
 
 ## Key facts (details in the RE notes and ADRs)
 - **Virtualization.framework refuses every configuration while `kern.hv_support` is 0**, so publishing it is required
-  for VZ, Docker (VZ) and UTM. QEMU master doesn't read it.
+  for VZ, Docker (VZ) and UTM's Apple backend. QEMU master and UTM's QEMU backend don't read it (UTM hard-codes
+  support on macOS).
+- No named client needs A2 (in-kernel APIC, VMCS shadowing); it waits for one (VirtualBox NEM is the one to check).
+- F-0004: the ~112 W all-core ceiling is the stock X3D voltage cap (V-Cache CCD at ~1.0 V), not a missing PPT.
 - AppleHV lives in the System KC; `AppleHVClient` doesn't exist; the traps are the whole interface.
 - **EPT pmaps are unusable on AMD** (INVEPT from `pmap_flush_tlbs`, even on `pmap_destroy` → #UD). The SVM backend keeps
   its own NPT and pins guest memory (wired, within xnu's global wire limit; A3 tracks pageable memory).

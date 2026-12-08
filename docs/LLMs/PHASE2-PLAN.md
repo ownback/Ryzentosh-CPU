@@ -9,7 +9,7 @@ Brief: the Root Orchestrator, 2026-12-07 (owner decision: publish 0.1, then CPU 
 |---|---|---|
 | Apple interface | `pmKextRegister` (exported, `kpi.unsupported`, version 102). The layout is in public xnu and matches the 25G241 binary | `hv_set_traps`/`hv_set_callbacks` (exported, `kpi.private`). The trap ABI is private (known from AppleHV symbols and RyzenHV) |
 | Private pieces needed | Read `pmDispatch` before registering (it must be NULL) | Write `hv_support_available` (not exported), and suppress AppleHV |
-| Code size | Small: an idle routine plus state selection; CPPC later | Large: port of amdhv's core (a native-only RyzenHV rewrite that already wires traps 0–13), then the in-kernel APIC and VMCS shadowing (A2) |
+| Code size | Small: an idle routine plus state selection; CPPC later | Large: port of amdhv's core (a native-only RyzenHV rewrite that already wires traps 0–13), then, only if a client needs them, the in-kernel APIC and VMCS shadowing (A2) |
 | Blockers | `_CST` and the C1-only vs all-states numbers from Linux (bridge 0008) | SVM enabled in BIOS? (bridge 0008), Hypervisor/Virtualization.framework RE |
 | Benefit | Every boot: idle power (the owner's power goal), heat and noise | When VMs run: HVF clients, UTM, Docker via VZ |
 | Measurable exit | Package idle W against Linux, no regression in P1–P8 or boost | A1: `kern.hv_support: 1`, the HVF sample, UTM/QEMU-HVF, a VZ Linux guest, Docker Desktop (VZ) |
@@ -46,8 +46,10 @@ A's hardest targets (Virtualization.framework, UTM) need RE that nobody has done
   - It refuses unknown messages from a per-client allow-list, and RyzentoshGPU calls it.
   - No public AMD document gives the Zen 4 mailbox addresses, so they must be confirmed on this CPU before any code uses them.
     - SMCAMDProcessor-personal @c214eed (the Droga fork) has a Zen 4 triple, 0x3B10590/94/98. It is a placeholder: its own log calls it unverified (`AMDRyzenCPUPowerManagement.cpp:655-656`).
-    - DrogaBox/ryzenstatus-utils @ba44362 (`SMCAMDProcessor_Source/AMDRyzenCPUPowerManagement/AMDRyzenCPUPowerManagement.cpp:2199-2239`; a BSD-3 folder in a GPL-3 repo, so study-only) maps family 19h model 61h (Raphael) to the Matisse/Vermeer triples it credits to ryzen_smu's `smu.c` and ZenMaster: RSMU message 0x3B10524, argument 0x3B10A40, response 0x3B10570; MP1 message 0x3B10530, argument 0x3B109C4, response 0x3B1057C. Its AM5 message IDs include PM-table version 0x05, base 0x04 and transfer 0x03. Unverified on Zen 4.
-    - The bridge reads that confirm them are a bridge task for the Orchestrator, owner-approved if it loads a module.
+    - DrogaBox/ryzenstatus-utils @ba44362 (`SMCAMDProcessor_Source/AMDRyzenCPUPowerManagement/AMDRyzenCPUPowerManagement.cpp:2199-2239`; a BSD-3 folder in a GPL-3 repo, so study-only) maps family 19h model 61h (Raphael) to the Matisse/Vermeer triples it credits to ryzen_smu's `smu.c` and ZenMaster: RSMU message 0x3B10524, argument 0x3B10A40, response 0x3B10570; MP1 message 0x3B10530, argument 0x3B109C4, response 0x3B1057C. Its AM5 message IDs include PM-table version 0x05, base 0x04 and transfer 0x03.
+    - **Values and labels confirmed** by the control plane's #17 assumption audit (2026-12-07, C1, `docs/Research/assumptions-2026-12/cpu.md`). Four code bases agree, in {message, response, argument} order: RSMU 0x3B10524 / 0x3B10570 / 0x3B10A40, MP1 0x3B10530 / 0x3B1057C / 0x3B109C4. They are ryzen_smu (leogx9r's tree and amkillam's fork, @d2983668 `smu.c:413-415, 529-531`, read by the Lead), ZenStates-Core, RyzenAdj (MP1 only) and DrogaBox above. amkillam's 18 Raphael PM-table versions show the addresses work on Zen 4 in practice. ryzen_smu, ZenStates-Core and RyzenAdj are GPL or LGPL, so facts only.
+    - **SMN access** uses the PCI 0:0.0 index/data pair 0x60/0x64, as mainline Linux (`amd_smn_read`) and illumos do. Other tools use 0xB8/0xBC or 0xC4/0xC8. A shared index register needs one lock across every SMN user, the GPU kext included, and the single owner provides it.
+    - Bridge 0008 Part C still confirms the mailbox on this CPU before any SMU code ships.
 
 ## Track A: hypervisor (research now, code after B1)
 
@@ -74,7 +76,10 @@ A's hardest targets (Virtualization.framework, UTM) need RE that nobody has done
   - It enforces AppleHV's client policy.
   - The core starts from **amdhv @627b9f1** (MIT, RyzenHV's notice; a native-only rewrite of RyzenHV with traps 0–13, `run_until` deadlines, derived capability words and 23 host tests; ADR-0004 §3.3). The license-auditor pass is done: OK with conditions (SPDX + notice per file, PROVENANCE rows, Apple-derived tables re-derived; one open upstream question). Files are copied only with those, and reviewed against apple-driver-quality.md. Its boot-args, run-time eviction of AppleHV, IOKit sleep path with a polling wait, and pin-at-map are not taken.
 - **A1 also carries** address spaces, PIO notifiers and MSI (all traps but the in-kernel APIC family and VMCS shadowing). VZ's imports and QEMU's `hv_vm_create(HV_VM_DEFAULT)` use neither of those two, so every exit below is A1's (ADR-0004 §4.3).
-- **A2:** the in-kernel APIC and VMCS shadowing. Every Tahoe-capable Mac has both, so they are parity gaps (matrix rows and issues), but no exit target here needs them. A2's tests use our own HVF client, plus any third-party client that turns out to use them.
+- **A2:** the in-kernel APIC and VMCS shadowing. Every Tahoe-capable Mac has both, so they are parity gaps (matrix rows and issues).
+  - No named client needs them (the #17 audit, C12/C13; ADR-0004 §5). QEMU master, and with it UTM's QEMU backend, creates `HV_VM_DEFAULT` VMs, runs `run_until(HV_DEADLINE_FOREVER)` and emulates the APIC in user space. VZ uses neither feature (A0 Q7).
+  - So A2 is not a phase-2 deliverable, and it may shrink to nothing. It is built when a client that asks for `HV_VM_ACCEL_APIC` or VMCS shadowing turns up; VirtualBox NEM is the one to check. Its tests would use our own HVF client plus that client.
+  - The parity gaps stay open as matrix rows and issues until then.
 - **Exit (A1):**
   1. `kern.hv_support: 1` from boot.
   2. Apple's HVF sample (`hv_vm_create`/`hv_vcpu_run`) passes.
@@ -89,7 +94,8 @@ A's hardest targets (Virtualization.framework, UTM) need RE that nobody has done
 ## Bridge tasks
 - **0008 (Linux, Omarchy):** `tools/bridge/inbox/0008-cpu-pm-and-svm-ground-truth.md` in the control plane.
   - Part A (read-only): SVM state (VM_CR.SVMDIS), CPU flags (ARAT, CPPC, SVM features), amd-pstate and CPPC per CPU (prefcore ranking, CCD map), power MSRs, `_CST`/`_CPC`/`_PSD` from acpidump, cpuidle states, idle W with all C-states.
-  - Part B (owner yes): idle W with C1 only (= macOS today), a vector-load PPT check, the per-CCD 1T clock.
+  - Part B (owner yes): idle W with C1 only (= macOS today), a vector-load PPT check, the per-CCD 1T clock. Since the #17 audit, the PPT check confirms F-0004's answer rather than searching for one.
+  - Part C (approved under the owner's Linux grant, read and query only): the SMU mailbox check.
 
 ## First candidate
 **B1 (C-states)**, after bridge 0008 returns `_CST` and the C1-only vs all-states numbers, and after ADR-0002, its review, the implementation with host tests, and a Fable review. The first deliverable after this plan is B0, which needs no EFI change. A0 (RE) runs alongside it.

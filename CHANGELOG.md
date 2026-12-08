@@ -14,8 +14,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
 - ADR-0002 (draft, waits for bridge 0008): CPU idle states through `pmKextRegister`, choosing from the firmware's
   `_CST` and honouring drivers' latency limits.
 - ADR-0004 adds a speed test (T15, against Linux KVM on the same machine) and user reports from r/Ryzentosh. On AMD,
-  Parallels needs AMFI off, which breaks DRM, and the native path avoids that. UTM's QEMU backend checks
-  `kern.hv_support`.
+  Parallels needs AMFI off, which breaks DRM, and the native path avoids that.
 - FINDINGS F-0003 corrected: what trulyspinach's power-management kext writes (HWCR bit 30 at start, bit 25 only from
   its boost switch) and that none of its idle variants is enabled in its checked-in build.
 - ADR-0004 revision 5, in review:
@@ -29,6 +28,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   - The TSA mitigation (VERW before guest entry) now depends on the CPU's microcode patch level, because Zen 3 and
     Zen 4 never report the VERW_CLEAR bit.
   - PHASE2-PLAN's A1 bullet now matches the ADR.
+  - Corrected: current QEMU and UTM don't read `kern.hv_support`. Virtualization.framework does, so VZ guests, Docker
+    Desktop and UTM's Apple backend still need it.
+  - No named client needs the in-kernel APIC or VMCS shadowing (A2). A2 is built when one does; the parity gaps stay
+    open until then.
+- PHASE2-PLAN: the SMU mailbox addresses are confirmed by four code bases, and SMN access goes through the 0x60/0x64
+  pair, as on Linux.
+- FINDINGS F-0004: the ~112 W all-core ceiling is the 7900X3D's stock voltage cap, so macOS isn't missing a power
+  limit.
 
 ### Added
 - **RyzentoshCPU.kext v0.1** (ADR-0001), AMD family 19h: CPU die temperature (`TCXc`, sp78, from Tctl, as on
