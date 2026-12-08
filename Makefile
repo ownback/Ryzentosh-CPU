@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: MIT
 # RyzentoshCPU build. `make test` runs anywhere with a C++17 compiler (host unit tests of the pure model code).
 # Everything else needs macOS with the Command Line Tools (kernel headers) and, for `symbols`, the pinned KDK.
-# Nothing here loads a kext or writes outside build/.
+# Nothing here loads a kext or writes outside build/, except `pins`, which rewrites src/model/KernelPins25G241.h.
+# `pins` regenerates the build check's shape pins and PM layout facts from the pinned KDK kernel and its DWARF
+# (tools/kshape/gen_pins.py, needs llvm-objdump, llvm-dwarfdump and llvm-nm); `shapes-check` regenerates them into
+# build/ and diffs against the committed header. SHAPES_KERNEL and SHAPES_DWARF override the KDK paths. Neither is
+# part of `make test` or CI.
 
 CXX      ?= clang++
 BUILD    := build
@@ -20,7 +24,7 @@ WARN   := -Wall -Wextra -Werror -Wshadow
 STRICT := $(WARN) -Wconversion -Wsign-conversion -fno-exceptions -fno-rtti -Wframe-larger-than=1024
 STD    := -std=gnu++17
 
-.PHONY: all test kext symbols kclink analyze pcheck package clean
+.PHONY: all test kext symbols kclink analyze pcheck package clean pins shapes-check
 all: test kext
 
 $(BUILD):
@@ -110,6 +114,20 @@ symbols: $(KEXT)
 	tools/kext/fetch-deps.sh $(BUILD)/deps
 	tools/kext/check_symbols.sh $(KEXT) "$(KDK)" $(BUILD)/deps
 	tools/kext/check_symbols.sh $(PLUGIN) "$(KDK)" $(BUILD)/deps
+
+# The build check's pins (ADR-0002 §5.3): from the KDK kernel's code and DWARF; offsets, lengths, digests and layout
+# numbers only. The same input gives byte-identical output.
+PYTHON        ?= python3
+SHAPES_KERNEL ?= $(KDK)/System/Library/Kernels/kernel
+SHAPES_DWARF  ?= $(SHAPES_KERNEL).dSYM/Contents/Resources/DWARF/kernel
+PINS_HDR      := src/model/KernelPins25G241.h
+GEN_PINS       = $(PYTHON) -I tools/kshape/gen_pins.py --kernel "$(SHAPES_KERNEL)" --dwarf "$(SHAPES_DWARF)"
+pins:
+	$(GEN_PINS) --out $(PINS_HDR)
+shapes-check: | $(BUILD)
+	$(GEN_PINS) --out $(BUILD)/KernelPins25G241.h
+	diff -u $(PINS_HDR) $(BUILD)/KernelPins25G241.h
+	@echo "shapes-check: $(PINS_HDR) matches the kernel"
 
 # OpenCore's own linker on a copy of the boot KC: Lilu, VirtualSMC, RyzentoshCPU and the PlugIn; then the PlugIn alone
 # (local only).

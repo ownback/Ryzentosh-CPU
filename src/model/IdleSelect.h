@@ -21,8 +21,7 @@
 #include <stdint.h>
 
 #include "CStateTable.h"
-
-#define RCPU_HOT_INLINE inline __attribute__((always_inline))
+#include "HotPath.h"
 
 namespace RyzentoshCPUModel {
 
@@ -118,5 +117,3 @@ RCPU_HOT_INLINE void recordWake(Predictor &p, uint32_t s, uint64_t idleNs, const
 }
 
 } // namespace RyzentoshCPUModel
-
-#undef RCPU_HOT_INLINE
