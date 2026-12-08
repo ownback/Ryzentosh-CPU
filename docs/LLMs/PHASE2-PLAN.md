@@ -62,7 +62,15 @@ A's hardest targets (Virtualization.framework, UTM) need RE that nobody has done
   - Its personality takes IOMatchCategory "AppleHV" on IOResources above AppleHV's score 0, so AppleHV never starts. No eviction at run time.
   - It registers task/thread traps and callbacks once at start.
   - SVM is enabled lazily per CPU at the first VM, and disabled with the last one.
-  - `hv_support_available` = 1 as the last step of `start()`, once every CPU passes the SVM probe. The address is the one Apple's exported `hv_get_support()` reads (its 12 bytes decoded, bounds-checked against `__DATA,__common`), and the store is guarded so it can only land before the root mount (ADR-0004 §3.2, §3.2.1). No Lilu. Otherwise the boot runs without it, with a fault log. The ADR records this private write.
+  - `hv_support_available` = 1 as the last step of `start()`, once the SVM probe has passed and every registration has succeeded (ADR-0004 §3.2, §3.2.1). The ADR records this private write.
+    - **The address** is the one Apple's exported `hv_get_support()` reads. Its whole body is matched byte for byte against the pinned build's shape, the address is bounds-checked against `__DATA,__common`, and the value is read back through both `hv_get_support()` and the `kern.hv_support` OID. No Lilu.
+    - **The store** is a single write, guarded so it can only land before the root mount.
+    - **Deviation from this plan's first wording**, "through the resolved symbol (Lilu), never by decoding code" (CPU#3). ADR-0004 §3.2.2 says why decoding is better here (no Lilu dependency, no TooLate case). It also says why this isn't the forks' workaround: an exact shape match on the pinned build, section bounds, and a single write.
+    - **Fail closed.** On any shape or bounds mismatch, for example on a new macOS build:
+      - nothing is written and `kern.hv_support` stays 0;
+      - one fault line is logged;
+      - the rest of RyzentoshCPU keeps working.
+      - ADR-0004 T16 tests this.
   - It enforces AppleHV's client policy.
   - The core starts from **amdhv @627b9f1** (MIT, RyzenHV's notice; a native-only rewrite of RyzenHV with traps 0–13, `run_until` deadlines, derived capability words and 23 host tests; ADR-0004 §3.3). The license-auditor pass is done: OK with conditions (SPDX + notice per file, PROVENANCE rows, Apple-derived tables re-derived; one open upstream question). Files are copied only with those, and reviewed against apple-driver-quality.md. Its boot-args, run-time eviction of AppleHV, IOKit sleep path with a polling wait, and pin-at-map are not taken.
 - **A1 also carries** address spaces, PIO notifiers and MSI (all traps but the in-kernel APIC family and VMCS shadowing). VZ's imports and QEMU's `hv_vm_create(HV_VM_DEFAULT)` use neither of those two, so every exit below is A1's (ADR-0004 §4.3).

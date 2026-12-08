@@ -18,6 +18,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   `kern.hv_support`.
 - FINDINGS F-0003 corrected: what trulyspinach's power-management kext writes (HWCR bit 30 at start, bit 25 only from
   its boost switch) and that none of its idle variants is enabled in its checked-in build.
+- ADR-0004 revision 5, in review:
+  - Finding `kern.hv_support`'s variable through Apple's `hv_get_support()` is now recorded as a deviation from the
+    phase 2 plan's first wording, with the reasons (§3.2.2).
+  - The publish fails closed: on a code-shape or address-bounds mismatch, for example on a new macOS build, nothing is
+    written, `kern.hv_support` stays 0, one fault line is logged, and the rest of the kext keeps working. Test T16
+    covers it. The value is also read back through the sysctl itself.
+  - Pinned guest memory is now checked against xnu's own global wire limit (`vm.global_user_wire_limit`) instead of a
+    budget of the backend's own.
+  - The TSA mitigation (VERW before guest entry) now depends on the CPU's microcode patch level, because Zen 3 and
+    Zen 4 never report the VERW_CLEAR bit.
+  - PHASE2-PLAN's A1 bullet now matches the ADR.
 
 ### Added
 - **RyzentoshCPU.kext v0.1** (ADR-0001), AMD family 19h: CPU die temperature (`TCXc`, sp78, from Tctl, as on
