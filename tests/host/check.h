@@ -13,16 +13,18 @@ inline int failures = 0;
 inline int passes = 0;
 using TestFn = void (*)();
 struct Registry {
-	static constexpr int kMax = 128;
+	static constexpr int kMax = 512;
 	const char *names[kMax];
 	TestFn fns[kMax];
 	int count = 0;
+	int dropped = 0;   // registrations beyond kMax; main() fails the run if any
 	static Registry &get() { static Registry r; return r; }
 };
 struct Register {
 	Register(const char *name, TestFn fn) {
 		auto &r = Registry::get();
 		if (r.count < Registry::kMax) { r.names[r.count] = name; r.fns[r.count] = fn; r.count++; }
+		else { r.dropped++; }
 	}
 };
 } // namespace check
