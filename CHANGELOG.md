@@ -13,11 +13,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   amdhv (MIT, read only).
 - ADR-0002 (draft, waits for bridge 0008): CPU idle states through `pmKextRegister`, choosing from the firmware's
   `_CST` and honouring drivers' latency limits.
+- ADR-0002 revision 2, in review:
+  - When the CPU object has no `_CST`, it is read from the firmware's ACPI0007 processor device whose `_UID` matches
+    the CPU's `processor-id`. With no usable `_CST` anywhere, nothing is registered.
+  - Records the BIOS 4005 facts: C1 FFH MWAIT, C2 and C3 SystemIO 0x414/0x415, 1/18/350 µs.
+  - No P_BLK path and no SSDT change.
 - ADR-0004 adds a speed test (T15, against Linux KVM on the same machine) and user reports from r/Ryzentosh. On AMD,
   Parallels needs AMFI off, which breaks DRM, and the native path avoids that.
 - FINDINGS F-0003 corrected: what trulyspinach's power-management kext writes (HWCR bit 30 at start, bit 25 only from
   its boost switch) and that none of its idle variants is enabled in its checked-in build.
-- ADR-0004 revision 5, in review:
+- ADR-0004 revision 5:
   - Finding `kern.hv_support`'s variable through Apple's `hv_get_support()` is now recorded as a deviation from the
     phase 2 plan's first wording, with the reasons (§3.2.2).
   - The publish fails closed: on a code-shape or address-bounds mismatch, for example on a new macOS build, nothing is

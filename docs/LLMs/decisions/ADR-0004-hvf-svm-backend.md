@@ -502,8 +502,9 @@ file is copied:
    and KVM, which amdhv's comments cite.
 3. The Apple-derived tables (`vmcs/VmcsFields.def`, `memory/HvSlots.hpp`, `svm/HvMsrs.hpp`) are re-derived in our
    tree from the SDK header and A0's tables, not copied.
-4. Open: amdhv's committer (nofendian17) has no copyright line of their own. Asking upstream is an outward-facing
-   step, so it needs the Orchestrator's approval.
+4. Closed (Orchestrator, 2026-12-08): no upstream issue. amdhv's committer (nofendian17) has no copyright line of
+   their own, and the MIT grant in the repository's LICENSE covers its contents. PROVENANCE's planned amdhv row
+   records this.
 
 **Not taken from amdhv.** Each item has its replacement in this ADR:
 - The boot-args (`amdhv_enable_svm`, `amdhv_hv`, `amdhv_hv_sysctl`, `amdhv_apic`, `amdhv_tpr_shadow`,

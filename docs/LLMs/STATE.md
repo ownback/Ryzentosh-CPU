@@ -1,12 +1,11 @@
 # STATE: Ryzentosh-CPU
 
 Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5 / max while designing), branch
-`research/14-adr0004-deviation` (issue ownback/Ryzentosh#14).
+`research/14-adr0002-cst` (issue ownback/Ryzentosh#14).
 
 ## Phase
 **Phase 2.**
-- CPU#8 (ADR-0004 revision 5) passed its Fable re-check (approve with nits, applied). It also carries the #17
-  audit's facts (items 4, 6, 7) and is ready for the Orchestrator to merge.
+- CPU#8 (ADR-0004 revision 5) is merged.
 - CPU#9 (ADR-0002 revision 2) is in its first Fable review.
 - Then the B1 host side, tests first, by an implementer subagent at Opus 5.5/high.
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
@@ -21,53 +20,17 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
   A1 base after a licence audit), ADR-0002 draft, A0b/A0c RE notes, the prior-art note, `tools/pcheck/cpuidump`.
 - **CPU#7** (123e7da, 2026-12-08): the #15 field reports (ADR-0004 §2/§7/§12, F-0002) and **T15** (speed against
   Linux KVM on the same machine; CPU-bound within 10%).
+- **CPU#8** (5854592, 2026-12-08 01:42Z): ADR-0004 revision 5.
+  - §3.2.2 "Deviation from PHASE2-PLAN": decode plus bounds instead of the plan's "resolved symbol (Lilu)".
+  - Fail closed (condition 6, T16) and the read-back through the `kern.hv_support` OID (`sysctlbyname` is KPI).
+  - O15: xnu's mlock preflight on each pin, with pageable memory (A3) as the parity target. D is accepted for a late
+    `start()`; T1 tallies those boots, and more than 1 in 10 goes back to the Orchestrator.
+  - The TSA microcode gate (MSR 0x8B ≥ 0x0A60120A).
+  - Fable re-check: approve with nits, "Ruling on §3.2.2: accepted".
+  - Then the #17 audit's facts: the SMU triples and SMN through 0x60/0x64, F-0004 answered (the X3D voltage cap), A2
+    only on demand, and current QEMU and UTM don't read `kern.hv_support`.
 
-## In flight: CPU#8 (branch `research/14-adr0004-deviation`, from main 123e7da, docs only)
-ADR-0004 revision 5, at the Orchestrator's request:
-- **§3.2.2 "Deviation from PHASE2-PLAN".** The plan first said "resolved symbol (Lilu), never by decoding code".
-  - Why decode plus bounds wins here: no Lilu dependency, no TooLate case.
-  - Why it isn't the forks' workaround: an exact shape match on the pinned build, section bounds, a single write, an
-    ordering proof.
-  - PHASE2-PLAN's A1 bullet now points to it.
-- **Fail closed** (condition 6, **T16** with three test-only builds: shape, bounds, guard): nothing is written,
-  `kern.hv_support` stays 0, one fault line, everything else keeps working. Host tests for every refusal path.
-- **OID read-back.** `sysctlbyname` *is* KPI (kpi.libkern, an alias of `kernel_sysctlbyname`; xnu
-  `config/Libkern.exports`). So steps 2 and 4 also read `kern.hv_support` through its OID. My pre-compaction note
-  that it isn't exported was wrong; it never reached a doc or the Orchestrator.
-- **O15 answered by the Orchestrator** (2026-12-08):
-  - (a) Each pin runs xnu's own global mlock check: `vm_page_wire_count` (kpi.private) + request ≤
-    `vm.global_user_wire_limit` (read through `sysctlbyname`). No budget of our own. §8 names pageable memory (A3)
-    as the real parity target.
-    - Evidence: xnu limits only user wiring ("Wiring on behalf of the kernel never fails", `vm_map_wire_count_add`).
-    - `munlock(2)` can undo a task charge.
-    - AppleHV wires nothing: it imports `hv_ept_pmap_create`/`vm_map_create`/`mach_vm_remap`/`vm_fault`.
-  - (b) D accepted for a late `start()`. T1 tallies such boots; more than 1 in 10 goes back to the Orchestrator.
-- **C9 (TSA):** mitigation A gates on the microcode patch level (MSR 0x8B, ≥ 0x0A60120A for 19h/61h/2).
-  `machdep.cpu.microcode_version` = 186 is AMD_Vanilla's constant (`_cpuid_set_generic_info` patch), not the patch
-  level.
-- **Fable re-check (claude-fable-5-2/high, on cf92e57): approve with nits. "Ruling on §3.2.2: accepted"**, platform
-  enablement, not a workaround. Its nits are applied in the follow-up commit:
-  - a symbol-table walk is rejected too;
-  - the read-back isn't a distinction;
-  - RyzenHV's daemon runs at boot, not "after login" (also fixed in F-0002);
-  - amdhv's toggle and un-publish;
-  - more host refusal paths;
-  - kclink proves the Libkern link;
-  - the pin race;
-  - the `mlock` side effect;
-  - the TSA stepping, per-CPU check, VERW form and PROVENANCE row.
-- **The #17 assumption audit, items 4, 6 and 7** (Orchestrator, 2026-12-08, after the re-check; facts only, no design
-  change, so not re-reviewed):
-  - item 4: the SMU triples are confirmed in {msg, rsp, args} order. PHASE2-PLAN already had the right labels and
-    this repo's STATE never listed them; the swapped labels were in the control plane's notes, and #15 lists the
-    values in DrogaBox's {msg, arg, rsp} order. SMN goes through 0x60/0x64, as on mainline Linux.
-  - item 6: F-0004 answered. The ~112 W ceiling is the stock X3D voltage cap; macOS isn't missing PPT.
-  - item 7: no named client needs A2 (ADR-0004 §5, PHASE2-PLAN). Also corrected: current QEMU and UTM don't read
-    `kern.hv_support` (ADR-0004 §2 item 1 and §12, F-0002). Re-checked against qemu@1774f22, UTM@3d4b8d8, amkillam
-    `smu.c` and RyzenHV issue 4, which native mode (traps plus sysctl) fixed.
-- CPU#8 is marked ready; the Orchestrator merges.
-
-## In flight: CPU#9 (branch `research/14-adr0002-cst`, from main 123e7da, docs only)
+## In flight: CPU#9 (branch `research/14-adr0002-cst`, docs only; main merged in at 6876cb6)
 - ADR-0002 revision 2:
   - `_CST` lookup option (a): provider `_CST`, then the ACPI0007 device with `_UID` == `processor-id`, then HLT;
     nothing registered if no CPU has one;
@@ -76,8 +39,11 @@ ADR-0004 revision 5, at the Orchestrator's request:
   - no P_BLK and no SSDT change (§5.8);
   - alternatives G and H;
   - host test H4.
-- Committed without switching this worktree (plumbing), so the working tree of the CPU#8 branch still shows ADR-0002
-  as modified. Drop that copy after CPU#8 merges. STATE and CHANGELOG lines for it follow after CPU#8 merges.
+- Also in this PR:
+  - ADR-0004 §3.3 item 4 is closed: no upstream issue for amdhv, per the Orchestrator;
+  - PROVENANCE gets a planned amdhv row with the note it asked for;
+  - STATE and CHANGELOG record CPU#8's merge.
+- This worktree is now on the CPU#9 branch. The merged CPU#8 branch stays on the remote.
 - Next: the first Fable review → fix → mark ready.
 
 ## Orchestrator decisions this session (2026-12-08)
@@ -89,7 +55,11 @@ ADR-0004 revision 5, at the Orchestrator's request:
 - **ACPI#3 (PblkAddress) doesn't block B1.** B1 never reads P_BLK. The Orchestrator stages ACPI#3 in its own
   candidate boot, never together with B1.
 - amdhv upstream: no issue needed. The MIT LICENSE covers every file: SPDX + the Illia Haidai notice + one PROVENANCE
-  row per file.
+  row per file. PROVENANCE notes "committer nofendian17; no separate copyright line; covered by the repository
+  LICENSE" (CPU#9).
+- 01:43Z: an Orchestrator message sent after CPU#8's merge repeated its first O15(a) wording ("xnu's own wire limits
+  apply", from 2026-12-07). Its revised ruling (mlock preflight on each pin) is in its own STATE and in the merged
+  ADR, so the revised ruling stands. I flagged this back to it.
 - SMU reads: control plane bridge 0008 Part C (results in `outbox/0008-cpu-pm-svm/`).
 - B1 candidate: tell the Orchestrator when ready; it stages under efi-lock and schedules the boot.
 
@@ -103,7 +73,7 @@ ADR-0004 revision 5, at the Orchestrator's request:
 - `machdep.cpu.signature` 0xA60F12 (19h/61h stepping 2); `machdep.cpu.microcode_version` 186 (AMD_Vanilla constant).
 
 ## Next steps
-1. CPU#8: done (re-check passed, nits applied, #17 items 4/6/7 folded in, ready).
+1. CPU#8: merged (5854592).
 2. ADR-0002 revision (CPU#9, written). Folds in:
    - the `_CST` path above;
    - the firmware facts (C1 FFH MWAIT 0, C2 SystemIO 0x414 18 µs, C3 0x415 350 µs, `_CSD` HW_ALL, no `_OSC`/`_PDC`,
