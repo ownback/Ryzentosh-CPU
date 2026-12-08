@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 ownback and the Ryzentosh contributors.
+//
+// H2: the idle-state choice as a pure function (ADR-0002 §5.5, §5.6).
+
+#include <cstring>
+
+#include "check.h"
+#include "../../src/model/IdleSelect.h"
+
+using namespace RyzentoshCPUModel;
+
+namespace {
+constexpr uint64_t kUs = 1000;
+constexpr uint64_t kXnuDelayUnset = 0xFFFFFFFFFFFFFFFFULL;   // xnu's DELAY_UNSET, independent of the header
+
+// The BIOS 4005 table after the parser (§3.7): C1 MWAIT 1 µs, C2 port 18 µs, C3 port 350 µs.
+constexpr CStateTable kBench {{{1, CStateMethod::Mwait, 0, 1, 0},
+                               {2, CStateMethod::Port, 0x414, 18, 0},
+                               {3, CStateMethod::Port, 0x415, 350, 0}},
+                              3};
+
+struct Bench {
+	IdleState s[kMaxCStates];
+	uint32_t n;
+	Predictor p;
+	Bench() {
+		std::memset(this, 0, sizeof *this);
+		n = buildIdleStates(kBench, s);
+	}
+	uint32_t pick(uint64_t budget, uint64_t limit = kLimitNone, uint8_t maxType = 3) const {
+		return selectState(s, n, budget, limit, p, maxType);
+	}
+};
+} // namespace
+
+TEST(idle_build_states) {
+	Bench b;
+	CHECK_EQ(b.n, 3u);
+	CHECK_EQ(b.s[0].acpiType, 1);
+	CHECK_EQ(b.s[0].exitLatencyNs, 1 * kUs);
+	CHECK_EQ(b.s[0].residencyNs, 2 * kUs);
+	CHECK_EQ(b.s[1].exitLatencyNs, 18 * kUs);
+	CHECK_EQ(b.s[1].residencyNs, 36 * kUs);
+	CHECK_EQ(b.s[2].acpiType, 3);
+	CHECK_EQ(b.s[2].exitLatencyNs, 350 * kUs);
+	CHECK_EQ(b.s[2].residencyNs, 700 * kUs);
+	// The largest _CST latency doesn't overflow.
+	CStateTable big {{{2, CStateMethod::Port, 0x414, 0xFFFFFFFFu, 0}}, 1};
+	IdleState s[kMaxCStates];
+	CHECK_EQ(buildIdleStates(big, s), 1u);
+	CHECK_EQ(s[0].exitLatencyNs, 0xFFFFFFFFULL * kUs);
+	CHECK_EQ(s[0].residencyNs, 2 * 0xFFFFFFFFULL * kUs);
+	// A count beyond the array is clamped.
+	big.count = 99;
+	CHECK_EQ(buildIdleStates(big, s), kMaxCStates);
+}
+
+TEST(idle_budget) {
+	CHECK_EQ(idleBudgetNs(0, 12345), kLimitNone);     // no timer armed
+	CHECK_EQ(idleBudgetNs(100, 200), 0u);             // in the past
+	CHECK_EQ(idleBudgetNs(200, 200), 0u);             // now
+	CHECK_EQ(idleBudgetNs(1000, 400), 600u);          // in the future
+	CHECK_EQ(idleBudgetNs(kLimitNone, 0), kLimitNone - 0);
+}
+
+TEST(idle_limit) {
+	CHECK_EQ(effectiveLimitNs(0xFFFFFFFFu, 0xFFFFFFFFu), kLimitNone);
+	CHECK_EQ(effectiveLimitNs(kXnuDelayUnset, kXnuDelayUnset), kLimitNone);
+	CHECK_EQ(effectiveLimitNs(0xFFFFFFFFu, kXnuDelayUnset), kLimitNone);
+	CHECK_EQ(effectiveLimitNs(kXnuDelayUnset, 30 * kUs), 30 * kUs);
+	CHECK_EQ(effectiveLimitNs(20 * kUs, 0xFFFFFFFFu), 20 * kUs);
+	CHECK_EQ(effectiveLimitNs(50 * kUs, 30 * kUs), 30 * kUs);
+	CHECK_EQ(effectiveLimitNs(30 * kUs, 50 * kUs), 30 * kUs);
+	CHECK_EQ(effectiveLimitNs(0, 50 * kUs), 0u);
+	// 0xFFFFFFFE is a real (if long) limit.
+	CHECK_EQ(effectiveLimitNs(0xFFFFFFFEu, kXnuDelayUnset), 0xFFFFFFFEu);
+	// The initial value is "none", the same as both setters unset.
+	CHECK_EQ(kInitialLimitNs, kLimitNone);
+}
+
+TEST(idle_select_by_limit) {
+	Bench b;
+	CHECK_EQ(b.pick(kLimitNone, kInitialLimitNs), 2u);   // nothing set: C3
+	CHECK_EQ(b.pick(kLimitNone, 500), 0u);                // below C1's 1 µs: C1 all the same
+	CHECK_EQ(b.pick(kLimitNone, 0), 0u);
+	CHECK_EQ(b.pick(kLimitNone, 20 * kUs), 1u);           // C2, not C3
+	CHECK_EQ(b.pick(kLimitNone, 18 * kUs), 1u);           // at the exit latency: allowed
+	CHECK_EQ(b.pick(kLimitNone, 18 * kUs - 1), 0u);
+	CHECK_EQ(b.pick(kLimitNone, 350 * kUs), 2u);
+	CHECK_EQ(b.pick(kLimitNone, 350 * kUs - 1), 1u);
+	CHECK_EQ(b.pick(kLimitNone, effectiveLimitNs(0xFFFFFFFFu, kXnuDelayUnset)), 2u);
+}
+
+TEST(idle_select_by_budget) {
+	Bench b;
+	CHECK_EQ(b.pick(0), 0u);                // the timer is due: C1 all the same
+	CHECK_EQ(b.pick(1), 0u);
+	CHECK_EQ(b.pick(36 * kUs - 1), 0u);
+	CHECK_EQ(b.pick(36 * kUs), 1u);         // C2's target residency
+	CHECK_EQ(b.pick(700 * kUs - 1), 1u);
+	CHECK_EQ(b.pick(700 * kUs), 2u);        // C3's target residency
+	CHECK_EQ(b.pick(kLimitNone), 2u);
+	CHECK_EQ(b.pick(idleBudgetNs(0, 5)), 2u);
+	// Budget and limit together: the stricter wins.
+	CHECK_EQ(b.pick(700 * kUs, 20 * kUs), 1u);
+	CHECK_EQ(b.pick(40 * kUs, kLimitNone), 1u);
+}
+
+TEST(idle_select_single_state) {
+	Bench b;
+	b.n = 1;
+	CHECK_EQ(b.pick(kLimitNone), 0u);
+	CHECK_EQ(b.pick(0, 0), 0u);
+	// No states at all: index 0, which the caller never uses with an empty table.
+	CHECK_EQ(selectState(b.s, 0, kLimitNone, kLimitNone, b.p, 3), 0u);
+}
+
+TEST(idle_select_bm_rerun) {
+	Bench b;
+	CHECK_EQ(b.pick(kLimitNone, kLimitNone, 3), 2u);
+	CHECK_EQ(b.pick(kLimitNone, kLimitNone, 2), 1u);   // BM_STS was set: over types 1 and 2 only
+	CHECK_EQ(b.pick(kLimitNone, kLimitNone, 1), 0u);
+	CHECK_EQ(b.pick(20 * kUs, kLimitNone, 2), 0u);     // the re-run still honours the budget
+}
+
+TEST(idle_predictor_steps_down) {
+	Bench b;
+	b.p.early[2] = 3;
+	b.p.hit[2] = 2;
+	CHECK_EQ(b.pick(kLimitNone), 1u);
+	// And on again while the next one is early too.
+	b.p.early[1] = 1;
+	CHECK_EQ(b.pick(kLimitNone), 0u);
+	// Never below C1, whatever its counters say.
+	b.p.early[0] = 50;
+	CHECK_EQ(b.pick(kLimitNone), 0u);
+}
+
+TEST(idle_predictor_equal_does_not_step) {
+	Bench b;
+	b.p.early[2] = 5;
+	b.p.hit[2] = 5;
+	CHECK_EQ(b.pick(kLimitNone), 2u);
+	b.p.hit[2] = 6;
+	CHECK_EQ(b.pick(kLimitNone), 2u);
+	// An early C2 doesn't matter when C3 is the pick and isn't early.
+	b.p.early[1] = 9;
+	CHECK_EQ(b.pick(kLimitNone), 2u);
+}
+
+TEST(idle_predictor_with_bm_rerun) {
+	Bench b;
+	b.p.early[1] = 2;
+	CHECK_EQ(b.pick(kLimitNone, kLimitNone, 2), 0u);
+}
+
+TEST(idle_predictor_skips_ineligible_types) {
+	// A firmware whose type-3 state is faster than its type-2 one. In the type-2 re-run, stepping down from the
+	// type-2 state skips the type-3 state.
+	IdleState s[3] = {{1, 1 * kUs, 2 * kUs}, {3, 10 * kUs, 20 * kUs}, {2, 20 * kUs, 40 * kUs}};
+	Predictor p;
+	std::memset(&p, 0, sizeof p);
+	CHECK_EQ(selectState(s, 3, kLimitNone, kLimitNone, p, 2), 2u);
+	p.early[2] = 1;
+	CHECK_EQ(selectState(s, 3, kLimitNone, kLimitNone, p, 2), 0u);
+	CHECK_EQ(selectState(s, 3, kLimitNone, kLimitNone, p, 3), 1u);
+}
+
+TEST(idle_record_wake) {
+	Bench b;
+	recordWake(b.p, 2, 700 * kUs - 1, b.s);   // below C3's residency: early
+	CHECK_EQ(b.p.early[2], 1);
+	CHECK_EQ(b.p.hit[2], 0);
+	recordWake(b.p, 2, 700 * kUs, b.s);       // at it: a hit
+	CHECK_EQ(b.p.hit[2], 1);
+	recordWake(b.p, 0, 0, b.s);               // a C1 woken at once: early
+	CHECK_EQ(b.p.early[0], 1);
+	CHECK_EQ(b.p.wakes, 3);
+	// Out of range: ignored.
+	recordWake(b.p, kMaxCStates, 0, b.s);
+	CHECK_EQ(b.p.wakes, 3);
+}
+
+TEST(idle_predictor_halving) {
+	Bench b;
+	for (uint32_t i = 0; i < 31; i++)
+		recordWake(b.p, 2, kLimitNone, b.s);
+	CHECK_EQ(b.p.hit[2], 31);
+	CHECK_EQ(b.p.wakes, 31);
+	b.p.early[1] = 7;
+	recordWake(b.p, 2, kLimitNone, b.s);      // the 32nd wake
+	CHECK_EQ(b.p.hit[2], 16);
+	CHECK_EQ(b.p.early[1], 3);
+	CHECK_EQ(b.p.wakes, 0);
+}
+
+TEST(idle_predictor_bounded) {
+	Bench b;
+	uint32_t maxSeen = 0;
+	for (uint32_t i = 0; i < 10000; i++) {
+		uint32_t s = i % 3;
+		uint64_t d = (i % 7 == 0) ? 0 : kLimitNone;
+		recordWake(b.p, s, d, b.s);
+		for (uint32_t k = 0; k < kMaxCStates; k++) {
+			if (b.p.hit[k] > maxSeen) maxSeen = b.p.hit[k];
+			if (b.p.early[k] > maxSeen) maxSeen = b.p.early[k];
+		}
+		CHECK(b.p.wakes < 32);
+	}
+	CHECK(maxSeen < 64);
+	CHECK(maxSeen >= 16);   // the counters do fill up: about 11 wakes per state per window, mostly hits
+	// A single state woken every time is the worst case.
+	Bench c;
+	for (uint32_t i = 0; i < 10000; i++)
+		recordWake(c.p, 1, 0, c.s);
+	CHECK(c.p.early[1] < 64);
+	CHECK(c.p.early[1] >= 31);
+	c.p = Predictor {};
+	uint32_t peak = 0;
+	for (uint32_t i = 0; i < 10000; i++) {
+		recordWake(c.p, 1, 0, c.s);
+		if (c.p.early[1] > peak) peak = c.p.early[1];
+	}
+	CHECK_EQ(peak, 62u);   // halved to 31 every window: 31 + 31 seen; the 32nd wake reaches 63 and halves at once
+}
+
+TEST(idle_predictor_saturates) {
+	// A counter can't reach the limit through recordWake alone; the guard keeps a corrupted one from wrapping.
+	Bench b;
+	b.p.hit[1] = 0xFFFF;
+	b.p.early[1] = 0xFFFF;
+	recordWake(b.p, 1, kLimitNone, b.s);
+	CHECK_EQ(b.p.hit[1], 0xFFFF);
+	recordWake(b.p, 1, 0, b.s);
+	CHECK_EQ(b.p.early[1], 0xFFFF);
+}
