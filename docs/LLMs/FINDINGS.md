@@ -187,10 +187,10 @@ The parity-way replacements (to be decided in ADR-0004):
     `rhv_enable_svm=1 rhv_allow_users=1 amfi_get_out_of_my_way=0x1` and per-app patches that "only match build 57613".
   - Turning AMFI off breaks DRM playback (Netflix); turning it back on loses the hypervisor. A native backend with
     AMFI on keeps both.
-  - RyzenHV issue 4: UTM's QEMU backend said "Virtualisation is not supported" until RyzenHV's native mode was on.
-    Corrected 2026-12-08: native mode registers the traps as well as setting `kern.hv_support`, and neither UTM nor
-    QEMU master reads the sysctl (UTM hard-codes hypervisor support on macOS; the #17 audit, C12, re-checked by the
-    Lead). The refusal most likely came from `hv_vm_create` failing without the traps.
+  - RyzenHV issue 4: UTM said "Virtualisation is not supported" until both RyzenHV switches were on, native mode
+    (`rhv_hv=1`) and the separate sysctl write (`rhv_hv_sysctl=1`). Refined 2026-12-08: UTM's new-VM wizard enables
+    "Virtualize" only if `VZVirtualMachine.isSupported`, which reads `kern.hv_support` (A0c Q1), so UTM depends on it
+    through VZ. QEMU itself doesn't read the sysctl (ADR-0004 §2 item 1).
 - **Later design (2026-12-07):** ADR-0004 replaces two items above. The address is found by decoding Apple's exported
   `hv_get_support()`, with a bounds check and a root-mount guard, not through a symbol (§3.2). VZ needs none of the
   missing traps (§4.3). A1 still implements address spaces, PIO notifiers and MSI, and the in-kernel APIC is A2's

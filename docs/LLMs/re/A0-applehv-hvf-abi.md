@@ -269,6 +269,10 @@ vm_alloc / create fail                            -> HV_ERROR (cold path vm_free
 - **OPEN (QEMU, public source, not fetched):** `target/i386/hvf` is expected to check `kern.hv_support` via sysctl,
   use `hv_vm_create(HV_VM_DEFAULT)`, `hv_vcpu_create(HV_VCPU_DEFAULT)`, `hv_vcpu_run_until(HV_DEADLINE_FOREVER)`
   (or `hv_vcpu_run`), the `hv_vmx_*` VMCS APIs and `hv_vcpu_read/write_fpstate`. Verify before relying on it.
+  **Answered (2026-12-08; the control plane's #17 audit, C12, re-checked):** QEMU master doesn't read
+  `kern.hv_support`. It uses `hv_vm_create(HV_VM_DEFAULT)`, `hv_vcpu_create(…, HV_VCPU_DEFAULT)`,
+  `hv_vcpu_run_until(HV_DEADLINE_FOREVER)`, `hv_vmx_read_capability` and the fpstate calls (qemu@1774f22
+  `target/i386/hvf/hvf.c`, `accel/hvf/hvf-accel-ops.c`, `x86hvf.c`; ADR-0004 §2 item 1).
 
 ## Q8. hv_ept_pmap_create and NPT (E1, E2, E6)
 
@@ -316,6 +320,8 @@ Differs or lacks:
 
 Why VZ/UTM likely fail on 26.7.1 (hypothesis, not tested): VZ needs run_until with exact control defaults, the TPR
 shadow and correct cap words; UTM/QEMU needs `kern.hv_support` (only RyzenHV's hack sets it). Confirm with bench logs.
+**Answered for the sysctl (2026-12-08):** QEMU doesn't read it. UTM's new-VM wizard does, through
+`VZVirtualMachine.isSupported` (ADR-0004 §2 item 1).
 
 ## Open questions (next checks)
 

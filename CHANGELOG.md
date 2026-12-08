@@ -13,11 +13,31 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   amdhv (MIT, read only).
 - ADR-0002 (draft, waits for bridge 0008): CPU idle states through `pmKextRegister`, choosing from the firmware's
   `_CST` and honouring drivers' latency limits.
+- ADR-0002 revision 2:
+  - When the CPU object has no `_CST`, it is read from the firmware's ACPI0007 processor device whose `_UID` matches
+    the CPU's `processor-id`. With no usable `_CST` anywhere, nothing is registered.
+  - Records the BIOS 4005 facts: C1 FFH MWAIT, C2 and C3 SystemIO 0x414/0x415, 1/18/350 µs.
+  - No P_BLK path and no SSDT change.
+- ADR-0002 revision 3 (the Fable re-check approved it with nits, which are applied):
+  - The idle tables are keyed by xnu's CPU number (the provider's `processor-number`) and checked against each CPU's
+    APIC ID. AppleACPICPU's `IOCPUNumber` is only its start order.
+  - `pmDispatch` is read by decoding the exported `pmCPUControl`, without Lilu. Registration fails closed: on a
+    code-shape mismatch (for example a new macOS build) or any failed check, the kernel's `hlt` idle stays and one
+    fault line is logged. Test C7 covers it.
+  - The CPU and ACPI device lists are joined only after those devices have finished matching, so the result doesn't
+    depend on the order in which they appear. Nothing else in the machine is waited for.
+  - The idle PlugIn stays loaded for the whole boot.
+  - Type-3 states use the FADT's PM1 status port for the bus-master check. BM_RLD is not written.
+  - The missing timer-deadline and real-time hooks are recorded as a parity gap, measured by a new timer-lateness test
+    (C8) and closed in a follow-up step (B1.1).
+  - New tests: gate refusals, the FADT reader, a build audit of the idle path, a dry-run candidate (C0), a panic in
+    C3, audio and wake-heavy load, and numeric pass marks for idle power and residency.
+  - PHASE2-PLAN's B1 bullet now matches the ADR.
 - ADR-0004 adds a speed test (T15, against Linux KVM on the same machine) and user reports from r/Ryzentosh. On AMD,
   Parallels needs AMFI off, which breaks DRM, and the native path avoids that.
 - FINDINGS F-0003 corrected: what trulyspinach's power-management kext writes (HWCR bit 30 at start, bit 25 only from
   its boost switch) and that none of its idle variants is enabled in its checked-in build.
-- ADR-0004 revision 5, in review:
+- ADR-0004 revision 5:
   - Finding `kern.hv_support`'s variable through Apple's `hv_get_support()` is now recorded as a deviation from the
     phase 2 plan's first wording, with the reasons (§3.2.2).
   - The publish fails closed: on a code-shape or address-bounds mismatch, for example on a new macOS build, nothing is
@@ -28,12 +48,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   - The TSA mitigation (VERW before guest entry) now depends on the CPU's microcode patch level, because Zen 3 and
     Zen 4 never report the VERW_CLEAR bit.
   - PHASE2-PLAN's A1 bullet now matches the ADR.
-  - Corrected: current QEMU and UTM don't read `kern.hv_support`. Virtualization.framework does, so VZ guests, Docker
-    Desktop and UTM's Apple backend still need it.
-  - No named client needs the in-kernel APIC or VMCS shadowing (A2). A2 is built when one does; the parity gaps stay
-    open until then.
+  - QEMU doesn't read `kern.hv_support`. UTM reads it through Virtualization.framework (its new-VM wizard), so VZ
+    guests, Docker Desktop and UTM need it.
+  - No named client needs the in-kernel APIC or VMCS shadowing (A2). A2 is still owed under the parity rule. It
+    lands in phase 2, last in track A, and A1 may ship first.
 - PHASE2-PLAN: the SMU mailbox addresses are confirmed by four code bases, and SMN access goes through the 0x60/0x64
   pair, as on Linux.
+- PROVENANCE: the planned amdhv row lists every contributor from the full history. The repository LICENSE covers
+  all of them, so no upstream issue is opened.
 - FINDINGS F-0004: the ~112 W all-core ceiling is the 7900X3D's stock voltage cap, so macOS isn't missing a power
   limit.
 
