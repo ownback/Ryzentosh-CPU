@@ -3,7 +3,16 @@
 Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: research → alpha → beta → stable.
 
 ## [Unreleased]
-### Documentation (phase 2 design, no code yet)
+### Added (phase 2: B1 idle states, in progress; not in any build yet)
+- The host-tested core of B1 (ADR-0002):
+  - a reader for the firmware's `_CST` idle-state list that keeps only the states this CPU can enter (no ARAT: C1
+    only; MWAIT unusable: C1 by HLT);
+  - a FADT reader for the bus-master check of C3, which refuses firmware that expects an SMI handshake (CST_CNT);
+  - the choice of idle state on each idle entry, from the time to the next timer, the drivers' latency limits and a
+    small per-CPU predictor of early wake-ups.
+  - 49 new host tests (86 in all).
+
+### Documentation (phase 2 design)
 - ADR-0004 (proposed, revision 4, approved by the Fable review with its fixes applied): Hypervisor.framework on AMD
   SVM, a `RyzentoshCPUHV` PlugIn on Apple's `hv_set_traps`/`hv_set_callbacks` path that holds AppleHV's match category
   and, from its own `start()`, publishes `kern.hv_support` at the address Apple's exported `hv_get_support()` reads

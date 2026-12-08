@@ -1,14 +1,15 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5 / max while designing), branch
-`research/14-adr0002-cst` (issue ownback/Ryzentosh#14).
+Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5; max while designing, the
+implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14).
 
 ## Phase
-**Phase 2.**
-- CPU#8 (ADR-0004 revision 5) is merged.
-- CPU#9 (ADR-0002 revision 3, plus the ADR-0004 delta fixes and the Orchestrator's rulings): the Fable re-check
-  approved with nits, and they are applied. It is ready for the Orchestrator's merge.
-- Then the B1 host side, tests first, by an implementer subagent at Opus 5.5/high.
+**Phase 2, B1 implementation.**
+- CPU#9 (ADR-0002 revision 3) is merged (689f28e). Main is merged into the feature branch (fd94dee).
+- B1 host model, part 1 is committed (088a69d): the `_CST` parser and CPU drops, the FADT reader, the idle choice and
+  predictor (H1, H2, H6 and the H5 drop cases), written tests first. 86 host tests.
+- Next: part 2 (shape pins and the decode helper, the CPU join H4, the gate runner H5, the layout constants H3), then
+  part 3 (the kext glue), the bench build, a Fable code review, and the C0 dry-run candidate to the Orchestrator.
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
 
 ## Merged
@@ -29,71 +30,45 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
   - The TSA microcode gate (MSR 0x8B ≥ 0x0A60120A).
   - Fable re-check: approve with nits, "Ruling on §3.2.2: accepted".
   - Then the #17 audit's facts: the SMU triples and SMN through 0x60/0x64, and F-0004 answered (the X3D voltage
-    cap). Its A2 and UTM wording was corrected by the delta re-check (CPU#9, below).
+    cap). Its A2 and UTM wording was corrected by the delta re-check (CPU#9).
+- **CPU#9** (689f28e, 2026-12-08 03:02Z): ADR-0002 revision 3 and the ADR-0004 delta fixes.
+  - Rev 2 got Fable REQUEST CHANGES: B1, key the tables by `processor-number`, not `IOCPUNumber` (the bench confirmed
+    the mismatch); B2, register the callbacks before the identity gate; should-fix 1–10. Rev 3 answered all of them,
+    and the re-check (claude-fable-5-2/high, on 22e799e) approved with nits, applied in fe448de. ADR-0002 §11 maps
+    each finding to its section.
+  - The delta re-check of the #17 edits (REQUEST CHANGES, wording only) is applied: A2 stays owed and comes last in
+    track A, UTM reads `kern.hv_support` through VZ, amdhv has more contributors than nofendian17.
+  - Orchestrator on the merge: the PM PlugIn links kpi.private only for `_mh_execute_header` (accepted, since delivery
+    is by OC injection); C0 covers callbacks-only plus the table build.
 
-## In flight: CPU#9 (branch `research/14-adr0002-cst`, docs only; main merged in at 6876cb6)
-- ADR-0002 revision 2:
-  - `_CST` lookup option (a): provider `_CST`, then the ACPI0007 device with `_UID` == `processor-id`, then HLT;
-    nothing registered if no CPU has one;
-  - §3.5 corrected (PRxx are SSDT-CPUR `Processor ()` objects);
-  - §3.7 firmware facts;
-  - no P_BLK and no SSDT change (§5.8);
-  - alternatives G and H;
-  - host test H4.
-- Also in this PR:
-  - ADR-0004 §3.3 item 4 is closed: no upstream issue for amdhv, per the Orchestrator;
-  - PROVENANCE gets a planned amdhv row with the note it asked for;
-  - STATE and CHANGELOG record CPU#8's merge.
-- This worktree is now on the CPU#9 branch. The merged CPU#8 branch stays on the remote.
-- **Delta re-check of the #17 edits** (claude-fable-5-2/high, on 06d13dd + 241bbad): REQUEST CHANGES, wording only.
-  The §3.2 rulings stand. The fixes are applied here (ADR-0004 §12 has the list):
-  - "A2 may shrink to nothing" broke the parity rule. A2 now comes last in track A and is still owed, and the phase
-    is the Orchestrator's call (O18).
-  - UTM reads `kern.hv_support` through VZ: its new-VM wizard asks `VZVirtualMachine.isSupported`. RyzenHV's
-    sysctl write is a separate switch.
-  - amdhv has more contributors than nofendian17 (bluefield-creator's SVM commits are in files A1 would copy).
-  - Nits: the PROVENANCE intro, the A0 note's answers, PM tables 14 not 18.
-- **ADR-0002 rev 2 review** (claude-fable-5-2/high): REQUEST CHANGES.
-  - B1 (blocking): `IOCPUNumber` is AppleACPICPU's start-order counter, not xnu's CPU number. Key the tables by the
-    provider's `processor-number`, cross-checked against `ml_get_apicid`. The bench confirms the mismatch (below).
-  - B2 (blocking): gate 6 needs GetLCPU, which exists only after `pmKextRegister` fills the callbacks. Register the
-    callbacks first (NULL table), run the gate, then register the table.
-  - Should-fix 1–10:
-    - decode `pmCPUControl` instead of using Lilu (Orchestrator asked: (a) decode, (b) keep Lilu);
-    - a fail-closed build check plus a T16-like test;
-    - an order-independent `_CST` join;
-    - the deadline/urgency/RT hooks as recorded parity gaps plus a timer-latency test;
-    - type-3 BM_RLD and FADT reading;
-    - the `MachineIdle` defaults;
-    - the predictor (GPL study-only);
-    - the PHASE2-PLAN deviations (PlugIn, `rtcPop`, C1 MWAIT);
-    - lifecycle;
-    - tests.
-  - Plus nits.
-- **ADR-0002 revision 3** (written 2026-12-08, all review 1 findings; §11 maps each to its section):
-  - tables keyed by `processor-number`, with a `processor-lapic` == `ml_get_apicid` cross-check;
-  - `pmKextRegister(102, NULL, &callbacks)` first, then the identity gate, then the table;
-  - `pmDispatch` by decoding `pmCPUControl`, re-read just before registering;
-  - a fail-closed build check: whole-function shapes of `pmKextRegister`, `pmCPUControl` and `setPop` (which pins
-    the `rtcPop` offsets), plus test C7;
-  - the join runs on one kernel thread, once the root nub has finished matching and the processor and ACPI0007
-    nubs are quiet;
-  - the FADT through `getACPITableData`, BM_RLD not written, and the predictor constants;
-  - the parity gap (deadline, urgency and RT hooks) recorded, measured by C8 and closed in B1.1;
-  - §5.9 lists the PHASE2-PLAN deviations, and the PHASE2-PLAN B1 bullet now matches;
-  - the PlugIn never unloads: the worker blocks without bound, a registered table can't be withdrawn, and no
-    linked KPI joins a kernel thread. kpi.private is linked only for `_mh_execute_header`, as in ADR-0004;
-  - tests H5–H7, C0 (dry run), C7–C10 and numeric marks.
-- **Re-check** (claude-fable-5-2/high, on 22e799e): APPROVE WITH NITS. Six should-fix items and 13 nits, all text or
-  test plan. Verified and applied (ADR-0002 §11 has the map):
-  - `IOResources` sits under the root nub (bench), so the wait now covers only the processor and ACPI0007 nubs;
-  - `_mh_execute_header` is only in kpi.private;
-  - C0 runs through §5.3 step 10;
-  - the build check also matches `GetLCPU` and `initComplete`;
-  - a non-zero `CST_CNT` is a refusal;
-  - there are per-CPU counters;
-  - OverlordDev is added to the amdhv contributors.
-- Next: mark CPU#9 ready, then the B1 host side.
+## In flight: B1 implementation (branch `feature/14-b1-cstates`, from fe448de; main merged at fd94dee)
+- **Part 1** (088a69d; implementer claude-opus-5-5/high, reviewed by the Lead): pure model code in `src/model`,
+  written tests first.
+  - `AcpiObject.h`: a non-owning view of an evaluated ACPI object. The kext adapter builds it from the OSObject tree.
+  - `CStateTable.*`: `parseCst` (ADR-0002 §5.2 step 4) with a per-entry report; `applyCpuIdleCaps` (§5.3 steps 7–8);
+    `hasDeepState` (gate 9).
+  - `Fadt.*`: `readFadt` over the whole table (§5.2 step 5). Refuses when the table is unreadable or CST_CNT ≠ 0;
+    returns the type-3 drop with its reason.
+  - `IdleSelect.h`: MachineIdle's hot path, header-only and always inlined: the latency limit, the budget from
+    `rtcPop`, the choice and the predictor (§5.5).
+  - Tests: `test_cst.cpp` (20), `test_fadt.cpp` (14), `test_idle.cpp` (15); 86 tests and 10627 checks with g++ and
+    clang++ under ASan/UBSan. The freestanding `-mkernel -fapple-kext` compile has no undefined symbols at -O2 and
+    -Os (the kext builds at -O2) and no static initializers. `--analyze` is clean.
+  - PROVENANCE: a "studied, not copied" row for Linux processor_idle.c, cstate.c and teo.c.
+  - Choices beyond the ADR's text, for the implementation note in part 2:
+    - a HALT entry's address is stored as 0, so two HALT C1s are duplicates;
+    - after the MWAIT→HALT fallback, a HALT state equal to an earlier one is dropped;
+    - an MWAIT hint beyond 32 bits is unusable (it doesn't fit EAX);
+    - a present PM1b block that isn't SystemIO, or is above 0xFFFF, also drops type 3;
+    - the predictor's step-down skips states above `maxType`;
+    - `readFadt` only reports the type-3 drop; the per-CPU pipeline (part 2) applies it before gate 9.
+- **Part 2** (next): `ShapePin` (our own SHA-256 with the NIST vectors, the masked-shape matcher, `ripTarget`, the
+  bounds check of ADR-0004 §3.2 condition 3), the pin generator and the 25G241 pins; `CpuJoin` (H4); the gate runner
+  over an abstract platform (H5), with a C0 variant; the x86_lcpu layout constants (H3); the ADR-0002 implementation
+  note (hashed shapes, the choices above); a PROVENANCE row for the xnu pmCPU.h layout facts.
+- **Part 3**: the kext glue. The RyzentoshCPUPM PlugIn, its kernel thread, the IOKit/ACPI adapters, MachineIdle's
+  MONITOR/MWAIT, port and HLT entry, the sysctl and properties, the unload refusal; Makefile targets (symbols,
+  kclink, the H7 audit) and the C0/C7 builds.
 
 ## Orchestrator decisions this session (2026-12-08)
 - **ADR-0002 `_CST`: option (a), generic.** Lookup order:
@@ -135,19 +110,12 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
 - `machdep.cpu.signature` 0xA60F12 (19h/61h stepping 2); `machdep.cpu.microcode_version` 186 (AMD_Vanilla constant).
 
 ## Next steps
-1. CPU#8: merged (5854592).
-2. ADR-0002 revision 3 (CPU#9, written): the Fable re-check, its fixes, then mark CPU#9 ready.
-3. **Switch to implementation** (tell the Orchestrator): the B1 host side by an implementer subagent
-   (claude-opus-5-5/high), tests first (ADR-0002 §8 H1–H7).
-   - `_CST` parser fixtures from the BIOS 4005 package, and the FADT reader;
-   - state choice, latency limits and the predictor;
-   - the gates and the fail-closed build check, with the decode helper shared with ADR-0004 §3.2;
-   - the `processor-number`/`processor-lapic` join against the bench table.
-
-   Then bench build, review, the C0 dry-run candidate via the Orchestrator (artifact path + sha256), then the
-   registering candidate.
-4. A1 code only after B1 has passed its candidate boot (one EFI change at a time).
-5. Later: B2 (CPPC/EPP), B3 (topology), SMU single owner shared with RyzentoshGPU (iGPU stays in the GPU kext).
+1. B1 part 2, then part 3 (above), each by the implementer (claude-opus-5-5/high), tests first. The Lead reviews
+   and commits.
+2. Bench build (`make kext symbols kclink analyze`, read-only), the Fable code review, then the C0 dry-run candidate
+   to the Orchestrator (artifact path + sha256). The registering candidate follows C0.
+3. A1 code only after B1 has passed its candidate boot (one EFI change at a time).
+4. Later: B2 (CPPC/EPP), B3 (topology), SMU single owner shared with RyzentoshGPU (iGPU stays in the GPU kext).
 
 ## Open questions
 - Is SVM enabled in the BIOS (VM_CR.SVMDIS)? (bridge 0008)
@@ -157,6 +125,8 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
 - The bench's microcode patch level (decides mitigation A; bridge 0008 records it, the backend reads MSR 0x8B).
 - ADR-0004 open items O4, O8, O9, O10, O11, O12, O13, O14, O16, O17.
 - From v0.1: the kext's `os_log` lines don't show in `log show --last boot`.
+- Makefile: `CXX ?= clang++` never applies under GNU make (its built-in `CXX` is g++), so on Linux `make analyze`
+  needs `CXX=clang++`. Harmless on macOS, where `make analyze` runs.
 
 ## Key facts (details in the RE notes and ADRs)
 - **Virtualization.framework refuses every configuration while `kern.hv_support` is 0**, so publishing it is required
@@ -191,7 +161,7 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
   (shared cache, codesign, SDK headers; /tmp/a0c removed). Earlier thread: ~19:00Z, 19:07–19:17Z, ~19:40Z.
 
 Models used this phase: claude-opus-5-5/max (Lead, design and ADR revisions), claude-opus-5-5/high
-(reverse-engineer ×2: A0b, A0c; implementer for B1 next), claude-haiku-5-5/medium (web-researcher),
+(reverse-engineer ×2: A0b, A0c; implementer for B1 part 1), claude-haiku-5-5/medium (web-researcher),
 claude-fable-5-2/high (reviewer). Earlier: opus/high Lead, sonnet/medium survey, opus A0.
 
 ## v0.1 record
