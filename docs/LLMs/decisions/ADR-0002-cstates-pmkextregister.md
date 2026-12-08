@@ -1,8 +1,14 @@
 # ADR-0002: B1, CPU idle states through `pmKextRegister`
 
-- Status: **draft**. The kernel side is settled from the 25G241 kernel and KDK. The firmware side (`_CST` contents,
-  ARAT, the Linux idle numbers) waits for bridge 0008. Not reviewed yet; a Fable review follows once 0008 is in.
-- Date: 2026-12-07
+- Status: **draft, revision 2 (2026-12-08), for Fable review.**
+  - The kernel side is settled from the 25G241 kernel and KDK.
+  - The firmware side is now read from the board's own ACPI tables (BIOS 4005, §3.7) and the bench's ACPI plane
+    (§3.5).
+  - The Orchestrator approved where `_CST` is read from (§5.2, option a) and that B1 doesn't depend on Ryzentosh-ACPI#3
+    (§5.8).
+  - Bridge 0008 still owes the Linux idle numbers (the B1 target) and the C-state MSRs (O3, O4). They inform the
+    candidate's pass mark, not the design.
+- Date: 2026-12-07 (revision 2: 2026-12-08)
 - Deciders: Ryzentosh-CPU Lead (claude-opus-5-5/max), Root Orchestrator
 - Plan: [PHASE2-PLAN.md](../PHASE2-PLAN.md) track B, step B1 (the first EFI candidate of phase 2)
 
@@ -12,7 +18,9 @@
   falls back to `hlt` when `pmDispatch` is NULL (F-0003).
 - B0 measured the cost on the bench: **28.3 W package and 48 °C at desktop idle** (F-0004).
 - The firmware describes deeper idle states in ACPI `_CST`, and Linux on the same machine uses them through
-  `acpi_idle`. Bridge 0008 returns the `_CST` contents and the idle W with all states vs C1 only.
+  `acpi_idle`. On this board `_CST` sits on the firmware's processor devices `\_SB.PLTF.C000`–`C017` (§3.7), not on
+  the `PRxx` objects that macOS's CPU driver binds to (§3.5). Bridge 0008 returns the idle W with all states vs C1
+  only.
 - macOS still has the pre-XCPM kext interface for exactly this job: `pmKextRegister`. AppleIntelCPUPowerManagement
   used it on older Macs; XCPM registers its own table through the same `pmDispatch` pointer.
 
@@ -94,8 +102,17 @@ Each kernel wrapper checks its field. With a field NULL, the kernel takes exactl
 
 ### 3.5 CPU nubs
 
-- 24 `AppleACPICPU` nubs (AppleACPIPlatform, `IONameMatch` processor), with `IOCPUNumber` 0–23. Their providers are
-  the `IOACPIPlatformDevice` processor objects PR00–PR17 (ACPI0007).
+- 24 `AppleACPICPU` nubs (AppleACPIPlatform, `IONameMatch` processor), with `IOCPUNumber` 0–23.
+- Their providers are the `IOACPIPlatformDevice` nubs PR00–PR17, the `Processor ()` objects our SSDT-CPUR declares.
+  They contain only `_STA`. AppleACPIPlatform binds `Processor ()` objects, not the firmware's ACPI0007 devices,
+  which is why SSDT-CPUR exists.
+  - Each carries `processor-id`: PR00–PR0B have 0, 2, 4, … 22 and PR0C–PR17 have 1, 3, … 23.
+  - Their IOACPIPlane unit addresses are the APIC IDs: 0–B and 10–1B (bench, read-only, 2026-12-08).
+- The firmware's own processor devices are published too: `\_SB.PLTF` (ACPI0010) has 24 registered
+  `IOACPIPlatformDevice` children C000–C017 (ACPI0007, `_UID` "0"–"23"). Nothing binds to them.
+- `processor-id` and `_UID` name the same thing: the processor UID in the CPU's MADT entry (ACPI 6.5 §5.2.12.2).
+  - A `Processor ()` object matches it through its ProcessorId, a processor device through `_UID`.
+  - So PR01 (`processor-id` 2) is the CPU of C002, not of C001. A match by name index would pair the wrong CPUs.
 - `IOCPUNumber` is xnu's logical CPU number: IOCPU compares `getCPUNumber()` with `master_cpu`
   (`iokit/Kernel/IOCPU.cpp`).
 - X86PlatformPlugin attaches to CPU0 with nothing to manage (empty `CPUCStates`, F-0003). B1 doesn't touch it.
@@ -111,16 +128,41 @@ Each kernel wrapper checks its field. With a field NULL, the kernel takes exactl
   next pop. The TSC is invariant (Fn8000_0007 EDX bit 8).
 - x2APIC isn't advertised on this firmware (leaf 1 ECX bit 21 = 0).
 
+### 3.7 Firmware facts (BIOS 4005, SSDT OEM table ID `AMD CPU`)
+
+Read from the board's ACPI tables by the control plane's assumption check (cpu.md C2, 2026-12-07). The objects sit
+inside `Scope (\_SB.PLTF.C000)` … `C017` and are the same on all 24 CPUs.
+
+| Object | Content |
+|---|---|
+| `_CST` | A static `Name` with 3 states, Power 0 for all: |
+| | C1: FFixedHW, bit width 2 (AMD), bit offset 2 (native C-state beyond HALT), address 0 (MWAIT hint 0x0), latency 1 µs |
+| | C2: SystemIO 0x414, width 8, access size 1, latency 18 µs |
+| | C3: SystemIO 0x415, latency 350 µs |
+| `_LPI` | The same three states with min residency 60/300 µs for C2/C3. Linux ignores `_LPI` on x86 and uses `_CST` (processor_idle.c:856-868, 990-993); so does B1 |
+| `_CSD` | Coordination 0xFE (HW_ALL) over 2 processors: the two SMT siblings share one hardware-coordinated domain, so each logical CPU requests its own state and the hardware resolves the core's |
+| Notify | Only `Notify (C0xx, 0x85)` (CPPC highest performance changed); no 0x81 ("C-states changed") anywhere |
+| `_OSC`/`_PDC` | None in this SSDT. `_CST` is static, so the OS's capability bits can't change it |
+
+- So C1 is MWAIT and the deep states are port reads, as §3.6 predicted from CPUID leaf 5. The FADT/`Processor ()`
+  P_BLK isn't part of this: Linux uses P_BLK only when `_CST` is absent (processor_idle.c:480-483).
+- What actions 1 and 2 (ports 0x414/0x415) select in hardware, CC6 alone or CC6 plus package C6, is in C001_0294/0296
+  (O4). B1 doesn't need it: it uses the states as the firmware describes them.
+
 ## 4. Linux ground truth
 
-### 4.1 From bridge 0008 (pending)
+### 4.1 What bridge 0008 adds
 
-- The `_CST` package of every processor: entry method (FFH/MWAIT hint, SystemIO port, HLT), type, latency, power.
-- Whether `_CST` depends on the capability bits the OS passes in processor `_OSC`/`_PDC`. If it does, macOS may get a
-  different answer than Linux, so B1 logs what it gets on macOS.
-- The cpuidle states, idle W with all states vs C1 only, ARAT in the CPU flags, and MSRs C001_0073 (C-state base
-  address) and C001_0292/0294/0296 (C-state policy and configuration).
-- Any `Notify (PRxx, 0x81)` in the AML (a "C-states changed" event).
+Answered without it, from the firmware tables (§3.7):
+- the `_CST` package of every processor;
+- `_CST` doesn't depend on `_OSC`/`_PDC`;
+- no Notify 0x81.
+
+Still from 0008:
+- the cpuidle states Linux actually uses (predicted: POLL, C1 "ACPI FFH MWAIT 0x0", C2 "ACPI IOPORT 0x414", C3 "ACPI
+  IOPORT 0x415", 1/18/350 µs);
+- idle W with all states vs C1 only, which is the B1 target;
+- MSRs C001_0073 (C-state base address, predicted 0x413) and C001_0292/0294/0296 (C-state policy and configuration).
 
 ### 4.2 How Linux enters the states on Zen (torvalds/linux master, read 2026-12-07)
 
@@ -157,15 +199,27 @@ Each kernel wrapper checks its field. With a field NULL, the kernel takes exactl
 
 - `start()` installs a first-publish notification for `AppleACPICPU` and collects nubs by `IOCPUNumber` until
   `real_ncpus` are present. There are no waits and no timers: each notification adds one CPU.
-- For each CPU, it calls `evaluateObject("_CST")` on the provider `IOACPIPlatformDevice` and parses the result with
-  Linux's rules (§4.2):
+- **Where each CPU's `_CST` comes from** (option a, approved by the Orchestrator on 2026-12-08). For the CPU with
+  `IOCPUNumber` n, whose provider is a `PRxx` nub with `processor-id` p, the first of these that applies:
+  1. `_CST` on the provider itself, if it has one. That is a real Mac's layout, and a future SSDT could add one.
+  2. Otherwise `_CST` on the ACPI0007 device whose `_UID` equals p (§3.5):
+     - the candidates come from IOKit matching on the name "ACPI0007" (the nubs exist from platform start, §3.5);
+     - each candidate's `_UID` comes from `evaluateInteger("_UID")`, or else from its `_UID` string property parsed
+       as a decimal number;
+     - no path is hard-coded, so another firmware's device names work too.
+  3. Otherwise C1 = HLT for that CPU, which is today's behaviour.
+  - Zero or two matching devices count as "no `_CST`" for that CPU, and the log line says which.
+  - On this board every CPU takes step 2, and PR01 reads C002's `_CST`.
+- Then it parses the result with Linux's rules (§4.2):
   - Count first. Then per entry: a Register buffer with one Generic Register descriptor, Type 1–3, Latency (µs) and
     Power (mW).
-  - FFH (space 0x7F) with class "native C-state beyond HALT" (bit offset 2) → MWAIT with the hint in Address.
+  - FFH (space 0x7F) with class "native C-state beyond HALT" (bit offset 2) → MWAIT with the hint in Address. The
+    vendor code in Bit Width (2 = AMD here) isn't checked, as in Linux.
   - SystemIO (space 1) → port read.
   - A C1 entry that can't use MWAIT → HLT.
   - States are sorted by latency, with duplicates and malformed entries dropped (and logged). No more than 8 states.
 - A CPU without a usable `_CST` gets a single state, C1 = HLT, which is today's behaviour.
+- There is no P_BLK path. B1 never reads a `Processor ()` object's PblkAddress or the FADT's P_LVL ports (§5.8).
 - The tables live in wired per-CPU storage, one cache line per CPU, and never change after registration.
 
 ### 5.3 Registration gate
@@ -177,7 +231,8 @@ place.
    resolves `_pmDispatch`. The address must sit inside the kernel's `__DATA,__common` bounds, and the value must read
    NULL. TooLate, Lilu off, or a resolve failure → no registration.
 2. **`machdep.xcpm.mode` is 0** (`sysctlbyname`). This is a public cross-check of the symbol read.
-3. **All `real_ncpus` tables are built.**
+3. **All `real_ncpus` tables are built, and at least one CPU has a usable `_CST`.** With none, nothing is
+   registered: there is nothing to gain over the kernel's `hlt`.
 4. **ARAT** (CPUID 6 EAX bit 2). Without it, every state of type 2 or 3 is dropped. If only C1 is left, the PlugIn
    doesn't register at all: there is nothing to gain over the kernel's `hlt`.
 5. **MONITOR/MWAIT usable** (CPUID 1 ECX bit 3, interrupt-break in CPUID 5 ECX, HWCR bit 9 `MonMwaitDis` clear), if
@@ -216,7 +271,8 @@ Choosing a state:
    - For each state, count how often the last wake-ups came before that state's target residency.
    - If most did, predict from the next shallower state. Linux's `teo` governor is the reference.
    - The counters decay, so a quiet period lets the CPU go deep again.
-4. Pick the deepest allowed state whose target residency (2 × exit latency) is ≤ the predicted idle.
+4. Pick the deepest allowed state whose target residency (2 × exit latency) is ≤ the predicted idle. On this board
+   that is 36 µs for C2 and 700 µs for C3. Like Linux, B1 doesn't use the firmware's `_LPI` residencies (§3.7).
 5. **Type 3 only:** read BM_STS (FADT PM1a/PM1b status, SystemIO port computed at start). If it is set, write 1 to
    clear it and use the deepest allowed type-1/2 state instead. There is no ARB_DIS and no WBINVD (Zen, §4.2).
 
@@ -236,7 +292,8 @@ Entering it:
 
 ### 5.7 Observability
 
-- At start, os_log shows the parsed `_CST` (one line when all CPUs agree), the gate results and the registration.
+- At start, os_log shows the parsed `_CST` with where it came from (the provider, or the matched device's path), one
+  line when all CPUs agree, then the gate results and the registration.
 - A read-only sysctl subtree `machdep.ryzentosh.cpu.cstate` gives the state table and the per-state usage and time,
   summed over CPUs. An IOKit property `CStates` on the service shows the same for ioreg.
 - There is no timer and no polling: the counters are read only when someone asks.
@@ -244,6 +301,11 @@ Entering it:
 ### 5.8 What B1 does not do
 
 - No P-state stepping, CPPC or EPP (B2), and no SMU.
+- **No P_BLK.** B1 never reads a `Processor ()` PblkAddress or the FADT P_LVL ports. So the open question about
+  SSDT-CPUR's PblkAddress 0x810 (Ryzentosh-ACPI#3, where 0x810+4 = 0x814 isn't a C-state port on this board) doesn't
+  touch B1. The Orchestrator stages that fix in its own candidate boot, never together with B1, so either change can
+  be judged alone.
+- **No SSDT change.** B1 reads the firmware's own `_CST` where it is (§5.2).
 - **No MSR writes**: no C-state base-address change like SMCAMDProcessor's C001_0073 write, and no CC6 enable bits.
 - No `exitIdle` wake without an IPI, no `pmCPUHalt` deep offline state, no urgency handling.
 - No boot-args, no polling, no user-space helper.
@@ -258,6 +320,8 @@ Entering it:
 | D. Register without reading `pmDispatch`, relying on `machdep.xcpm.mode` alone | Rejected. A third-party PM kext registering first would turn our call into a boot panic. Lilu is loaded anyway (VirtualSMC). |
 | E. Also implement `pmCPUHalt`/`exitHalt` (deep offline, fast restart) or `exitIdle` (MWAIT wake without IPI) | Deferred. They change the sleep and offline paths and give nothing at desktop idle. |
 | F. A Linux-style per-CPU idle thread or cpuidle framework | Not applicable. xnu's idle loop already calls `MachineIdle`; that is the Apple interface. |
+| G. `_CST` forwarders on the `PRxx` objects in SSDT-CPUR (option b) | Rejected (Orchestrator, 2026-12-08). Our SSDT would carry a 24-entry PRxx→C0xx table that has to follow the MADT order and every BIOS update, and B1 would need an ACPI change in its candidate boot. §5.2 reads the firmware's objects directly and still takes a provider `_CST` first, so a future forwarder would simply win |
+| H. Pair `PRxx` with `C0xx` by name index, or hard-code `\_SB.PLTF.C0xx` | Rejected. The IDs aren't in name order (PR01 is the CPU of C002, §3.5), and paths differ between firmwares. Matching `processor-id` to `_UID` is the ACPI rule and works for any naming |
 
 ## 7. Consequences and risks
 
@@ -272,8 +336,12 @@ Entering it:
 - **Private dependencies:** a read of `_pmDispatch` through Lilu, and the `x86_lcpu` offsets (`cpu_num`, `rtcPop`).
   Both are checked at run time and re-verified for every pinned macOS build (the same checklist as ADR-0004's
   symbol write).
-- **`_CST` may change at run time** (Notify 0x81). Desktop firmware is usually static; 0008's AML tells. Re-evaluation
-  on Notify is a follow-up only if the AML has one.
+- **`_CST` can't change at run time on this board.** It is a static `Name`, and the AML has no Notify 0x81 (§3.7), so
+  B1 reads it once. If a future BIOS adds a Notify 0x81, that is a follow-up.
+- **The `_CST` lookup depends on `processor-id` and `_UID`** (§5.2). Both follow the ACPI rule rather than a private
+  detail. A firmware whose `_UID`s break the rule would mislead Linux the same way. Zero or duplicate matches give HLT
+  for that CPU, logged. On this board all 24 states are identical (§3.7), so even a wrong pairing would pick the same
+  table.
 - The PlugIn can't be unloaded after registration. A new build needs a reboot, as with any boot-time kext.
 
 ## 8. Test plan
@@ -282,7 +350,8 @@ Tests come first: host tests are written before the code.
 
 | # | Test | Where |
 |---|---|---|
-| H1 | `_CST` parser: fixtures from 0008's AML, plus malformed packages (bad count, wrong types, missing register, unknown space, duplicates, more than 8 states) | host |
+| H1 | `_CST` parser: a fixture of the BIOS 4005 package (§3.7), plus malformed packages (bad count, wrong types, missing register, unknown space, duplicates, more than 8 states) | host |
+| H4 | `_CST` lookup (§5.2) as a pure function over a model of the nubs. The bench topology (`processor-id` 0, 2, … 22, 1, 3, … 23; `_UID` 0–23) gives PR01 → C002 and PR0C → C001. Also: a provider `_CST` wins over the device's; no matching device, or two, gives HLT with the reason; a `_UID` only as a string property; a CPU number outside `real_ncpus` | host |
 | H2 | State choice as a pure function: budget, latency limit, early-wakeup counter, BM_STS demotion, no-timer case | host |
 | H3 | Dispatch-table audit: exactly the five fields set; the struct size and offsets match the 25G241 DWARF | host |
 | B1 | Bench build; undefined symbols resolve against the KDK and the declared libraries (`make symbols`) | bench |
@@ -302,11 +371,23 @@ changes.
 
 | # | Question | Answered by |
 |---|---|---|
-| O1 | `_CST` contents per processor, and whether `_CST` depends on `_OSC`/`_PDC` bits | 0008 Part A step 6 |
+| O1 | `_CST` contents per processor, and whether `_CST` depends on `_OSC`/`_PDC` bits | **Answered** from the BIOS 4005 AML (§3.7): three states, the same on all CPUs, static, no `_OSC`/`_PDC` |
 | O2 | ARAT present | **Answered: yes** (native CPUID on the bench, §3.6) |
 | O3 | Idle W with all states vs C1 only on Linux (the B1 target) | 0008 Part A step 8, Part B step 1 |
 | O4 | C001_0296/0294: which C-state actions enter CC6 | 0008 Part A step 5 |
 | O5 | Does BM_STS get set at desktop idle (how often type 3 would be demoted)? | C1/C2 counters on the candidate |
-| O6 | Any `Notify (PRxx, 0x81)` in the AML | 0008 Part A step 6 |
+| O6 | Any `Notify (PRxx, 0x81)` in the AML | **Answered: none** (§3.7; only 0x85 for CPPC) |
+| O7 | Where `_CST` is read from, and whether B1 needs the PblkAddress fix | **Answered** by the Orchestrator on 2026-12-08: option a (§5.2); no dependency on Ryzentosh-ACPI#3 (§5.8) |
 
-Models: design and kernel facts by claude-opus-5-5/max (Lead). No code yet.
+## 11. Revision record
+
+- **Revision 2 (2026-12-08).**
+  - The draft read `_CST` on the `PRxx` provider, which has none. On this board B1 would have found no `_CST` and
+    registered nothing (control plane assumption check, cpu.md flag 1).
+  - §5.2 now takes the provider's `_CST` first, then the ACPI0007 device whose `_UID` matches the provider's
+    `processor-id`, then HLT. The bench's ACPI plane confirms both sets of nubs and the ID mapping (§3.5).
+  - New: the firmware facts (§3.7, O1 and O6 answered); "no P_BLK" and "no SSDT change" (§5.8); alternatives G and
+    H; host test H4.
+  - Corrected: the `PRxx` providers are SSDT-CPUR `Processor ()` objects, not ACPI0007 devices.
+
+Models: design, kernel facts and revision 2 by claude-opus-5-5/max (Lead). No code yet.
