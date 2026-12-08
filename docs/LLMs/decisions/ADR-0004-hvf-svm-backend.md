@@ -16,7 +16,8 @@
   - The reviewer's re-check of revision 5 accepted §3.2.2 by name: platform enablement, not a workaround. Its nits are
     applied.
   - After the re-check, facts from the control plane's #17 audit (§12). QEMU doesn't read `kern.hv_support`, and UTM
-    reads it only through VZ (§2). No named client needs A2, which comes last in track A and is still owed (§5, O18).
+    reads it only through VZ (§2). No named client needs A2. It is still owed, lands in phase 2 and comes last in
+    track A (the Orchestrator's ruling on O18; §5).
     A delta re-check asked for wording fixes, and they are applied (§12).
   - Rulings, conditions and the finding-to-section maps are in §12.
   - Next: the ADR is accepted after the A1 candidate boot.
@@ -505,12 +506,13 @@ file is copied:
    and KVM, which amdhv's comments cite.
 3. The Apple-derived tables (`vmcs/VmcsFields.def`, `memory/HvSlots.hpp`, `svm/HvMsrs.hpp`) are re-derived in our
    tree from the SDK header and A0's tables, not copied.
-4. Closed (Orchestrator, 2026-12-08): no upstream issue. amdhv's contributors have no copyright lines of their own.
-   They are nofendian17, bluefield-creator (three SVM commits in files A1 would copy, among them `core/Vm.cpp`,
-   `core/VmRun.cpp`, `svm/MsrMap.hpp` and `vmcs/VmcsState.hpp`), Astral420, suwardhana and authors without a linked
-   account. The MIT grant in the repository's LICENSE covers their contributions. The ruling was given for
-   nofendian17; its extension to the others waits for the Orchestrator's confirmation. PROVENANCE's planned amdhv
-   row records this.
+4. Closed (Orchestrator, 2026-12-08): no upstream issue. amdhv's contributors have no copyright lines of their own:
+   the only copyright line in the tree at 627b9f1 is `LICENSE:3`, which the README says is RyzenHV's and must be
+   kept. The full history at 627b9f1 has 219 commits. The GitHub contributors are nofendian17, bluefield-creator
+   (three SVM commits in files A1 would copy, among them `core/Vm.cpp`, `core/VmRun.cpp`, `svm/MsrMap.hpp` and
+   `vmcs/VmcsState.hpp`), Astral420 and suwardhana, and PROVENANCE lists every git author name. The MIT grant in the
+   repository's LICENSE covers all of their contributions. The Orchestrator confirmed that its ruling covers every
+   contributor. PROVENANCE's planned amdhv row records this.
 
 **Not taken from amdhv.** Each item has its replacement in this ADR:
 - The boot-args (`amdhv_enable_svm`, `amdhv_hv`, `amdhv_hv_sysctl`, `amdhv_apic`, `amdhv_tpr_shadow`,
@@ -1061,7 +1063,8 @@ So A2 gates no A1 exit and comes last in track A. It is still owed: a real Mac's
 program, so the parity rule requires them whether or not a third-party client asks. A named client raises A2's
 priority; the lack of one doesn't remove it. VirtualBox NEM is the one to check (§7). amdhv offers its in-kernel APIC
 only behind a boot-arg, so its author's VirtualBox report doesn't settle it. The matrix rows and issues (§8) stay open
-until A2's framework-level tests pass. Whether A2 lands in phase 2 or later is the Orchestrator's decision (O18).
+until A2's framework-level tests pass. **A2 lands in phase 2, last in track A** (the Orchestrator's ruling on O18,
+2026-12-08). A1 may ship first, with those matrix rows marked partial until A2 passes.
 
 ## 6. Reuse and provenance
 
@@ -1308,7 +1311,7 @@ whose `start()` follows the root mount runs as D, and T1 counts such boots (§3.
 | O13 | AppleHV's answer for task trap 11 and thread trap 13 on a VM without the in-kernel APIC (HV_NO_DEVICE is inferred) | RE of AppleHV traps 11 and 13 |
 | O14 | AppleHV's guest-XCR0 rule: which values it accepts and when it loads them (rw pending flag 0x20, A0) | RE of AppleHV `prepare_run` |
 | O16 | VZ and AMD's CPUID. AMDVirt reports that VZ (15.1) copies leaf 0x80000008 EBX from the host, so its Linux guest sees AMD's IBPB bit, writes MSR 0x49, and VZ injects #GP (§7). Does VZ on 25G241 make 0x49 native through `hv_vcpu_enable_native_msr` (it imports it, §4.3; 0x49 is in AppleHV's `msr_rlut`, A0)? Either way the backend doesn't absorb the exit: a non-native 0x49 write goes to the client as with AppleHV (§2 item 3). If VZ's answer then breaks Linux guests, that is VZ reacting to AMD's CPUID, classified with evidence at T5 | RE of the VZ XPC's native-MSR calls, before T5 |
-| O18 | Does A2 (the in-kernel APIC and VMCS shadowing) land in phase 2 or later? No named client needs it, but parity requires it (§5) | the Orchestrator |
+| O18 | Does A2 (the in-kernel APIC and VMCS shadowing) land in phase 2 or later? No named client needs it, but parity requires it (§5) | **Answered** by the Orchestrator on 2026-12-08: phase 2, last in track A. A1 may ship first with the A2 rows partial (§5) |
 | O17 | Bind guest memory at `hv_vm_map` (a memory entry for the range, pinned lazily from it) instead of at first touch, to match AppleHV's `mach_vm_remap` binding (§4.7, §8) | implementation, with a T7 case that replaces the host mapping between map and first touch |
 
 ## 12. Review record
@@ -1549,8 +1552,11 @@ QEMU as readers. The findings, each verified by the Lead, and where they are app
   `kern.hv_support` through VZ. RyzenHV's sysctl write is a separate switch, not part of native mode. Fixed in §2
   item 1, §3.2, the field-report note above, F-0002, STATE and CHANGELOG.
 - **"The committer" understated amdhv's authorship.** The history at 627b9f1 has more contributors (§3.3 item 4).
-  The Orchestrator is asked to confirm that its ruling covers them. Applied in §3.3, PROVENANCE, PHASE2-PLAN and
+  The Orchestrator was asked to confirm that its ruling covers them. Applied in §3.3, PROVENANCE, PHASE2-PLAN and
   STATE.
+- **Afterwards (Orchestrator, 2026-12-08):** A2 lands in phase 2, last in track A, and A1 may ship first with the A2
+  rows partial (O18). The amdhv ruling covers every contributor. The Lead fetched the full history (219 commits at
+  627b9f1), and PROVENANCE lists the authors. Applied in §3.3 item 4, §5, §11, PHASE2-PLAN, PROVENANCE and STATE.
 - Nits:
   - PROVENANCE's intro now covers its "Planned" table, and the bhyve/KVM "studied" row is due at copy time.
   - The A0 note's QEMU and UTM open items are answered.

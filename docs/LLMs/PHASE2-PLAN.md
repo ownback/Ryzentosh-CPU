@@ -9,7 +9,7 @@ Brief: the Root Orchestrator, 2026-12-07 (owner decision: publish 0.1, then CPU 
 |---|---|---|
 | Apple interface | `pmKextRegister` (exported, `kpi.unsupported`, version 102). The layout is in public xnu and matches the 25G241 binary | `hv_set_traps`/`hv_set_callbacks` (exported, `kpi.private`). The trap ABI is private (known from AppleHV symbols and RyzenHV) |
 | Private pieces needed | Read `pmDispatch` before registering (it must be NULL) | Write `hv_support_available` (not exported), and suppress AppleHV |
-| Code size | Small: an idle routine plus state selection; CPPC later | Large: port of amdhv's core (a native-only RyzenHV rewrite that already wires traps 0–13), then the in-kernel APIC and VMCS shadowing (A2, last; no named client yet) |
+| Code size | Small: an idle routine plus state selection; CPPC later | Large: port of amdhv's core (a native-only RyzenHV rewrite that already wires traps 0–13), then the in-kernel APIC and VMCS shadowing (A2, last in track A; no named client yet) |
 | Blockers | `_CST` and the C1-only vs all-states numbers from Linux (bridge 0008) | SVM enabled in BIOS? (bridge 0008), Hypervisor/Virtualization.framework RE |
 | Benefit | Every boot: idle power (the owner's power goal), heat and noise | When VMs run: HVF clients, UTM, Docker via VZ |
 | Measurable exit | Package idle W against Linux, no regression in P1–P8 or boost | A1: `kern.hv_support: 1`, the HVF sample, UTM/QEMU-HVF, a VZ Linux guest, Docker Desktop (VZ) |
@@ -28,12 +28,13 @@ A's hardest targets (Virtualization.framework, UTM) need RE that nobody has done
 
 - **B0, measurement tooling (no EFI change). Done 2026-12-07, see [F-0004](FINDINGS.md).** `tools/pcheck/vecload.c`: an AVX-512/FMA load generator for the PPT check (F-0001 item 3), and `tools/pcheck/b0-measure.sh` (idle and load samples of PCPT/TCXc). It runs on the current EFI (read-only bench run) and gives the macOS "before" numbers.
 - **B1, C-states through the Apple interface** (ADR-0002, first EFI candidate):
-  - RyzentoshCPU registers a `pmDispatch_t` with `pmKextRegister`. It does this once, from the plugin-owning instance, after confirming through the symbol that `pmDispatch` is NULL.
-  - `MachineIdle` enters the deepest state that the firmware's `_CST` allows and whose exit latency fits the CPU's next deadline (`pmCPUGetDeadline`). The entry method is the one `_CST` names: FFH/MWAIT or a SystemIO read. C1 stays `hlt`.
-  - The APIC timer keeps running in deep states only if the CPU has ARAT. That is checked from CPUID, and without ARAT the deep state isn't offered.
-  - Other dispatch fields stay NULL unless the kernel needs them (`exitIdle`, `markCPURunning`), as AICPUPM did.
+  - A separate PlugIn, `RyzentoshCPUPM.kext`, registers a `pmDispatch_t` with `pmKextRegister`, once, after the platform has gone quiet. It confirms that `pmDispatch` is NULL by decoding the exported `pmCPUControl`, with no Lilu. These points, `rtcPop` and C1 by MWAIT below deviate from this plan's first wording; ADR-0002 §5.9 gives the reasons, and the Orchestrator accepted the decode on 2026-12-08.
+  - Registration fails closed. A shape mismatch in `pmKextRegister`, `pmCPUControl` or `setPop` (a new macOS build), a CPU-identity mismatch or a missing prerequisite leaves today's `hlt` idle and logs one fault line.
+  - `MachineIdle` enters the deepest state that the firmware's `_CST` allows, whose exit latency fits the drivers' latency limits, and whose target residency fits the time to the CPU's next timer pop (`rtcPop`; `pmCPUGetDeadline` would only call our own NULL hook). The entry method is the one `_CST` names: FFH/MWAIT (C1 on this board, with HLT as the fallback) or a SystemIO read.
+  - The APIC timer keeps running in deep states only if the CPU has ARAT. That is checked from CPUID, and without ARAT the deep states aren't offered.
+  - Exactly five dispatch fields are set (`MachineIdle` and the four latency setters and getters); the others stay NULL. The deadline, urgency and RT hooks are a recorded parity gap: C8 measures it, and B1.1 closes what C8 shows.
   - No polling, and no P-state stepping: boost is hardware's (F-0001).
-  - **Exit:** package idle W within a few W of Linux's all-C-states number. P1–P8 still pass, 1T/24T clocks are unchanged (`cpufreq`), and there are no hangs over a soak.
+  - **Exit:** package idle ≥ 3 W below the 28.3 W baseline and within 2 W of Linux's all-states number. P1–P8 still pass, 1T/24T clocks are unchanged (`cpufreq`), timer lateness stays within the deepest state's exit latency, and there are no hangs over a soak (ADR-0002 §8, C2–C10).
 - **B2, CPPC and EPP** (ADR-0003, after B1):
   - If firmware exposes CPPC (bridge 0008), enable MSR CPPC and set `CPPC_REQ`.
   - The EPP follows macOS's energy policy (power source / Low Power Mode via IOPMrootDomain), the counterpart of XCPM's HWP/EPP handling on Intel Macs.
@@ -74,12 +75,12 @@ A's hardest targets (Virtualization.framework, UTM) need RE that nobody has done
       - the rest of RyzentoshCPU keeps working.
       - ADR-0004 T16 tests this.
   - It enforces AppleHV's client policy.
-  - The core starts from **amdhv @627b9f1** (MIT, RyzenHV's notice; a native-only rewrite of RyzenHV with traps 0–13, `run_until` deadlines, derived capability words and 23 host tests; ADR-0004 §3.3). The license-auditor pass is done: OK with conditions (SPDX + notice per file, PROVENANCE rows, Apple-derived tables re-derived). The upstream question is closed: the repository LICENSE covers its contributors' work, so no issue is opened. The ruling named nofendian17; its extension to the other contributors (bluefield-creator, Astral420, suwardhana and others) waits for the Orchestrator's confirmation. Files are copied only with those, and reviewed against apple-driver-quality.md. Its boot-args, run-time eviction of AppleHV, IOKit sleep path with a polling wait, and pin-at-map are not taken.
+  - The core starts from **amdhv @627b9f1** (MIT, RyzenHV's notice; a native-only rewrite of RyzenHV with traps 0–13, `run_until` deadlines, derived capability words and 23 host tests; ADR-0004 §3.3). The license-auditor pass is done: OK with conditions (SPDX + notice per file, PROVENANCE rows, Apple-derived tables re-derived). The upstream question is closed: the repository LICENSE covers its contributors' work, so no issue is opened. The Orchestrator confirmed that the ruling covers every contributor (nofendian17, bluefield-creator, Astral420, suwardhana and the other git authors PROVENANCE lists). Files are copied only with those, and reviewed against apple-driver-quality.md. Its boot-args, run-time eviction of AppleHV, IOKit sleep path with a polling wait, and pin-at-map are not taken.
 - **A1 also carries** address spaces, PIO notifiers and MSI (all traps but the in-kernel APIC family and VMCS shadowing). VZ's imports and QEMU's `hv_vm_create(HV_VM_DEFAULT)` use neither of those two, so every exit below is A1's (ADR-0004 §4.3).
 - **A2:** the in-kernel APIC and VMCS shadowing. Every Tahoe-capable Mac has both, so they are parity gaps (matrix rows and issues).
   - No named client needs them (the #17 audit, C12/C13; ADR-0004 §5). QEMU master, and with it UTM's QEMU backend, creates `HV_VM_DEFAULT` VMs, runs `run_until(HV_DEADLINE_FOREVER)` and emulates the APIC in user space. VZ uses neither feature (A0 Q7).
   - So A2 gates no A1 exit and comes last in track A, but it is still owed: a real Mac serves both features to any program. A named client (VirtualBox NEM is the one to check) raises its priority; the lack of one doesn't remove it. Its tests use our own HVF client plus any such client.
-  - The matrix rows and issues stay open until A2's framework-level tests pass. Whether A2 lands in phase 2 or later is the Orchestrator's call (ADR-0004 O18).
+  - The matrix rows and issues stay open until A2's framework-level tests pass. A2 lands in phase 2, last in track A (the Orchestrator's ruling on ADR-0004 O18). A1 may ship first, with those rows partial.
 - **Exit (A1):**
   1. `kern.hv_support: 1` from boot.
   2. Apple's HVF sample (`hv_vm_create`/`hv_vcpu_run`) passes.

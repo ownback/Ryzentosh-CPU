@@ -6,7 +6,7 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
 ## Phase
 **Phase 2.**
 - CPU#8 (ADR-0004 revision 5) is merged.
-- CPU#9 (ADR-0002 revision 2) is in its first Fable review.
+- CPU#9 (ADR-0002 revision 3, plus the ADR-0004 delta fixes and the Orchestrator's rulings) is in one Fable re-check.
 - Then the B1 host side, tests first, by an implementer subagent at Opus 5.5/high.
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
 
@@ -69,8 +69,21 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
     - lifecycle;
     - tests.
   - Plus nits.
-- Next: ADR-0002 revision 3 with both blocking fixes and the should-fix items. Then one Fable re-check covering
-  ADR-0002 rev 3 and the ADR-0004 delta fixes. Then mark ready.
+- **ADR-0002 revision 3** (written 2026-12-08, all review 1 findings; §11 maps each to its section):
+  - tables keyed by `processor-number`, with a `processor-lapic` == `ml_get_apicid` cross-check;
+  - `pmKextRegister(102, NULL, &callbacks)` first, then the identity gate, then the table;
+  - `pmDispatch` by decoding `pmCPUControl`, re-read just before registering;
+  - a fail-closed build check: whole-function shapes of `pmKextRegister`, `pmCPUControl` and `setPop` (which pins
+    the `rtcPop` offsets), plus test C7;
+  - the join runs after the platform root nub is quiet, on one kernel thread;
+  - the FADT through `getACPITableData`, BM_RLD not written, and the predictor constants;
+  - the parity gap (deadline, urgency and RT hooks) recorded, measured by C8 and closed in B1.1;
+  - §5.9 lists the PHASE2-PLAN deviations, and the PHASE2-PLAN B1 bullet now matches;
+  - the PlugIn never unloads: `thread_call_cancel_wait` is kpi.private and `thread_call_isactive` isn't exported
+    (25G241 symbol sets, checked 2026-12-08);
+  - tests H5–H7, C0 (dry run), C7–C10 and numeric marks.
+- Next: one Fable re-check covering ADR-0002 rev 3, the ADR-0004 delta fixes (55e7832) and the ruling edits. Then
+  mark ready.
 
 ## Orchestrator decisions this session (2026-12-08)
 - **ADR-0002 `_CST`: option (a), generic.** Lookup order:
@@ -81,9 +94,13 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
 - **ACPI#3 (PblkAddress) doesn't block B1.** B1 never reads P_BLK. The Orchestrator stages ACPI#3 in its own
   candidate boot, never together with B1.
 - amdhv upstream: no issue needed. The MIT LICENSE covers every file: SPDX + the Illia Haidai notice + one PROVENANCE
-  row per file. PROVENANCE notes "committer nofendian17; no separate copyright line; covered by the repository
-  LICENSE" (CPU#9). amdhv's history has more contributors (bluefield-creator, Astral420, suwardhana and others), so
-  I asked the Orchestrator to confirm the ruling covers them. Pending.
+  row per file. **The ruling covers every contributor** (Orchestrator's STATE, later 12-08). I fetched the full
+  history into the scratchpad (219 commits at 627b9f1; the shared clone under `repositories/` stays shallow), and
+  PROVENANCE lists the GitHub contributors and the git author names.
+- **ADR-0002: `pmDispatch` by decoding `pmCPUControl`, no Lilu**, as a deviation from PHASE2-PLAN that fails closed
+  (ADR-0002 O8, §5.9).
+- **ADR-0004 O18: A2 lands in phase 2, last in track A.** A1 may ship first, with the A2 matrix rows partial.
+- One Fable re-check for both fix sets (ADR-0002 rev 3 and the ADR-0004 delta fixes).
 - 01:43Z: an Orchestrator message sent after CPU#8's merge repeated its first O15(a) wording ("xnu's own wire limits
   apply", from 2026-12-07). Its revised ruling (mlock preflight on each pin) is in its own STATE and in the merged
   ADR, so the revised ruling stands. I flagged this back to it.
@@ -109,28 +126,24 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
 
 ## Next steps
 1. CPU#8: merged (5854592).
-2. ADR-0002 revision (CPU#9, written). Folds in:
-   - the `_CST` path above;
-   - the firmware facts (C1 FFH MWAIT 0, C2 SystemIO 0x414 18 µs, C3 0x415 350 µs, `_CSD` HW_ALL, no `_OSC`/`_PDC`,
-     no Notify 0x81, `_LPI` ignored);
-   - "no P_BLK path";
-   - O1/O6 answered.
-
-   Fable review running.
+2. ADR-0002 revision 3 (CPU#9, written): the Fable re-check, its fixes, then mark CPU#9 ready.
 3. **Switch to implementation** (tell the Orchestrator): the B1 host side by an implementer subagent
-   (claude-opus-5-5/high), tests first.
-   - `_CST` parser fixtures from the BIOS 4005 package;
-   - state selection with latency limits;
-   - the ARAT gate;
-   - the PRxx→ACPI0007 matcher against the bench topology.
+   (claude-opus-5-5/high), tests first (ADR-0002 §8 H1–H7).
+   - `_CST` parser fixtures from the BIOS 4005 package, and the FADT reader;
+   - state choice, latency limits and the predictor;
+   - the gates and the fail-closed build check, with the decode helper shared with ADR-0004 §3.2;
+   - the `processor-number`/`processor-lapic` join against the bench table.
 
-   Then bench build, review, B1 candidate via the Orchestrator (artifact path + sha256).
+   Then bench build, review, the C0 dry-run candidate via the Orchestrator (artifact path + sha256), then the
+   registering candidate.
 4. A1 code only after B1 has passed its candidate boot (one EFI change at a time).
 5. Later: B2 (CPPC/EPP), B3 (topology), SMU single owner shared with RyzentoshGPU (iGPU stays in the GPU kext).
 
 ## Open questions
 - Is SVM enabled in the BIOS (VM_CR.SVMDIS)? (bridge 0008)
-- Is `pmDispatch` NULL at run time? Expected yes (`xcpm_mode` 0). B1 reads it through its symbol and refuses otherwise.
+- Is `pmDispatch` NULL at run time? Expected yes (`xcpm_mode` 0). B1 reads it by decoding `pmCPUControl` and refuses
+  otherwise; C0 logs it.
+- The bench FADT's PM1a status port (0x800 expected; ADR-0002 O9, C0).
 - The bench's microcode patch level (decides mitigation A; bridge 0008 records it, the backend reads MSR 0x8B).
 - ADR-0004 open items O4, O8, O9, O10, O11, O12, O13, O14, O16, O17.
 - From v0.1: the kext's `os_log` lines don't show in `log show --last boot`.
@@ -139,8 +152,8 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
 - **Virtualization.framework refuses every configuration while `kern.hv_support` is 0**, so publishing it is required
   for VZ, Docker (VZ) and UTM: its new-VM wizard asks `VZVirtualMachine.isSupported`, even for QEMU VMs. QEMU
   itself doesn't read it.
-- No named client needs A2 (the in-kernel APIC, VMCS shadowing). It comes last in track A and is still owed under the
-  parity rule; whether it lands in phase 2 or later is the Orchestrator's call (ADR-0004 O18).
+- No named client needs A2 (the in-kernel APIC, VMCS shadowing). It is still owed under the parity rule, lands in
+  phase 2 and comes last in track A (Orchestrator, ADR-0004 O18). A1 may ship first with the A2 rows partial.
 - F-0004: the ~112 W all-core ceiling is the stock X3D voltage cap (V-Cache CCD at ~1.0 V), not a missing PPT.
 - AppleHV lives in the System KC; `AppleHVClient` doesn't exist; the traps are the whole interface.
 - **EPT pmaps are unusable on AMD** (INVEPT from `pmap_flush_tlbs`, even on `pmap_destroy` → #UD). The SVM backend keeps
