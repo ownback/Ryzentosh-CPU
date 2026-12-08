@@ -15,8 +15,9 @@
     - Mitigation A gates on the microcode revision (§4.13).
   - The reviewer's re-check of revision 5 accepted §3.2.2 by name: platform enablement, not a workaround. Its nits are
     applied.
-  - After the re-check, facts from the control plane's #17 audit (§12): current QEMU and UTM don't read
-    `kern.hv_support` (§2), and no named client needs A2 (§5). No design change.
+  - After the re-check, facts from the control plane's #17 audit (§12). QEMU doesn't read `kern.hv_support`, and UTM
+    reads it only through VZ (§2). No named client needs A2, which comes last in track A and is still owed (§5, O18).
+    A delta re-check asked for wording fixes, and they are applied (§12).
   - Rulings, conditions and the finding-to-section maps are in §12.
   - Next: the ADR is accepted after the A1 candidate boot.
 - Date: 2026-12-07 (revision 5: 2026-12-08)
@@ -82,16 +83,17 @@ A real Intel Mac whose CPU has VT-x with EPT and unrestricted guest (every Intel
    Q1). So with 0 no VZ guest can start at all. macOS reads it at boot too: `remoted` decides once per process whether
    to set up its virtual-machine device from it (§3.2.1). libvirt's HVF probe reads it, and Docker's user docs name it
    as the check; RyzenHV's author found QEMU builds and Parallels refusing without it (NATIVE.md).
-   Hypervisor.framework itself never reads it, and neither do current QEMU and UTM (the control plane's #17 audit,
-   C12, re-checked by the Lead at the audit's commits):
+   Hypervisor.framework itself never reads it. Current QEMU doesn't either, and UTM reads it only through VZ (the
+   control plane's #17 audit, C12, as corrected by the delta re-check, §12):
    - No file in QEMU master mentions `hv_support`. `target/i386/hvf/hvf.c` reads only `machdep.tsc.frequency` and
      `hw.busfrequency` (lines 188-207) and calls `hv_vm_create(HV_VM_DEFAULT)` directly (line 244; qemu/qemu@1774f22).
-   - UTM hard-codes hypervisor support on macOS: `jb_has_hypervisor()` returns true (utmapp/UTM@3d4b8d8
-     `Services/UTMJailbreak.m:253-255`).
-   - In RyzenHV issue 4 (OverlordDev/ryzen-hypervisor.framework#4), UTM's QEMU backend said "Virtualisation is not
-     supported" until RyzenHV's native mode was on. That mode registers the traps as well as setting the sysctl, so
-     the refusal most likely came from `hv_vm_create` failing without traps (inferred). Revision 4 read the issue as
-     a sysctl check; revision 5 corrects that.
+   - UTM's own capability check, `jb_has_hypervisor()`, returns true on macOS (utmapp/UTM@3d4b8d8
+     `Services/UTMJailbreak.m:205, 253-255`). But its new-VM wizard enables "Virtualize" only if
+     `VZVirtualMachine.isSupported` (`Platform/Shared/VMWizardStartView.swift:26-27`), which reads `kern.hv_support`
+     (A0c Q1). Otherwise it shows "Virtualization is not supported on your system." (line 92), even for QEMU VMs.
+   - That gate is most likely the refusal in RyzenHV issue 4 (OverlordDev/ryzen-hypervisor.framework#4,
+     "Virtualisation is not supported"; inferred from the string). It went away once both RyzenHV switches were on:
+     native mode (`rhv_hv=1`) and the separate sysctl write (`rhv_hv_sysctl=1`, RyzenHV@99627c6 `docs/NATIVE.md`).
 2. **Unmodified Hypervisor.framework works** for clients that pass AppleHV's policy (§4.12): VM/vCPU lifecycle,
    memory map/unmap/protect, address spaces, register/VMCS/MSR access, run and run-until with deadlines, interrupts
    from other threads, TSC sync, PIO notifiers, VMCS shadowing (thread trap 8), and with `HV_VM_ACCEL_APIC` the
@@ -191,7 +193,8 @@ strict `probe()` of §4.2.
   client to (§2 item 1); **Virtualization.framework refuses every configuration while it is 0** (A0c Q1), so Docker
   Desktop's and UTM's VZ backends can't start either; and **`remoted`**, a KeepAlive LaunchDaemon, reads it once per
   process at boot (§3.2.1). libvirt's probe reads it and Docker's user docs name the check; RyzenHV's author reports
-  QEMU builds and Parallels refusing without it. Current QEMU and UTM's QEMU backend don't read it (§2 item 1).
+  QEMU builds and Parallels refusing without it. Current QEMU doesn't read it; UTM's new-VM wizard reads it through
+  VZ (§2 item 1).
 - There is no KPI, boot-arg or sysctl write path for it (`CTLFLAG_RD`).
 - Who writes it in 25G241. Only two places:
   - `kernel_bootstrap()`, where `hv_support_init()` is inlined (`osfmk/kern/startup.c` line 785 per the dSYM; the
@@ -502,9 +505,12 @@ file is copied:
    and KVM, which amdhv's comments cite.
 3. The Apple-derived tables (`vmcs/VmcsFields.def`, `memory/HvSlots.hpp`, `svm/HvMsrs.hpp`) are re-derived in our
    tree from the SDK header and A0's tables, not copied.
-4. Closed (Orchestrator, 2026-12-08): no upstream issue. amdhv's committer (nofendian17) has no copyright line of
-   their own, and the MIT grant in the repository's LICENSE covers its contents. PROVENANCE's planned amdhv row
-   records this.
+4. Closed (Orchestrator, 2026-12-08): no upstream issue. amdhv's contributors have no copyright lines of their own.
+   They are nofendian17, bluefield-creator (three SVM commits in files A1 would copy, among them `core/Vm.cpp`,
+   `core/VmRun.cpp`, `svm/MsrMap.hpp` and `vmcs/VmcsState.hpp`), Astral420, suwardhana and authors without a linked
+   account. The MIT grant in the repository's LICENSE covers their contributions. The ruling was given for
+   nofendian17; its extension to the others waits for the Orchestrator's confirmation. PROVENANCE's planned amdhv
+   row records this.
 
 **Not taken from amdhv.** Each item has its replacement in this ADR:
 - The boot-args (`amdhv_enable_svm`, `amdhv_hv`, `amdhv_hv_sysctl`, `amdhv_apic`, `amdhv_tpr_shadow`,
@@ -1051,10 +1057,11 @@ framework-level test of every `hv_vm_lapic_*`/`ioapic_*`/`atpic_*` call).
   APIC accesses", which A1 offers (§4.8). UTM's QEMU backend is that QEMU.
 - VZ uses neither feature (A0 Q7, §4.3).
 
-So A2 is not a phase-2 deliverable, and it may shrink to nothing. It is built when a client that asks for
-`HV_VM_ACCEL_APIC` or VMCS shadowing turns up. VirtualBox NEM is the one to check (§7). amdhv offers its in-kernel APIC
-only behind a boot-arg, so its author's VirtualBox report doesn't settle it. The parity gaps don't shrink with it: a
-real Mac's AppleHV has both features, so the matrix rows and issues (§8) stay open until A2 closes them.
+So A2 gates no A1 exit and comes last in track A. It is still owed: a real Mac's AppleHV serves both features to any
+program, so the parity rule requires them whether or not a third-party client asks. A named client raises A2's
+priority; the lack of one doesn't remove it. VirtualBox NEM is the one to check (§7). amdhv offers its in-kernel APIC
+only behind a boot-arg, so its author's VirtualBox report doesn't settle it. The matrix rows and issues (§8) stay open
+until A2's framework-level tests pass. Whether A2 lands in phase 2 or later is the Orchestrator's decision (O18).
 
 ## 6. Reuse and provenance
 
@@ -1301,6 +1308,7 @@ whose `start()` follows the root mount runs as D, and T1 counts such boots (§3.
 | O13 | AppleHV's answer for task trap 11 and thread trap 13 on a VM without the in-kernel APIC (HV_NO_DEVICE is inferred) | RE of AppleHV traps 11 and 13 |
 | O14 | AppleHV's guest-XCR0 rule: which values it accepts and when it loads them (rw pending flag 0x20, A0) | RE of AppleHV `prepare_run` |
 | O16 | VZ and AMD's CPUID. AMDVirt reports that VZ (15.1) copies leaf 0x80000008 EBX from the host, so its Linux guest sees AMD's IBPB bit, writes MSR 0x49, and VZ injects #GP (§7). Does VZ on 25G241 make 0x49 native through `hv_vcpu_enable_native_msr` (it imports it, §4.3; 0x49 is in AppleHV's `msr_rlut`, A0)? Either way the backend doesn't absorb the exit: a non-native 0x49 write goes to the client as with AppleHV (§2 item 3). If VZ's answer then breaks Linux guests, that is VZ reacting to AMD's CPUID, classified with evidence at T5 | RE of the VZ XPC's native-MSR calls, before T5 |
+| O18 | Does A2 (the in-kernel APIC and VMCS shadowing) land in phase 2 or later? No named client needs it, but parity requires it (§5) | the Orchestrator |
 | O17 | Bind guest memory at `hv_vm_map` (a memory entry for the range, pinned lazily from it) instead of at first touch, to match AppleHV's `mach_vm_remap` binding (§4.7, §8) | implementation, with a T7 case that replaces the host mapping between map and first touch |
 
 ## 12. Review record
@@ -1447,8 +1455,9 @@ read only) before using it:
 ### Field reports (the #15 survey's read of r/Ryzentosh, 2026-12-07, after CPU#6 merged)
 
 Evidence and one test, no design change:
-- §2 item 1: UTM's QEMU backend refuses while `kern.hv_support` is 0 (RyzenHV issue 4, read by the Lead). Corrected
-  in revision 5: RyzenHV's native mode fixed issue 4, and current UTM and QEMU don't read the sysctl (§2 item 1).
+- §2 item 1: UTM's QEMU backend refuses while `kern.hv_support` is 0 (RyzenHV issue 4, read by the Lead). Refined in
+  revision 5: the check is UTM's new-VM wizard asking `VZVirtualMachine.isSupported`, and QEMU itself doesn't read the
+  sysctl (§2 item 1).
 - §2 item 5: the guests must also run at usable speed, so T15 is new. It compares against KVM on the same machine, and
   CPU-bound work must be within 10% of KVM.
 - §2: Parallels on 25G241 needs RyzenHV's shim, `amfi_get_out_of_my_way` and build-locked patches. AMFI off breaks
@@ -1529,9 +1538,27 @@ these edits:
 - Outside this ADR: the SMU mailbox triples and SMN access (PHASE2-PLAN), and F-0004's answer for the ~112 W ceiling
   (the X3D voltage cap, C5).
 
+### Delta re-check of the #17 edits (claude-fable-5-2/high, 2026-12-08, on 06d13dd and 241bbad): request changes
+
+PR #8 had already been merged, so the fixes are in CPU#9. **Q1: the §3.2 rulings stand.** Neither depended on UTM or
+QEMU as readers. The findings, each verified by the Lead, and where they are applied:
+- **Blocking: "may shrink to nothing" contradicted the parity rule.** A real Mac serves both A2 features to any
+  program. §5 now says A2 gates no A1 exit, comes last in track A and is still owed. A named client raises its
+  priority. O18 leaves the phase to the Orchestrator. PHASE2-PLAN and the status line say the same.
+- **The UTM correction over-corrected.** UTM's new-VM wizard asks `VZVirtualMachine.isSupported`, so UTM depends on
+  `kern.hv_support` through VZ. RyzenHV's sysctl write is a separate switch, not part of native mode. Fixed in §2
+  item 1, §3.2, the field-report note above, F-0002, STATE and CHANGELOG.
+- **"The committer" understated amdhv's authorship.** The history at 627b9f1 has more contributors (§3.3 item 4).
+  The Orchestrator is asked to confirm that its ruling covers them. Applied in §3.3, PROVENANCE, PHASE2-PLAN and
+  STATE.
+- Nits:
+  - PROVENANCE's intro now covers its "Planned" table, and the bhyve/KVM "studied" row is due at copy time.
+  - The A0 note's QEMU and UTM open items are answered.
+  - The Raphael PM-table count is 14, not 18 (PHASE2-PLAN). The audit has the same miscount.
+
 Models: design by claude-opus-5-5/max (Lead); RE by claude-opus-5-5/high (reverse-engineer ×2) and by the Lead (the
 §3.2.1 evidence, the CPUID dump, revision 2's and 3's 25G241 facts); web facts by claude-haiku-5-5/medium
 (web-researcher); reviews 1 and 2 and the confirmation by claude-fable-5-2/high (reviewer); the revision after review 1
 by claude-opus-5-5/max (a fork of the Lead); the prior-art survey by claude-opus-5-5/high (worker, citations
 spot-checked by the Lead); the licence audit of amdhv by the license-auditor agent; revisions 2, 3, 4 and 5 by the
-Lead.
+Lead; the delta re-check of the #17 edits by claude-fable-5-2/high (reviewer).

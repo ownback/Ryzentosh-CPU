@@ -27,8 +27,8 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
     `start()`; T1 tallies those boots, and more than 1 in 10 goes back to the Orchestrator.
   - The TSA microcode gate (MSR 0x8B ≥ 0x0A60120A).
   - Fable re-check: approve with nits, "Ruling on §3.2.2: accepted".
-  - Then the #17 audit's facts: the SMU triples and SMN through 0x60/0x64, F-0004 answered (the X3D voltage cap), A2
-    only on demand, and current QEMU and UTM don't read `kern.hv_support`.
+  - Then the #17 audit's facts: the SMU triples and SMN through 0x60/0x64, and F-0004 answered (the X3D voltage
+    cap). Its A2 and UTM wording was corrected by the delta re-check (CPU#9, below).
 
 ## In flight: CPU#9 (branch `research/14-adr0002-cst`, docs only; main merged in at 6876cb6)
 - ADR-0002 revision 2:
@@ -44,7 +44,33 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
   - PROVENANCE gets a planned amdhv row with the note it asked for;
   - STATE and CHANGELOG record CPU#8's merge.
 - This worktree is now on the CPU#9 branch. The merged CPU#8 branch stays on the remote.
-- Next: the first Fable review → fix → mark ready.
+- **Delta re-check of the #17 edits** (claude-fable-5-2/high, on 06d13dd + 241bbad): REQUEST CHANGES, wording only.
+  The §3.2 rulings stand. The fixes are applied here (ADR-0004 §12 has the list):
+  - "A2 may shrink to nothing" broke the parity rule. A2 now comes last in track A and is still owed, and the phase
+    is the Orchestrator's call (O18).
+  - UTM reads `kern.hv_support` through VZ: its new-VM wizard asks `VZVirtualMachine.isSupported`. RyzenHV's
+    sysctl write is a separate switch.
+  - amdhv has more contributors than nofendian17 (bluefield-creator's SVM commits are in files A1 would copy).
+  - Nits: the PROVENANCE intro, the A0 note's answers, PM tables 14 not 18.
+- **ADR-0002 rev 2 review** (claude-fable-5-2/high): REQUEST CHANGES.
+  - B1 (blocking): `IOCPUNumber` is AppleACPICPU's start-order counter, not xnu's CPU number. Key the tables by the
+    provider's `processor-number`, cross-checked against `ml_get_apicid`. The bench confirms the mismatch (below).
+  - B2 (blocking): gate 6 needs GetLCPU, which exists only after `pmKextRegister` fills the callbacks. Register the
+    callbacks first (NULL table), run the gate, then register the table.
+  - Should-fix 1–10:
+    - decode `pmCPUControl` instead of using Lilu (Orchestrator asked: (a) decode, (b) keep Lilu);
+    - a fail-closed build check plus a T16-like test;
+    - an order-independent `_CST` join;
+    - the deadline/urgency/RT hooks as recorded parity gaps plus a timer-latency test;
+    - type-3 BM_RLD and FADT reading;
+    - the `MachineIdle` defaults;
+    - the predictor (GPL study-only);
+    - the PHASE2-PLAN deviations (PlugIn, `rtcPop`, C1 MWAIT);
+    - lifecycle;
+    - tests.
+  - Plus nits.
+- Next: ADR-0002 revision 3 with both blocking fixes and the should-fix items. Then one Fable re-check covering
+  ADR-0002 rev 3 and the ADR-0004 delta fixes. Then mark ready.
 
 ## Orchestrator decisions this session (2026-12-08)
 - **ADR-0002 `_CST`: option (a), generic.** Lookup order:
@@ -56,7 +82,8 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
   candidate boot, never together with B1.
 - amdhv upstream: no issue needed. The MIT LICENSE covers every file: SPDX + the Illia Haidai notice + one PROVENANCE
   row per file. PROVENANCE notes "committer nofendian17; no separate copyright line; covered by the repository
-  LICENSE" (CPU#9).
+  LICENSE" (CPU#9). amdhv's history has more contributors (bluefield-creator, Astral420, suwardhana and others), so
+  I asked the Orchestrator to confirm the ruling covers them. Pending.
 - 01:43Z: an Orchestrator message sent after CPU#8's merge repeated its first O15(a) wording ("xnu's own wire limits
   apply", from 2026-12-07). Its revised ruling (mlock preflight on each pin) is in its own STATE and in the merged
   ADR, so the revised ruling stands. I flagged this back to it.
@@ -68,6 +95,14 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
   `_UID` "0"–"23").
   - PR00–PR17 have `processor-id` 0,2,4,…,22,1,3,…,23, and unit addresses equal to the APIC IDs (0–B, 10–1B).
   - AppleACPICPU has `IOCPUNumber` 0–23. So PR01 maps to C002, not C001.
+  - ~01:55Z: each PRxx provider carries `processor-number`, `processor-id`, `processor-lapic` and
+    `processor-index` (number/id/lapic, then index):
+    - PR00 0/0/0, index 0; PR01 2/2/2, index 1; PR0C 1/1/1, index 12;
+    - PR06 12/12/16, index 6; PR0B 22/22/26, index 11; PR12 13/13/17, index 18; PR17 23/23/27, index 23.
+  - So `processor-number` is xnu's APIC-sorted CPU number, and on this board it equals the MADT UID. The LAPIC differs
+    on CCD1 (0x10–0x1B).
+  - `IOCPUNumber` follows the start order instead (PR01's AppleACPICPU is 1, but it is xnu CPU 2). This confirms
+    ADR-0002 review finding B1.
 - `hw.memsize` 48 GiB; `vm.global_user_wire_limit` = `vm.user_wire_limit` = 40 716 289 966;
   `vm.global_no_user_wire_amount` 10 823 317 586; `ulimit -l` unlimited.
 - `machdep.cpu.signature` 0xA60F12 (19h/61h stepping 2); `machdep.cpu.microcode_version` 186 (AMD_Vanilla constant).
@@ -102,9 +137,10 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
 
 ## Key facts (details in the RE notes and ADRs)
 - **Virtualization.framework refuses every configuration while `kern.hv_support` is 0**, so publishing it is required
-  for VZ, Docker (VZ) and UTM's Apple backend. QEMU master and UTM's QEMU backend don't read it (UTM hard-codes
-  support on macOS).
-- No named client needs A2 (in-kernel APIC, VMCS shadowing); it waits for one (VirtualBox NEM is the one to check).
+  for VZ, Docker (VZ) and UTM: its new-VM wizard asks `VZVirtualMachine.isSupported`, even for QEMU VMs. QEMU
+  itself doesn't read it.
+- No named client needs A2 (the in-kernel APIC, VMCS shadowing). It comes last in track A and is still owed under the
+  parity rule; whether it lands in phase 2 or later is the Orchestrator's call (ADR-0004 O18).
 - F-0004: the ~112 W all-core ceiling is the stock X3D voltage cap (V-Cache CCD at ~1.0 V), not a missing PPT.
 - AppleHV lives in the System KC; `AppleHVClient` doesn't exist; the traps are the whole interface.
 - **EPT pmaps are unusable on AMD** (INVEPT from `pmap_flush_tlbs`, even on `pmap_destroy` → #UD). The SVM backend keeps
@@ -126,7 +162,8 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
 - Read-only plus running our tools as the user is approved; load runs ≤ 2 min; no sudo, kextload, reboots or writes
   outside /tmp without asking the Orchestrator; clean /tmp afterwards. Apple binaries stay in the Dell's gitignored
   `temp/`, findings quote symbols/offsets only, redact identity from ioreg/sysctl output.
-- Sessions 2026-12-08: IOACPIPlane/AppleACPICPU, wire-limit sysctls, machdep.cpu reads (read-only, no /tmp use).
+- Sessions 2026-12-08: IOACPIPlane/AppleACPICPU, wire-limit sysctls, machdep.cpu reads; ~01:55Z the PRxx provider
+  properties via `ioreg` (all read-only, no /tmp use).
 - Sessions 2026-12-07 (this thread): ~19:30Z sysctl/ioreg reads (kern.uuid, ACPI plane); ~19:35–19:47Z A0c RE
   (shared cache, codesign, SDK headers; /tmp/a0c removed). Earlier thread: ~19:00Z, 19:07–19:17Z, ~19:40Z.
 

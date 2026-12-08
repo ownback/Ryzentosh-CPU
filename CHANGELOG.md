@@ -33,10 +33,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   - The TSA mitigation (VERW before guest entry) now depends on the CPU's microcode patch level, because Zen 3 and
     Zen 4 never report the VERW_CLEAR bit.
   - PHASE2-PLAN's A1 bullet now matches the ADR.
-  - Corrected: current QEMU and UTM don't read `kern.hv_support`. Virtualization.framework does, so VZ guests, Docker
-    Desktop and UTM's Apple backend still need it.
-  - No named client needs the in-kernel APIC or VMCS shadowing (A2). A2 is built when one does; the parity gaps stay
-    open until then.
+  - QEMU doesn't read `kern.hv_support`. UTM reads it through Virtualization.framework (its new-VM wizard), so VZ
+    guests, Docker Desktop and UTM need it.
+  - No named client needs the in-kernel APIC or VMCS shadowing (A2). A2 comes last in track A and is still owed
+    under the parity rule.
 - PHASE2-PLAN: the SMU mailbox addresses are confirmed by four code bases, and SMN access goes through the 0x60/0x64
   pair, as on Linux.
 - FINDINGS F-0004: the ~112 W all-core ceiling is the 7900X3D's stock voltage cap, so macOS isn't missing a power

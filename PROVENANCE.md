@@ -9,9 +9,11 @@ Every file derived from third-party code gets one row. Study-only sources (Vermi
 
 ## Planned (nothing copied yet)
 
+Sources an accepted design names as a future base. Nothing from them is in the tree yet. When a file is copied, it gets its own row in the table above, and the "studied, not copied" rows its design requires are added below.
+
 | Source | License | Note |
 |---|---|---|
-| [nofendian17/amdhv](https://github.com/nofendian17/amdhv) @ `627b9f1` | MIT, `Copyright (c) 2026 Illia Haidai` (`LICENSE:3`) | A1's code base (ADR-0004 §3.3). Committer nofendian17; no separate copyright line; covered by the repository LICENSE (Orchestrator, 2026-12-08). Each file copied later gets its own row above, plus `SPDX-License-Identifier: MIT` and that copyright line; amdhv's LICENSE ships with the kext. The Apple-derived tables (`VmcsFields.def`, `HvSlots.hpp`, `HvMsrs.hpp`) are re-derived, not copied. |
+| [nofendian17/amdhv](https://github.com/nofendian17/amdhv) @ `627b9f1` | MIT, `Copyright (c) 2026 Illia Haidai` (`LICENSE:3`) | A1's code base (ADR-0004 §3.3). Contributors nofendian17 (committer), bluefield-creator, Astral420, suwardhana and authors without a linked account; no separate copyright lines; covered by the repository LICENSE (Orchestrator, 2026-12-08, given for nofendian17; the extension to the others waits for its confirmation). Each file copied later gets its own row above, plus `SPDX-License-Identifier: MIT` and that copyright line, and amdhv's LICENSE ships with the kext. The Apple-derived tables (`VmcsFields.def`, `HvSlots.hpp`, `HvMsrs.hpp`) are re-derived, not copied. At copy time a "studied, not copied" row for bhyve and KVM, which amdhv's comments cite, is due (ADR-0004 §3.3 condition 2). |
 
 ## Studied, not copied
 
