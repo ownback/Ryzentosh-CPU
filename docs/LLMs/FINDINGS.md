@@ -136,7 +136,9 @@ Hypervisor.framework and its clients work, or does it ship a replacement framewo
   - The older "shim" mode (`DYLD_INSERT_LIBRARIES`) is a framework replacement and is out of bounds.
 - **Workarounds in the shipped native mode that do not pass the parity rule:**
   1. `kern.hv_support` is written by **decoding `hv_get_support()`'s machine code** for the variable's address. It is
-     0 after every boot, so a **LaunchDaemon (`rhv autostart`) sets it after login**. The boot-arg path is untested.
+     0 after every boot, so a **LaunchDaemon (`rhv autostart`) sets it from user space** once launchd has started it
+     at boot and the kext is up, after the first readers can run (corrected 2026-12-08; it was "after login"). The
+     boot-arg path is untested.
   2. It **evicts AppleHV** from the trap table at run time (`hv_release_traps` on Apple's live registration) and leaves
      AppleHV's callbacks registered.
   3. **Client patching:** `HvPatch.cpp` byte-patches Docker's HyperKit in process memory (CPUID-vendor and `verify_gla`

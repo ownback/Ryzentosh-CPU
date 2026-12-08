@@ -4,9 +4,12 @@ Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5
 `research/14-adr0004-deviation` (issue ownback/Ryzentosh#14).
 
 ## Phase
-**Phase 2. CPU#8 (docs) is in Fable re-check: ADR-0004 revision 5. Next is the ADR-0002 revision, then the B1 host
-side, tests first, by an implementer subagent at Opus 5.5/high. Bridge 0008 is pending (SMU reads now Part C). A1
-code waits for B1.**
+**Phase 2.**
+- CPU#8 (ADR-0004 revision 5) passed its Fable re-check (approve with nits, applied) and is ready for the
+  Orchestrator to merge.
+- CPU#9 (ADR-0002 revision 2) is in its first Fable review.
+- Then the B1 host side, tests first, by an implementer subagent at Opus 5.5/high.
+- Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
 
 ## Merged
 - **CPU#2** (205e641): v0.1 (TCXc/PCPT sensors + MCE block). rc1 live on the bench, 12h27 soak clean.
@@ -42,7 +45,31 @@ ADR-0004 revision 5, at the Orchestrator's request:
 - **C9 (TSA):** mitigation A gates on the microcode patch level (MSR 0x8B, ≥ 0x0A60120A for 19h/61h/2).
   `machdep.cpu.microcode_version` = 186 is AMD_Vanilla's constant (`_cpuid_set_generic_info` patch), not the patch
   level.
-- Next: Fable re-check (ruling on §3.2.2 by name), then mark CPU#8 ready. The Orchestrator merges.
+- **Fable re-check (claude-fable-5-2/high, on cf92e57): approve with nits. "Ruling on §3.2.2: accepted"**, platform
+  enablement, not a workaround. Its nits are applied in the follow-up commit:
+  - a symbol-table walk is rejected too;
+  - the read-back isn't a distinction;
+  - RyzenHV's daemon runs at boot, not "after login" (also fixed in F-0002);
+  - amdhv's toggle and un-publish;
+  - more host refusal paths;
+  - kclink proves the Libkern link;
+  - the pin race;
+  - the `mlock` side effect;
+  - the TSA stepping, per-CPU check, VERW form and PROVENANCE row.
+- CPU#8 is marked ready; the Orchestrator merges.
+
+## In flight: CPU#9 (branch `research/14-adr0002-cst`, from main 123e7da, docs only)
+- ADR-0002 revision 2:
+  - `_CST` lookup option (a): provider `_CST`, then the ACPI0007 device with `_UID` == `processor-id`, then HLT;
+    nothing registered if no CPU has one;
+  - §3.5 corrected (PRxx are SSDT-CPUR `Processor ()` objects);
+  - §3.7 firmware facts;
+  - no P_BLK and no SSDT change (§5.8);
+  - alternatives G and H;
+  - host test H4.
+- Committed without switching this worktree (plumbing), so the working tree of the CPU#8 branch still shows ADR-0002
+  as modified. Drop that copy after CPU#8 merges. STATE and CHANGELOG lines for it follow after CPU#8 merges.
+- Next: the first Fable review → fix → mark ready.
 
 ## Orchestrator decisions this session (2026-12-08)
 - **ADR-0002 `_CST`: option (a), generic.** Lookup order:
@@ -67,15 +94,15 @@ ADR-0004 revision 5, at the Orchestrator's request:
 - `machdep.cpu.signature` 0xA60F12 (19h/61h stepping 2); `machdep.cpu.microcode_version` 186 (AMD_Vanilla constant).
 
 ## Next steps
-1. CPU#8: Fable re-check (§3.2.2 by name) → fix → mark ready.
-2. ADR-0002 revision. Fold in:
+1. CPU#8: done (re-check passed, nits applied, ready).
+2. ADR-0002 revision (CPU#9, written). Folds in:
    - the `_CST` path above;
    - the firmware facts (C1 FFH MWAIT 0, C2 SystemIO 0x414 18 µs, C3 0x415 350 µs, `_CSD` HW_ALL, no `_OSC`/`_PDC`,
      no Notify 0x81, `_LPI` ignored);
    - "no P_BLK path";
    - O1/O6 answered.
 
-   Then Fable review.
+   Fable review running.
 3. **Switch to implementation** (tell the Orchestrator): the B1 host side by an implementer subagent
    (claude-opus-5-5/high), tests first.
    - `_CST` parser fixtures from the BIOS 4005 package;
