@@ -15,7 +15,12 @@ MODEL_SRCS := $(wildcard src/model/*.cpp)
 MODEL_HDRS := $(wildcard src/model/*.h)
 KEXT_SRCS  := src/kext/RyzentoshCPU.cpp src/kext/SensorKeys.cpp
 MCE_SRCS   := src/mceblock/RyzentoshCPUMCEBlock.cpp
-KEXT_HDRS  := $(wildcard src/kext/*.h) $(wildcard src/mceblock/*.h) $(wildcard third_party/VirtualSMCSDK/*) \
+PM_SRCS    := $(wildcard src/pm/*.cpp)
+# The model code the PM PlugIn links (ADR-0002 §5.2-§5.3): the gate and what it calls, nothing of the sensors.
+PM_MODEL   := src/model/PmGate.cpp src/model/CStateTable.cpp src/model/CpuJoin.cpp src/model/Fadt.cpp \
+              src/model/KernelShape.cpp src/model/Sha256.cpp
+KEXT_HDRS  := $(wildcard src/kext/*.h) $(wildcard src/mceblock/*.h) $(wildcard src/pm/*.h) \
+              $(wildcard third_party/VirtualSMCSDK/*) \
               $(wildcard third_party/Lilu/Headers/*)
 TESTS      := $(wildcard tests/host/*.cpp)
 TEST_HDRS  := $(wildcard tests/host/*.h)
@@ -50,13 +55,22 @@ TP_FLAGS := --system-header-prefix=Headers/ --system-header-prefix=VirtualSMCSDK
 
 KEXT     := $(BUILD)/RyzentoshCPU.kext
 PLUGIN   := $(KEXT)/Contents/PlugIns/RyzentoshCPUMCEBlock.kext
+PMPLUGIN := $(KEXT)/Contents/PlugIns/RyzentoshCPUPM.kext
 # The sensor service: model code, the kext sources, VirtualSMC. The MCE block PlugIn: its own class plus the CPU
-# identity decoder, kernel KPIs only.
+# identity decoder, kernel KPIs only. The PM PlugIn (B1): its sources and the gate's model code, kernel KPIs only.
 KOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(MODEL_SRCS) $(KEXT_SRCS)) $(BUILD)/kobj/kmod_cpu.o
 POBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(MCE_SRCS) src/model/CpuIdentity.cpp) $(BUILD)/kobj/kmod_mceblock.o
+MOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(PM_SRCS) $(PM_MODEL)) $(BUILD)/kobj/kmod_pm.o
+# Extra defines for the PM PlugIn's own sources only. Round C's C0 target builds with PM_DEFS=-DRCPU_PM_DRYRUN=1 into
+# its own BUILD directory (the one switch, read only in src/pm/PmAdapter.cpp).
+PM_DEFS  ?=
 KLINK    := ZERO_AR_DATE=1 $(CXX) -arch x86_64 -Xlinker -kext -Xlinker -oso_prefix -Xlinker $(CURDIR)/ -nostdlib \
             -lkmodc++ -lkmod -lcc_kext -isysroot $(SDK)
 
+# Before the generic rule: make 3.81 (macOS) takes the first matching pattern.
+$(BUILD)/kobj/pm/%.o: src/pm/%.cpp $(MODEL_HDRS) $(KEXT_HDRS) Makefile
+	@mkdir -p $(dir $@)
+	$(CXX) $(STD) -fapple-kext $(STRICT) $(KFLAGS) $(TP_FLAGS) $(PM_DEFS) -c $< -o $@
 $(BUILD)/kobj/%.o: src/%.cpp $(MODEL_HDRS) $(KEXT_HDRS) Makefile
 	@mkdir -p $(dir $@)
 	$(CXX) $(STD) -fapple-kext $(STRICT) $(KFLAGS) $(TP_FLAGS) -c $< -o $@
@@ -66,6 +80,10 @@ $(BUILD)/kobj/kmod_cpu.o: src/kext/kmod_info.c Makefile
 $(BUILD)/kobj/kmod_mceblock.o: src/kext/kmod_info.c Makefile
 	@mkdir -p $(dir $@)
 	clang $(WARN) $(KFLAGS) -DRCPU_BUNDLE_ID=com.ryzentosh.cpu.mceblock -DRCPU_REFUSE_UNLOAD=0 -c $< -o $@
+# The PM PlugIn never unloads (ADR-0002 §7 Lifecycle): a registered table can't be withdrawn.
+$(BUILD)/kobj/kmod_pm.o: src/kext/kmod_info.c Makefile
+	@mkdir -p $(dir $@)
+	clang $(WARN) $(KFLAGS) -DRCPU_BUNDLE_ID=com.ryzentosh.cpu.pm -DRCPU_REFUSE_UNLOAD=1 -c $< -o $@
 
 # finish-binary <bundle> <name>: dSYM, strip, and the checks every shipped binary must pass.
 define finish-binary
@@ -86,26 +104,34 @@ define check-plist
 endef
 
 kext: $(KEXT)
-$(KEXT): $(KOBJS) $(POBJS) src/kext/Info.plist src/mceblock/Info.plist
-	@rm -rf $@ && mkdir -p $@/Contents/MacOS $(PLUGIN)/Contents/MacOS
+$(KEXT): $(KOBJS) $(POBJS) $(MOBJS) src/kext/Info.plist src/mceblock/Info.plist src/pm/Info.plist
+	@rm -rf $@ && mkdir -p $@/Contents/MacOS $(PLUGIN)/Contents/MacOS $(PMPLUGIN)/Contents/MacOS
 	$(KLINK) $(KOBJS) -o $@/Contents/MacOS/RyzentoshCPU
 	$(KLINK) $(POBJS) -o $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock
+	$(KLINK) $(MOBJS) -o $(PMPLUGIN)/Contents/MacOS/RyzentoshCPUPM
 	@# The IOKit classes' metaclass constructors are static initializers by design (libkmodc++ runs them); the model
 	@# code must have none.
 	@! nm $(filter $(BUILD)/kobj/model/%,$(KOBJS)) | grep -E '__GLOBAL__sub_I|__cxx_global' || { echo "kext: static initializer in model code"; exit 1; }
-	@# The PlugIn must not depend on VirtualSMC or Lilu: it works without them (ADR-0001 §5).
+	@# The PM PlugIn's own code has none either: its globals are constant-initialized (the hot path reads them).
+	@! nm $(filter $(BUILD)/kobj/pm/Pm%,$(MOBJS)) | grep -E '__GLOBAL__sub_I|__cxx_global' || { echo "kext: static initializer in the PM PlugIn"; exit 1; }
+	@# The PlugIns must not depend on VirtualSMC or Lilu: they work without them (ADR-0001 §5, ADR-0002 §5.1).
 	@! nm -u $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock | grep -iE 'vsmc|virtualsmc|lilu' || { echo "kext: the MCE block imports VirtualSMC/Lilu"; exit 1; }
+	@! nm -u $(PMPLUGIN)/Contents/MacOS/RyzentoshCPUPM | grep -iE 'vsmc|virtualsmc|lilu' || { echo "kext: the PM PlugIn imports VirtualSMC/Lilu"; exit 1; }
 	@# kmod_info names: each binary carries its own bundle id, never the unexpanded macro name.
 	@strings -a $@/Contents/MacOS/RyzentoshCPU | grep -qx 'com.ryzentosh.cpu' || { echo "kext: kmod name of RyzentoshCPU"; exit 1; }
 	@strings -a $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock | grep -qx 'com.ryzentosh.cpu.mceblock' || { echo "kext: kmod name of the PlugIn"; exit 1; }
-	@! strings -a $@/Contents/MacOS/RyzentoshCPU $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock | grep -q RCPU_BUNDLE_ID || { echo "kext: unexpanded kmod name"; exit 1; }
+	@strings -a $(PMPLUGIN)/Contents/MacOS/RyzentoshCPUPM | grep -qx 'com.ryzentosh.cpu.pm' || { echo "kext: kmod name of the PM PlugIn"; exit 1; }
+	@! strings -a $@/Contents/MacOS/RyzentoshCPU $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock $(PMPLUGIN)/Contents/MacOS/RyzentoshCPUPM | grep -q RCPU_BUNDLE_ID || { echo "kext: unexpanded kmod name"; exit 1; }
 	$(call finish-binary,$@,RyzentoshCPU)
 	$(call finish-binary,$(PLUGIN),RyzentoshCPUMCEBlock)
+	$(call finish-binary,$(PMPLUGIN),RyzentoshCPUPM)
 	cp src/kext/Info.plist $@/Contents/Info.plist
 	cp src/mceblock/Info.plist $(PLUGIN)/Contents/Info.plist
+	cp src/pm/Info.plist $(PMPLUGIN)/Contents/Info.plist
 	$(call check-plist,$@/Contents/Info.plist,com.ryzentosh.cpu)
 	$(call check-plist,$(PLUGIN)/Contents/Info.plist,com.ryzentosh.cpu.mceblock)
-	@echo "kext: $@ with PlugIns/RyzentoshCPUMCEBlock.kext (not signed; OpenCore injection doesn't need a signature)"
+	$(call check-plist,$(PMPLUGIN)/Contents/Info.plist,com.ryzentosh.cpu.pm)
+	@echo "kext: $@ with PlugIns/RyzentoshCPUMCEBlock.kext and PlugIns/RyzentoshCPUPM.kext (not signed; OpenCore injection doesn't need a signature)"
 
 # Every undefined symbol is exported by a library the Info.plist declares: Apple's from the pinned KDK, Lilu's and
 # VirtualSMC's from the pinned release binaries (tools/kext/fetch-deps.sh, sha256-checked).
@@ -114,6 +140,7 @@ symbols: $(KEXT)
 	tools/kext/fetch-deps.sh $(BUILD)/deps
 	tools/kext/check_symbols.sh $(KEXT) "$(KDK)" $(BUILD)/deps
 	tools/kext/check_symbols.sh $(PLUGIN) "$(KDK)" $(BUILD)/deps
+	tools/kext/check_symbols.sh $(PMPLUGIN) "$(KDK)" $(BUILD)/deps
 
 # The build check's pins (ADR-0002 §5.3): from the KDK kernel's code and DWARF; offsets, lengths, digests and layout
 # numbers only. The same input gives byte-identical output.
@@ -129,8 +156,8 @@ shapes-check: | $(BUILD)
 	diff -u $(PINS_HDR) $(BUILD)/KernelPins25G241.h
 	@echo "shapes-check: $(PINS_HDR) matches the kernel"
 
-# OpenCore's own linker on a copy of the boot KC: Lilu, VirtualSMC, RyzentoshCPU and the PlugIn; then the PlugIn alone
-# (local only).
+# OpenCore's own linker on a copy of the boot KC: Lilu, VirtualSMC, RyzentoshCPU and both PlugIns; then each PlugIn
+# alone (local only).
 kclink: $(KEXT)
 	tools/kext/fetch-deps.sh $(BUILD)/deps
 	tools/kext/kclink.sh $(KEXT) $(BUILD)/deps
@@ -150,8 +177,8 @@ analyze:
 	for f in $(MODEL_SRCS); do \
 	  $(CXX) $(STD) --analyze -Xclang -analyzer-werror -Xclang -analyzer-output=text $$f -o /dev/null || exit 1; \
 	done
-	for f in $(KEXT_SRCS) $(MCE_SRCS); do \
-	  $(CXX) $(STD) -fapple-kext $(KFLAGS) $(TP_FLAGS) --analyze -Xclang -analyzer-werror -Xclang -analyzer-output=text $$f -o /dev/null || exit 1; \
+	for f in $(KEXT_SRCS) $(MCE_SRCS) $(PM_SRCS); do \
+	  $(CXX) $(STD) -fapple-kext $(KFLAGS) $(TP_FLAGS) $(PM_DEFS) --analyze -Xclang -analyzer-werror -Xclang -analyzer-output=text $$f -o /dev/null || exit 1; \
 	done
 
 PKG_TIME := $(shell TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M.%S 2>/dev/null || echo 202601010000.00)
@@ -166,7 +193,8 @@ package: $(KEXT)
 	@# Reproducible: fixed modes, every mtime = the commit time (UTC), entries in sorted order, no extra attributes.
 	cd $(BUILD)/pkg && find . -type d -exec chmod 755 {} + && find . -type f -exec chmod 644 {} + && \
 	  chmod 755 RyzentoshCPU.kext/Contents/MacOS/RyzentoshCPU \
-	    RyzentoshCPU.kext/Contents/PlugIns/RyzentoshCPUMCEBlock.kext/Contents/MacOS/RyzentoshCPUMCEBlock && \
+	    RyzentoshCPU.kext/Contents/PlugIns/RyzentoshCPUMCEBlock.kext/Contents/MacOS/RyzentoshCPUMCEBlock \
+	    RyzentoshCPU.kext/Contents/PlugIns/RyzentoshCPUPM.kext/Contents/MacOS/RyzentoshCPUPM && \
 	  find . -exec env TZ=UTC touch -h -t $(PKG_TIME) {} + && \
 	  find . -mindepth 1 | LC_ALL=C sort | TZ=UTC zip -qX -D ../RyzentoshCPU-$(VERSION).zip -@
 	cd $(BUILD) && shasum -a 256 RyzentoshCPU-$(VERSION).zip | tee RyzentoshCPU-$(VERSION).zip.sha256
