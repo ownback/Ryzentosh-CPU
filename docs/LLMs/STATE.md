@@ -38,7 +38,7 @@ round, the review fix round and rounds A–C earlier that day), branch
 - **A1 follow-up** (needs `src/`, after the bench): N-a the setters' ordering comment (program order of
   `publishBlocks` before `registerDispatch` plus TSO; `gPublished` pairs only with the ioreg reader); N-b a HALT C1
   inserted by `ensureHaltC1` leaves no trace in `CStatesGate` (add the `DropReport` counts to the report, so
-  `ParsedStates` can't read parsed + 1); N1 (the `machdep.ryzentosh` parents move to the main kext).
+  `ParsedStates` can't read parsed + 1); N1 (the `machdep.ryzentosh` parents move to the main kext). Rev-5 review follow-ups: S-a (the `_CST of nub` log line prints mwait before the rule, and `c1MwaitToHalt` is not exposed), N-a (the rule is keyed on index 0 only), N-b (HLT-state time includes handler time); bench checks deferred: C3, C6, C9.
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
 - **Bench C2 FAILED** on the registering build (C3 31% of idle time vs Linux 98.9%; 33.6 W vs 28.3 W). Cause: the
   §5.5 step 5 predictor locked SMT second threads out of C3 for minutes (ADR-0002 §12 item 35). **Revision 4 fix
@@ -106,6 +106,7 @@ round, the review fix round and rounds A–C earlier that day), branch
       c0c667599bf87c763f57055e2f0b502bd0e339a580b571b54df00a5cd5eeca56.
   - Next: a short re-review, then one registering boot with one ≤ 5-min power read (C2 restated), one sleep/wake by
     the owner (C4), C6.
+- **Bench, revision 5** (2026-12-12): C1 pass, C2 pass (mean 28.44 W, C3 69.0%), C7 pass, C8 measured with no difference against `hlt`, C10 wakeload no difference (audio cancelled). C3, C6 and C9 deferred to A1; C4 (one sleep/wake by the owner) pending; C5 cancelled.
 
 ## Merged
 - **CPU#2** (205e641): v0.1 (TCXc/PCPT sensors + MCE block). rc1 live on the bench, 12h27 soak clean.
