@@ -67,8 +67,12 @@ PM_DEFS  ?=
 KLINK    := ZERO_AR_DATE=1 $(CXX) -arch x86_64 -Xlinker -kext -Xlinker -oso_prefix -Xlinker $(CURDIR)/ -nostdlib \
             -lkmodc++ -lkmod -lcc_kext -isysroot $(SDK)
 
+# The PM sources rebuild when PM_DEFS changes, so a C0 build can't reuse the registering objects (and vice versa).
+# The stamp is rewritten (at parse time) only when its content differs.
+PM_DEFS_STAMP := $(BUILD)/kobj/pm/pm_defs
+$(shell mkdir -p $(BUILD)/kobj/pm && { echo '$(PM_DEFS)' | cmp -s - $(PM_DEFS_STAMP) || echo '$(PM_DEFS)' > $(PM_DEFS_STAMP); })
 # Before the generic rule: make 3.81 (macOS) takes the first matching pattern.
-$(BUILD)/kobj/pm/%.o: src/pm/%.cpp $(MODEL_HDRS) $(KEXT_HDRS) Makefile
+$(BUILD)/kobj/pm/%.o: src/pm/%.cpp $(MODEL_HDRS) $(KEXT_HDRS) Makefile $(PM_DEFS_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(STD) -fapple-kext $(STRICT) $(KFLAGS) $(TP_FLAGS) $(PM_DEFS) -c $< -o $@
 $(BUILD)/kobj/%.o: src/%.cpp $(MODEL_HDRS) $(KEXT_HDRS) Makefile

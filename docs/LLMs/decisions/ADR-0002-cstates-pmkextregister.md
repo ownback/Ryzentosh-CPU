@@ -877,5 +877,16 @@ Added 2026-12-12 (CPU#10 part 3, round B), the PlugIn's kernel code (`src/pm/`):
 25. **The hot path, as linked** (bench build): `rcpu_pm_machine_idle` calls `_cpu_number` and `_mach_absolute_time`
     only, and the four setters and getters call nothing. BM_STS is cleared only on the status port where it was seen
     set. Round C's `make audit` (H7) turns this into a build check.
+26. **The nubs to wait for are found as the platform expert's children** (§5.2 step 1.3). `getMatchingServices`
+    returns only services in the matched state (25G241: it passes `kIOServiceMatchedState`, 4, to
+    `copyExistingServices`), and AppleACPIPlatform registers its nubs asynchronously (`registerService(0)` at 0x2d57,
+    0x3417 and 0x10d3). So right after the expert's `start()` the nubs still matching, the ones step 1.3 waits for,
+    wouldn't be listed. The worker takes `IOService::getPlatform()`'s service-plane children (a retained snapshot)
+    and calls `waitQuiet()` on each whose `compareName` accepts "processor" or "ACPI0007", the test `IONameMatch`
+    applies. Collection (§5.2 steps 2–3) then uses `getMatchingServices`, as every nub it lists is quiet and matched.
+    The bench's 24 AppleACPICPU instances are registered and matched (ioreg, 2026-12-12).
+27. **`PM_DEFS` is part of the PM objects' inputs.** The Makefile keeps it in a stamp file that changes only when
+    the value does, so switching between the registering and the C0 build recompiles the PlugIn's sources (bench:
+    3 objects each way, none on a no-op rebuild).
 
 Models: implementer claude-opus-5-5 (round B).

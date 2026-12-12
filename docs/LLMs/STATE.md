@@ -121,9 +121,12 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
   - C0 hook-up for round C: `PM_DEFS=-DRCPU_PM_DRYRUN=1` (Makefile) is read only in `PmAdapter.cpp`; the dry-run
     binary has one `pmKextRegister` call, with a NULL table (bench-checked).
   - Bench build (2026-12-12, clone in `/tmp/rcpu-b1` on the dev install, removed afterwards): `make kext symbols
-    kclink analyze shapes-check` pass; the PlugIn's 336 imports resolve against the declared libraries and in the
+    kclink analyze shapes-check` pass; the PlugIn's 338 imports resolve against the declared libraries and in the
     KC link (also alone); the linked `MachineIdle` calls only `_cpu_number` and `_mach_absolute_time`, the setters
-    nothing. ADR-0002 §12 items 15–25 record the choices.
+    nothing. The adapter (not the hot path) imports `___bzero`, `___stack_chk_*`, `_snprintf` and `_strnlen`, all
+    from Libkern. ADR-0002 §12 items 15–27 record the choices.
+  - Open for C0: v0.1's "os_log lines don't show in `log show --last boot`" may hide the PlugIn's log too;
+    `CStatesGate` in ioreg carries the same report.
 - **Part 3, round C** (next): H7 `make audit`, the C0 and C7 build targets, TESTPLAN. Then a Fable code review and
   the C0 candidate.
 

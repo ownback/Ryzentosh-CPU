@@ -272,22 +272,48 @@ bool hookWaitForPlatform(void *) {
 	return true;
 }
 
-void waitQuietAll(OSDictionary *matching) {
-	if (matching == nullptr)
-		return;
-	OSIterator *it = IOService::getMatchingServices(matching);
-	matching->release();
-	if (it == nullptr)
-		return;
-	while (OSObject *o = it->getNextObject())
-		if (IOService *s = OSDynamicCast(IOService, o))
-			s->waitQuiet(UINT64_MAX);
-	it->release();
+// The service-plane children of `e`, retained in an array (NULL without memory). A snapshot, so no registry iterator
+// is held while the caller blocks; retried while the child set changes under the iterator.
+OSArray *copyChildren(IORegistryEntry *e) {
+	for (uint32_t attempt = 0; attempt < 8; attempt++) {
+		OSIterator *it = e->getChildIterator(gIOServicePlane);
+		if (it == nullptr)
+			return nullptr;
+		OSArray *a = OSArray::withCapacity(128);
+		if (a != nullptr)
+			while (OSObject *o = it->getNextObject())
+				a->setObject(o);
+		const bool valid = it->isValid();
+		it->release();
+		if (a == nullptr || valid)
+			return a;
+		a->release();
+	}
+	return nullptr;
 }
 
+// §5.2 step 1.3. The nubs are found as the platform expert's children, not with getMatchingServices: that only returns
+// services already in the matched state (25G241: IOService::getMatchingServices passes kIOServiceMatchedState to
+// copyExistingServices), and AppleACPIPlatform registers its nubs asynchronously (registerService(0) at 0x2d57 and
+// 0x3417), so right after the expert's start() some are still matching, and those are exactly the ones to wait for
+// (ADR-0002 §12 item 26). Every nub is a direct child of the expert (§5.2 step 1.2). compareName is the test that
+// IONameMatch (nameMatching) applies, through the platform expert's compareNubName for a platform nub.
 void hookWaitQuietNubs(void *) {
-	waitQuietAll(IOService::nameMatching("processor"));
-	waitQuietAll(IOService::nameMatching("ACPI0007"));
+	IOService *expert = IOService::getPlatform();
+	OSString *processor = OSString::withCString("processor");
+	OSString *acpi0007 = OSString::withCString("ACPI0007");
+	OSArray *children = expert != nullptr ? copyChildren(expert) : nullptr;
+	if (children != nullptr) {
+		for (unsigned i = 0; i < children->getCount(); i++) {
+			IOService *nub = OSDynamicCast(IOService, children->getObject(i));
+			if (nub != nullptr && ((processor != nullptr && nub->compareName(processor)) ||
+			                       (acpi0007 != nullptr && nub->compareName(acpi0007))))
+				nub->waitQuiet(UINT64_MAX);
+		}
+		children->release();
+	}
+	releaseAndClear(processor);
+	releaseAndClear(acpi0007);
 }
 
 uint32_t hookCollectCpuNubs(void *ctx, CpuNub *out, uint32_t max) {
