@@ -263,3 +263,119 @@ TEST(idle_bm_rerun_never_type3) {
 				}
 	CHECK_EQ(picks, 3u * 8u * 6u * 4u);
 }
+
+// ---- The predictor in a closed loop (ADR-0002 §5.5 step 5, §12 item 35) -------------------------------------------
+// Each sleep runs rcpu_pm_machine_idle's sequence (PmIdle.cpp) over the real model functions: choose (steps 3-5), the
+// BM_STS re-choice on a type-3 pick (step 6), "enter" it for d, then update the predictor from d.
+
+namespace {
+constexpr uint64_t kMs = 1000 * kUs;
+constexpr uint64_t kS = 1000 * kMs;
+
+struct Loop {
+	IdleState s[kMaxCStates];
+	uint32_t n;
+	Predictor p;
+	Loop() {
+		std::memset(this, 0, sizeof *this);
+		n = buildIdleStates(kBench, s);
+	}
+	// One MachineIdle entry that idles for d with that budget and limit; BM_STS reads as set when bm. Returns the
+	// state entered.
+	uint32_t sleep(uint64_t d, uint64_t budget, uint64_t limit = kLimitNone, bool bm = false) {
+		uint32_t st = selectState(s, n, budget, limit, p, 3);
+		if (s[st].acpiType == 3 && bm)
+			st = selectState(s, n, budget, limit, p, 2);
+		recordWake(p, st, d, s);
+		return st;
+	}
+	// A timer sleep of d: the timer is armed 3 ms after it.
+	uint32_t timerSleep(uint64_t d, uint64_t limit = kLimitNone) { return sleep(d, d + 3 * kMs, limit); }
+	// Timer sleeps of d until one enters `want`: how many did not (at most `cap`).
+	uint32_t sleepsUntil(uint32_t want, uint64_t d, uint64_t limit = kLimitNone, uint32_t cap = 1000) {
+		uint32_t lost = 0;
+		while (lost < cap && timerSleep(d, limit) != want)
+			lost++;
+		return lost;
+	}
+};
+} // namespace
+
+TEST(idle_loop_one_early_wake) {
+	// D4 test 1: from the boot state, one 100 µs wake in C3 (an interrupt well before the 33 ms timer), then 30 ms
+	// timer sleeps with a 33 ms budget and no limit: C3 by the 3rd sleep, and C3 from then on.
+	Loop l;
+	CHECK_EQ(l.sleep(100 * kUs, 33 * kMs), 2u);
+	uint32_t first = 1000;
+	for (uint32_t i = 0; i < 100; i++) {
+		const uint32_t st = l.sleep(30 * kMs, 33 * kMs);
+		if (st == 2 && first == 1000)
+			first = i;
+		if (first != 1000)
+			CHECK_EQ(st, 2u);
+	}
+	CHECK(first <= 2);
+}
+
+TEST(idle_loop_burst_after_long_sleeps) {
+	// D4 test 2: 500 x 5 s sleeps, then 32 interrupt wakes after 100 µs each, then 5 s sleeps: back in C3 within 2
+	// sleeps (at most 2 out of C3, the 3rd in C3).
+	Loop l;
+	for (uint32_t i = 0; i < 500; i++)
+		CHECK_EQ(l.timerSleep(5 * kS), 2u);
+	uint32_t outOfC3 = 0;
+	for (uint32_t i = 0; i < 32; i++)
+		outOfC3 += l.sleep(100 * kUs, 5 * kS) != 2 ? 1u : 0u;
+	CHECK(outOfC3 > 0);   // the burst does step C3 down
+	CHECK(l.sleepsUntil(2, 5 * kS) <= 2);
+	CHECK_EQ(l.timerSleep(5 * kS), 2u);
+}
+
+TEST(idle_loop_burst_c2_to_c1) {
+	// D4 test 3: the same pattern one state shallower. A 20 µs latency limit makes C2 the deepest allowed state;
+	// 32 wakes after 5 µs (below C2's 36 µs residency) step it down to C1; back in C2 within 2 sleeps.
+	Loop l;
+	const uint64_t limit = 20 * kUs;
+	for (uint32_t i = 0; i < 500; i++)
+		CHECK_EQ(l.timerSleep(5 * kS, limit), 1u);
+	uint32_t inC1 = 0;
+	for (uint32_t i = 0; i < 32; i++)
+		inC1 += l.sleep(5 * kUs, 5 * kS, limit) == 0 ? 1u : 0u;
+	CHECK(inC1 > 0);
+	CHECK(l.sleepsUntil(1, 5 * kS, limit) <= 2);
+	CHECK_EQ(l.timerSleep(5 * kS, limit), 1u);
+	// Without the limit the 5 µs wakes step both C3 and C2 down, to C1; back in C3 within 2 sleeps.
+	Loop m;
+	for (uint32_t i = 0; i < 500; i++)
+		CHECK_EQ(m.timerSleep(5 * kS), 2u);
+	uint32_t last = 2;
+	for (uint32_t i = 0; i < 32; i++)
+		last = m.sleep(5 * kUs, 5 * kS);
+	CHECK_EQ(last, 0u);
+	CHECK(m.sleepsUntil(2, 5 * kS) <= 2);
+}
+
+TEST(idle_loop_bm_sts_always_set) {
+	// D4 test 4: BM_STS set before every entry: C2, never C3 (step 6 is unchanged). Once it reads clear, C3 at once.
+	Loop l;
+	for (uint32_t i = 0; i < 200; i++)
+		CHECK_EQ(l.sleep(5 * kS, 5 * kS + 3 * kMs, kLimitNone, true), 1u);
+	for (uint32_t i = 0; i < 50; i++)
+		CHECK_EQ(l.sleep(30 * kMs, 33 * kMs, kLimitNone, true), 1u);
+	CHECK_EQ(l.timerSleep(5 * kS), 2u);
+}
+
+TEST(idle_loop_short_sleeps_then_long) {
+	// D4 test 5: a long run of short sleeps (10 µs, below C2's 36 µs residency) settles in C1; then long sleeps
+	// return to C3 within 2.
+	Loop l;
+	uint32_t c1Tail = 0;
+	for (uint32_t i = 0; i < 2000; i++) {
+		const uint32_t st = l.sleep(10 * kUs, 5 * kS);
+		if (i >= 1000)
+			c1Tail += st == 0 ? 1u : 0u;
+	}
+	CHECK_EQ(c1Tail, 1000u);
+	CHECK(l.sleepsUntil(2, 5 * kS) <= 2);
+	CHECK_EQ(l.timerSleep(5 * kS), 2u);
+}
