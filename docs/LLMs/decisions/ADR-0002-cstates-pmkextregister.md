@@ -780,3 +780,27 @@ code against them.
    are always inlined (`HotPath.h`) and have none.
 
 Models: implementer claude-opus-5-5/high; Lead review claude-opus-5-5.
+
+Added 2026-12-12 (CPU#10 part 3), from the B1 RE note ([re/B1-pm-interfaces.md](../re/B1-pm-interfaces.md)):
+
+7. **The setters are live from step 12's `pmKextRegister`, before `initComplete`, and may run concurrently** (§3.2,
+   §3.4, §5.6).
+   - `ml_set_maxbusdelay`/`ml_set_maxintdelay` call the setter as soon as `pmDispatch` and the field are non-NULL, with
+     no `pmInitDone` check. `ml_get_maxintdelay` likewise; only `ml_get_maxbusdelay`, `MachineIdle` and the replay wait
+     for `pmInitDone`.
+   - Two callers can overlap: a CPU at IF=0 in `machine_idle`'s early-limit replay, and an IOService thread at IF=1
+     under IOService's latency lock. Both go through one atomic 64-bit store with no lock, so neither can tear or
+     block the other. xnu's own last-writer race (a replayed early value can overwrite a newer IOService value) is
+     inherited.
+   - The values are a `uint32_t` ns from IOService, zero-extended. 0xFFFFFFFF means no restriction; `DELAY_UNSET` (all
+     ones, 64-bit) is never passed but still means none.
+   - The setters store the value as given, and the getters return it (§5.6). `MachineIdle` normalizes on every read
+     (`normalizedLimitNs`), so the getters never report a value the kernel didn't pass. The limits line is
+     initialised to "none" in step 10, before the call that makes the setters reachable.
+8. **Extent ends.** §5.3 writes the extents with inclusive ends (0xffffff80003f003c, 0xffffff80003f00b8); item 1 and
+   `KernelPins25G241.h` use exclusive ends (0xffffff80003f003d, 0xffffff80003f00b9). They cover the same bytes: 493
+   and 57.
+9. **C0 compares the full `kern.uuid`** with `kPinnedKernelUuid` (1291D44A-C0CD-3AC7-A9E4-CA2749B33959), exactly, all
+   36 characters. §3.1 records only the prefix; the full value is the KDK kernel's LC_UUID and the bench's running
+   `kern.uuid` (2026-12-12). It is a C0-reported check only. The registering build's gate stays the shapes of §5.3,
+   which also hold on a kernel with another UUID but the same functions.
