@@ -1,6 +1,6 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5; max while designing, the
+Updated: 2026-12-12 (B1 part 3 round A, by the implementer); before that 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5; max while designing, the
 implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14).
 
 ## 2026-12-09 — Workflow policy sync
@@ -18,8 +18,10 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
 - Part 2 is committed (f7ed2f9): the fail-closed build check (SHA-256 pins of masked kernel-function shapes, generated
   from the KDK kernel), the PM layouts (H3) and the CPU join (H4). 123 host tests. ADR-0002 §12 records the
   implementation decisions.
-- Next: part 3 (the gate runner, H5), then part 4 (the kext glue), the bench build, a Fable code review, and the C0
-  dry-run candidate to the Orchestrator. Draft PR: CPU#10.
+- Part 3 round A is committed (e9b65d8 docs, b94a499 model): the gate runner (H5) with the C0 dry-run variant and the
+  latency setters (H3). 181 host tests.
+- Next: part 3 round B (the kext glue, H7 `make audit`, the C0/C7 builds), the bench build, a Fable code review, and
+  the C0 dry-run candidate to the Orchestrator. Draft PR: CPU#10.
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
 
 ## Merged
@@ -89,12 +91,24 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
   - ADR-0002 §12 records the implementation notes: hashed shapes; `initComplete`'s two decoded targets are checked
     too; `getsegbynamefromheader` (kpi.private) for condition 3; part 1's parser choices; the H4 typo (C00C); no
     stack arrays on the idle path (the stack protector would add `___stack_chk_fail`).
-- **Part 3** (next): the gate runner over an abstract platform (§5.2–§5.3, H5), with the C0 dry-run mode; the
-  `start()` claim and its refusal; the FADT type-3 drop applied before gate 9; shared identical tables; the per-CPU
-  block layout (§5.3 step 10).
-- **Part 4**: the kext glue. The RyzentoshCPUPM PlugIn, its kernel thread, the IOKit/ACPI adapters, MachineIdle's
-  MONITOR/MWAIT, port and HLT entry, the sysctl and properties, the unload refusal; Makefile targets (symbols,
-  kclink, the H7 audit) and the C0/C7 builds.
+- **Part 3, round A** (done 2026-12-12; implementer claude-opus-5-5): model code and host tests only, no kext code.
+  - Docs (e9b65d8): the B1 RE note in `re/B1-pm-interfaces.md` (host paths scrubbed; addendum: the bench's
+    `kern.uuid` is the full pinned UUID, read 2026-12-12); F-0003 updated; ADR-0002 §12 items 7–9 (setters live
+    before `initComplete` and concurrent, 32-bit values; extent-end convention; C0 compares the full `kern.uuid`).
+  - Model (b94a499): `PmGate.*`, the start claim and the gate runner over `PmPlatform` (one function pointer per
+    external call), §5.2 steps 1–6 and §5.3 steps 1–12 in order, one reason per refusal from a closed enum with
+    stable strings; the C0 dry run as `runPmGate<PmGateMode::DryRun>` (through step 10, every check reported, no
+    full `pmKextRegister` instantiated, `kern.uuid` reported only); step 10's shared tables and per-CPU blocks in a
+    caller-provided wired buffer (8192 bytes on the bench). `PmLatency.h`: the setters and getters (one relaxed atomic
+    store or load). ADR-0002 §12 items 10–14 record the choices.
+  - H3's mirrors, static_asserts and `makeDispatchTable` were already in part 2 (`PmLayout.h`); round A adds the
+    latency half and an explicit every-other-slot-NULL test.
+  - 181 tests and 12875 checks, g++ and clang++ under ASan/UBSan.
+  - Open to the Lead: is the C0-only, reported-not-refused `kern.uuid` check right (§12 item 9)?
+- **Part 3, round B** (next): the kext glue. The RyzentoshCPUPM PlugIn and its `PmPlatform` adapter (kernel thread,
+  IOKit/ACPI hooks, `__common` via `_mh_execute_header`, the wired block buffer), MachineIdle's MONITOR/MWAIT, port
+  and HLT entry, the four setter/getter wrappers over the limits line, the sysctl and properties, the unload refusal;
+  H7 `make audit`; the C0 and C7 build targets. Then the bench build, a Fable code review, and the C0 candidate.
 
 ## Orchestrator decisions this session (2026-12-08)
 - **ADR-0002 `_CST`: option (a), generic.** Lookup order:
@@ -136,8 +150,7 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
 - `machdep.cpu.signature` 0xA60F12 (19h/61h stepping 2); `machdep.cpu.microcode_version` 186 (AMD_Vanilla constant).
 
 ## Next steps
-1. B1 parts 3 and 4 (above), each by the implementer (claude-opus-5-5/high), tests first. The Lead reviews and
-   commits.
+1. B1 part 3 round B (above), by the implementer, tests first. The Lead reviews.
 2. Bench build (`make kext symbols kclink analyze`, read-only), the Fable code review, then the C0 dry-run candidate
    to the Orchestrator (artifact path + sha256). The registering candidate follows C0.
 3. A1 code only after B1 has passed its candidate boot (one EFI change at a time).

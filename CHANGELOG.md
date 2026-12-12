@@ -17,6 +17,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   checks the section bounds for ADR-0004.
 - The kernel's PM table layouts, checked at compile time against the KDK's debug information, and the join of the
   CPUs to the firmware's processor devices by `_UID`. 37 new host tests (123 in all).
+- The host-tested registration gate for B1: every check of ADR-0002 §5.2–§5.3 in order over an abstract platform, so
+  that any failure leaves the kernel's `hlt` idle with exactly one stated reason; a compile-time dry-run variant for
+  the first test boot that never registers; the per-CPU idle data laid out one cache line apart; and the drivers'
+  latency limits stored as one atomic value each. A reverse-engineering note on the kernel's PM interface confirms
+  the design. 58 new host tests (181 in all).
 
 ### Documentation (phase 2 design)
 - ADR-0004 (proposed, revision 4, approved by the Fable review with its fixes applied): Hypervisor.framework on AMD
