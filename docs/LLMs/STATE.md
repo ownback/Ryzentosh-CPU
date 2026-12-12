@@ -42,7 +42,7 @@ round and rounds A–C earlier that day), branch
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
 - **Bench C2 FAILED** on the registering build (C3 31% of idle time vs Linux 98.9%; 33.6 W vs 28.3 W). Cause: the
   §5.5 step 5 predictor locked SMT second threads out of C3 for minutes (ADR-0002 §12 item 35). **Revision 4 fix
-  round (Dell only, not built on the Mac yet):**
+  round:**
   - Tests first (d31a509): five closed-loop H2 scenarios; 4 of them failed on the old predictor (9 checks).
   - Fix (0f532c9): a 2-bit miss counter per state, judged on every wake for states 1..candidate; per-CPU ioreg
     `BudgetCapped`, `LimitCapped`, `PredictorStepDowns`, `BMDemotions`; `CStatesGate` `WorkerStartNs`,
@@ -51,8 +51,30 @@ round and rounds A–C earlier that day), branch
     MachineIdle calls only `_cpu_number` and `_mach_absolute_time`, 3 `sti; hlt; cli`, no vector operand.
     `audit-selftest.sh` passes.
   - Docs: ADR-0002 §5.5 step 5, §5.7, §8 H2/H4, §11 revision 4, §12 item 35; TESTPLAN H2, H4, C1, C2.
-  - The trees and hashes below (e5048c9) are superseded for the bench. Next: the Mac pass (all five builds), then a
-    C2 re-run.
+  - Test-only `c1halt` (f77cd24; `make c1halt`, suffix `-c1halt`, `RCPU_PM_C1_HALT` read only in `PmAdapter.cpp`):
+    registers like the default build but enters state 0 by HLT instead of MWAIT hint 0, for the HLT-vs-MWAIT C1
+    question (matched `hlt` baseline 27.9–28.2 W; B1 33.6 W with a 35.8–36.1 W plateau). ADR §12 item 35, TESTPLAN C2a.
+  - **Mac pass** (2026-12-12 ~06:00Z, dev install, `git archive` of f77cd24 in `/tmp/rcpu-r4`, removed afterwards):
+    `make kext symbols kclink analyze shapes-check audit` pass with no source change (imports 313/290/338, all
+    resolved; kclink full and each PlugIn alone). `make c0`, the three `make c7-*` and `make c1halt`, each followed by
+    `make VARIANT=<name> audit kclink`, pass. `_pmKextRegister` sites: C0 1 (no `hookRegisterDispatch`), the other
+    five 2. In all six `MachineIdle` is 1872 bytes (was 1024), 513 instructions, 3 `sti; hlt; cli`, calls only
+    `_cpu_number` and `_mach_absolute_time`, no vector operand. `audit-selftest.sh` passes under Apple's `otool`.
+  - Tree sha256 (recipe below) and PM binary sha256, all six copied to the Dell's `build/` and re-hashed there
+    (match). These supersede every e5048c9 and a9d50ea hash below.
+    - Registering (`build/RyzentoshCPU.kext`): b3a52730570598c165d9620561701fd36a4306888dee7cb1d4295e123814a61c; PM
+      73aa8a894865ee6934ba0be5cacdad628f4c7071a1edc9579e130898d0177075.
+    - c0 (`build/c0/`): 013fc75a1b3dd568aeab01e596a99de56509c73ca246418d0187676862824815; PM
+      1b8d3d8955de3ad99b006e00f1054305191502d88d34a840002d04972984951f.
+    - c7-pmkextregister: e1bf924d1be37fef21ea082a9ad716fd9a2146b5644c8f3b1e99c7940211e8ad; PM
+      7234deaf7406125e185de919367875591ca7629a87d9f404d8aa254b93a4cc9e.
+    - c7-pmcpucontrol: 5a85b856e354352f959459d792765f88795ce3d446b34a71f71f51204d7a5e37; PM
+      d7819dd01ec41ad619936f40d189fe6732ac7671dcb1667efa7b086cd9e4cb76.
+    - c7-setpop: 82472548980ce8d882a86e691f8a88aa68176d9f044ba7ad09c0d494daa7a69b; PM
+      a53216ab15db7ca0455f178b592d67e9c30e8ba8ac84b46b847a6bffe0af4a15.
+    - c1halt (`build/c1halt/`): 6685114c10476c383f9ff0b808306d872c6b6cf69fb32675cfe02dc984596a30; PM
+      e2dcece22425315d238fbea416489ba42fbf6fdbce49de5fb84d7a51b75d5abe.
+  - Next: review, then the C2 re-run (registering build) and C2a (`c1halt`) against the C7 `hlt` reference.
 
 ## Merged
 - **CPU#2** (205e641): v0.1 (TCXc/PCPT sensors + MCE block). rc1 live on the bench, 12h27 soak clean.
@@ -205,6 +227,7 @@ round and rounds A–C earlier that day), branch
     `hookRegisterDispatch`); the three `c7-*` pass `audit` and `kclink` (2 sites each). In every build `MachineIdle`
     is 1024 bytes with 3 `sti; hlt; cli` and no vector operand. With Apple's `otool`, the N4 crafted objects fail as
     on the Dell (exit 1 each), the clean one passes.
+  - **Superseded** by the revision-4 Mac pass above (f77cd24); the Dell's `build/` now holds those builds.
   - Tree sha256 (sorted per-file `shasum -a 256` list of the three binaries and three Info.plists, from inside the
     kext; this recipe reproduces e15c3948 on the Dell copy). The PM binary's sha256 follows each.
     - C0 from a9d50ea (Dell `build/c0/`): e15c3948f3efc9e4e1c215c6719767146ad59c0b167fd950d343f2a8a72ae6bf, **C0
@@ -264,9 +287,9 @@ round and rounds A–C earlier that day), branch
 
 ## Next steps
 1. Done: C0 passed on the bench 2026-12-12 with the e15c3948 build (Orchestrator).
-2. Done: the Mac pass of the review fix round and the first C2 run (it failed, ADR-0002 §12 item 35). Next: the
-   Mac pass of revision 4 (`make kext symbols kclink analyze audit`, `make c0`, `make c7-pmkextregister`,
-   `make c7-pmcpucontrol`, `make c7-setpop`), review, then the C2 re-run against a C7 (hlt idle) reference.
+2. Done: the first C2 run (it failed, ADR-0002 §12 item 35), the revision-4 fix and its Mac pass (six builds,
+   including the test-only `c1halt`). Next: review, then the C2 re-run and C2a (`c1halt`) against the C7 `hlt`
+   reference.
 3. A1 code only after B1 has passed its candidate boot (one EFI change at a time).
 4. Later: B2 (CPPC/EPP), B3 (topology), SMU single owner shared with RyzentoshGPU (iGPU stays in the GPU kext).
 
