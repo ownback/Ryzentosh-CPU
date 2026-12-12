@@ -142,7 +142,10 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
   - Bench (2026-12-12, `/tmp/rcpu-c` on the dev install, removed): `make kext symbols kclink analyze shapes-check
     audit` pass; each test build passes `audit` (C0 mode for c0) and `kclink` (338/338 PM imports, full and alone).
     Registering build: 2 `_pmKextRegister` sites; C0: 1.
-  - The C0 build is on the Dell at `build/c0/RyzentoshCPU.kext` (gitignored); its sha256s are in the PR thread.
+  - The C0 build is on the Dell at `build/c0/RyzentoshCPU.kext` (gitignored), built from a9d50ea's sources. sha256:
+    PM binary a8182fc84244bf5a0a4621ae0e1499751aa5402278f1118bab175e6522d75cdf, PM Info.plist
+    d8c80c7e15dfef230bb5b827027dc8399b4850a9220c8fd1793f84ca9986a7a0; tree (sha256 of the sorted per-file list of
+    the three binaries and three Info.plists) e15c3948f3efc9e4e1c215c6719767146ad59c0b167fd950d343f2a8a72ae6bf.
   - Docs: TESTPLAN B1 rows (H1–H7, B1, C0–C10); ADR-0002 §12 items 28–30 (the audit, the test builds, the C2 target
     from 0008: a saving of at least 2.1 W against C1 only); §10 O3 answered, O4 raw; FINDINGS F-0005.
 - **Next:** the tester, the Fable code review, then C0 staging (the Orchestrator boots it).
