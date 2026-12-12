@@ -829,3 +829,53 @@ Added 2026-12-12 (CPU#10 part 3, round A), the gate runner (`src/model/PmGate.*`
     initialised. On the bench the layout is 8192 bytes.
 14. **The FADT hook takes no CPU argument.** §5.2 step 5 reads it from CPU 0's provider, but the CPU set is checked
     only in §5.3 step 3, so the adapter picks the provider.
+
+Added 2026-12-12 (CPU#10 part 3, round B), the PlugIn's kernel code (`src/pm/`):
+
+15. **`getACPITableData` returns a borrowed `OSData`.** IOACPIFamily's `IOACPIPlatformDevice::getACPITableData`
+    tail-calls the platform expert's, and `AppleACPIPlatformExpert::getACPITableData` returns `OSDynamicCast(OSData,
+    <its table dictionary>->getObject(key))` with no retain (25G241 KDK binaries, read as mnemonics). The adapter
+    never releases it; the dictionary lives for the boot.
+16. **The C0 switch is one macro, read in one place.** `RCPU_PM_DRYRUN` is read only in `src/pm/PmAdapter.cpp`; it
+    picks `PmGateMode::DryRun` and leaves the step-12 hook (`hookRegisterDispatch`, the full `pmKextRegister` call)
+    uncompiled, so `registerDispatch` is NULL. The Makefile passes it through `PM_DEFS`, to the PlugIn's own sources
+    only. Checked on the bench build: the registering binary has two `pmKextRegister` call sites, the dry-run binary
+    one, with a literal NULL table (`xorl %esi, %esi`). This is what item 10 claims.
+17. **The PM1 registers are read once, read-only** (§5.2 step 5, §5.5 BM_RLD, §5.7). `PmPlatform` gains
+    `readPort16` (a 16-bit `inw`). After a readable FADT, the gate reads PM1a status, PM1b status (if present) and
+    PM1a control, logs them as one line and keeps them in the report. It does so before the `CST_CNT` refusal, so a
+    refusing C0 still logs BM_RLD. A port of 0 isn't read; nothing is written.
+18. **The block arena is sized when `real_ncpus` is read** (§5.3 step 3, which runs after §5.2 step 1's wait, when
+    `real_ncpus` is final, §3.5): `pmArenaBytes(line, n, n)` plus one line for the alignment pad, from
+    `IOMallocAligned` (wired) aligned to the line (at most a page). It is allocated once. It is freed only when no
+    block was built; built blocks stay for the boot and are published, also after a dry run or a step-11 refusal, so
+    that `CStates` shows the tables C0 checks.
+19. **The worker's workspace** (`PmGateWork`, the retained nubs, the ACPI object view) is one `IOMallocZero` on the
+    worker, freed when it ends. If that allocation fails, the refusal is the new reason `worker-memory`, with its one
+    fault line. Nothing the kernel keeps points into it: `pmKextRegister` copies the callbacks into it, and the table
+    it stores is the kext's constant.
+20. **Logging.** The 25G241 Libkern symbol set exports `os_log_create`, so the PlugIn logs to subsystem
+    `com.ryzentosh.cpu`, category `pm`, created once in `start()` (OS_LOG_DEFAULT before that). Each line also
+    carries the "RyzentoshCPUPM:" prefix. Strings are `%{public}s`, so the reasons aren't redacted. The refusal line
+    is the only `os_log_fault`.
+21. **`CStates` is computed on read.** The service overrides `serializeProperties`: it serializes a snapshot of its
+    property table (`dictionaryWithProperties`) with `CStates` added from the published blocks. The registry never
+    holds counters, and nothing runs on a timer. `ioreg -l` and `ioreg -r -c RyzentoshCPUPM` read all properties and
+    see it; a single-key lookup (`IORegistryEntryCreateCFProperty`) doesn't. Layout: `Registered`, `Tables` (per
+    state: type, method, address, latency, power, target residency), `Usage` and `TimeNs` summed over CPUs by state
+    index, and `CPUs` (per CPU: its table and its usage and time per state). A CPU without a table counts its `hlt`
+    as state 0.
+22. **`CStatesGate`**, set once when the worker ends: the reason, every check's result (`pmGateCheckString`), the
+    counts, the CPUID caps, the FADT ports and drop, the PM1 values with BM_RLD, and the CPU map (n, p, a, the `_CST`
+    source per nub). It is the ioreg half of C0's "logged and in ioreg".
+23. **The sysctl subtree** is `machdep.ryzentosh.cpu.cstate` with three read-only strings: `states` (each shared
+    table), `usage` and `time_ns` (summed over CPUs by state index). This PlugIn creates the `machdep.ryzentosh` and
+    `.cpu` nodes. A later PlugIn that wants a node under `machdep.ryzentosh` must not register it a second time.
+24. **Kernel code is read only inside the running kernel's `__TEXT`** (or `__TEXT_EXEC` on a kernel that has one),
+    found from `_mh_execute_header` and slid with the same `slideSection` as `__common`. An address outside it reads
+    as "no code", which is a shape refusal.
+25. **The hot path, as linked** (bench build): `rcpu_pm_machine_idle` calls `_cpu_number` and `_mach_absolute_time`
+    only, and the four setters and getters call nothing. BM_STS is cleared only on the status port where it was seen
+    set. Round C's `make audit` (H7) turns this into a build check.
+
+Models: implementer claude-opus-5-5 (round B).

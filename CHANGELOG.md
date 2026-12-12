@@ -3,7 +3,7 @@
 Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: research → alpha → beta → stable.
 
 ## [Unreleased]
-### Added (phase 2: B1 idle states, in progress; not in any build yet)
+### Added (phase 2: B1 idle states, in progress; not in any release yet)
 - The host-tested core of B1 (ADR-0002):
   - a reader for the firmware's `_CST` idle-state list that keeps only the states this CPU can enter (no ARAT: C1
     only; MWAIT unusable: C1 by HLT);
@@ -22,6 +22,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   the first test boot that never registers; the per-CPU idle data laid out one cache line apart; and the drivers'
   latency limits stored as one atomic value each. A reverse-engineering note on the kernel's PM interface confirms
   the design. 58 new host tests (181 in all).
+- The idle-state PlugIn itself, `RyzentoshCPU.kext/Contents/PlugIns/RyzentoshCPUPM.kext` (bundle
+  `com.ryzentosh.cpu.pm`, kernel interfaces only, no Lilu or VirtualSMC): it waits on its own thread for the CPU and
+  ACPI devices, runs the gate, and registers the kernel's idle hook, or refuses with one logged reason and leaves the
+  kernel's `hlt` idle. The idle hook enters C1 by MWAIT or HLT and the deeper states by the firmware's I/O ports,
+  holds back from C3 while bus masters are active, and honours the drivers' latency limits. ioreg shows the gate's
+  report and, when read, the per-CPU usage of each state; `sysctl machdep.ryzentosh.cpu.cstate` shows the totals. The
+  PM1 registers are logged once, read-only. Built and link-checked on the bench; not booted yet (the first boot is the
+  dry run). 7 new host tests (188 in all).
 
 ### Documentation (phase 2 design)
 - ADR-0004 (proposed, revision 4, approved by the Fable review with its fixes applied): Hypervisor.framework on AMD

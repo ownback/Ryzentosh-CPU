@@ -1,6 +1,6 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-12 (B1 part 3 round A, by the implementer); before that 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5; max while designing, the
+Updated: 2026-12-12 (B1 part 3 round B, by the implementer); round A earlier that day; before that 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5; max while designing, the
 implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14).
 
 ## 2026-12-09 — Workflow policy sync
@@ -20,8 +20,10 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
   implementation decisions.
 - Part 3 round A is committed (e9b65d8 docs, b94a499 model): the gate runner (H5) with the C0 dry-run variant and the
   latency setters (H3). 181 host tests.
-- Next: part 3 round B (the kext glue, H7 `make audit`, the C0/C7 builds), the bench build, a Fable code review, and
-  the C0 dry-run candidate to the Orchestrator. Draft PR: CPU#10.
+- Part 3 round B is committed: the `RyzentoshCPUPM` PlugIn's kernel code (`src/pm/`), built and checked on the bench
+  (`make kext symbols kclink analyze shapes-check` all pass). 188 host tests.
+- Next: part 3 round C (H7 `make audit`, the C0 and C7 build targets, TESTPLAN), a Fable code review, and the C0
+  dry-run candidate to the Orchestrator. Draft PR: CPU#10.
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
 
 ## Merged
@@ -105,10 +107,25 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
     latency half and an explicit every-other-slot-NULL test.
   - 181 tests and 12875 checks, g++ and clang++ under ASan/UBSan.
   - Open to the Lead: is the C0-only, reported-not-refused `kern.uuid` check right (§12 item 9)?
-- **Part 3, round B** (next): the kext glue. The RyzentoshCPUPM PlugIn and its `PmPlatform` adapter (kernel thread,
-  IOKit/ACPI hooks, `__common` via `_mh_execute_header`, the wired block buffer), MachineIdle's MONITOR/MWAIT, port
-  and HLT entry, the four setter/getter wrappers over the limits line, the sysctl and properties, the unload refusal;
-  H7 `make audit`; the C0 and C7 build targets. Then the bench build, a Fable code review, and the C0 candidate.
+- **Part 3, round B** (done 2026-12-12; implementer claude-opus-5-5): the PlugIn's kernel code.
+  - Model (f84585f, tests first): `PmPlatform.readPort16`, the PM1 registers read once and read-only after the FADT
+    and logged (BM_RLD), `pmGateCheckString`, the reason `worker-memory`. 7 new tests, 188 in all.
+  - `src/pm/`: `RyzentoshCPUPM` (bundle `com.ryzentosh.cpu.pm`, IOResources personality, kpi.private/bsd and
+    IOACPIFamily per §5.1, no Lilu/VirtualSMC); `start()` = claim, phase, retain, `kernel_thread_start`,
+    `thread_deallocate`; the worker runs `runPmGate` and ends with `thread_terminate(current_thread())`; the kmod
+    refuses unload. `PmAdapter.cpp`: every `PmPlatform` hook over IOKit, IOACPIFamily and the kernel KPIs, the
+    `CStatesGate` report, `CStates` (computed in `serializeProperties`), and the `machdep.ryzentosh.cpu.cstate` sysctls
+    (after registration only). `PmIdle.cpp`: `MachineIdle` (HLT `sti; hlt; cli`, FFH MONITOR + `MWAIT(hint, ECX=1)`,
+    SystemIO `inb`, BM_STS `inw` + write-1-to-clear and a re-choice for type 3), the counters, the four setters and
+    getters, the constant dispatch table.
+  - C0 hook-up for round C: `PM_DEFS=-DRCPU_PM_DRYRUN=1` (Makefile) is read only in `PmAdapter.cpp`; the dry-run
+    binary has one `pmKextRegister` call, with a NULL table (bench-checked).
+  - Bench build (2026-12-12, clone in `/tmp/rcpu-b1` on the dev install, removed afterwards): `make kext symbols
+    kclink analyze shapes-check` pass; the PlugIn's 336 imports resolve against the declared libraries and in the
+    KC link (also alone); the linked `MachineIdle` calls only `_cpu_number` and `_mach_absolute_time`, the setters
+    nothing. ADR-0002 §12 items 15–25 record the choices.
+- **Part 3, round C** (next): H7 `make audit`, the C0 and C7 build targets, TESTPLAN. Then a Fable code review and
+  the C0 candidate.
 
 ## Orchestrator decisions this session (2026-12-08)
 - **ADR-0002 `_CST`: option (a), generic.** Lookup order:
@@ -150,9 +167,9 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
 - `machdep.cpu.signature` 0xA60F12 (19h/61h stepping 2); `machdep.cpu.microcode_version` 186 (AMD_Vanilla constant).
 
 ## Next steps
-1. B1 part 3 round B (above), by the implementer, tests first. The Lead reviews.
-2. Bench build (`make kext symbols kclink analyze`, read-only), the Fable code review, then the C0 dry-run candidate
-   to the Orchestrator (artifact path + sha256). The registering candidate follows C0.
+1. B1 part 3 round C (above): `make audit`, the C0/C7 targets, TESTPLAN. The Lead reviews.
+2. The Fable code review, then the C0 dry-run candidate to the Orchestrator (artifact path + sha256). The registering
+   candidate follows C0.
 3. A1 code only after B1 has passed its candidate boot (one EFI change at a time).
 4. Later: B2 (CPPC/EPP), B3 (topology), SMU single owner shared with RyzentoshGPU (iGPU stays in the GPU kext).
 
@@ -188,8 +205,12 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
   AutomaticIBRS 1, SRSO_NO 0.
 
 ## Bench access notes
-- `ssh -o HostKeyAlias=10.0.0.64 -i ~/.ssh/ryzentosh_mac ryzentosh@100.116.172.65` (Tailscale); never `ryzentosh-mac`
-  (the owner's daily). `/usr/bin/log` (`log` is a zsh function there); zsh does not word-split `$VAR`. The bench clock
+- `ssh -o HostKeyAlias=10.0.0.64 -i ~/.ssh/ryzentosh_mac ryzentosh@100.116.172.65` (Tailscale). Since 12-07 the Dell's
+  `ryzentosh-mac` alias points at the same dev install (100.116.172.65, user ryzentosh); the coordinator used it for
+  round B.
+- Build there in a throwaway clone under `/tmp` (rsync of the worktree without `build/` and `.git`), with
+  `KDK=$HOME/Developer/KDKs/KDK_26.7.1_25G241.kdk` (not `/Library`). `shapes-check` needs the CLT's llvm tools:
+  `PATH=$HOME/Developer/CommandLineTools/usr/bin:$PATH`. Remove the clone afterwards. `/usr/bin/log` (`log` is a zsh function there); zsh does not word-split `$VAR`. The bench clock
   shows local time; use `date -u`.
 - Read-only plus running our tools as the user is approved; load runs ≤ 2 min; no sudo, kextload, reboots or writes
   outside /tmp without asking the Orchestrator; clean /tmp afterwards. Apple binaries stay in the Dell's gitignored
