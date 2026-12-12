@@ -261,10 +261,14 @@ struct PmCpuHeader {
 	uintptr_t lcpu;             // GetLCPU(n) from step 6
 };
 
-// The third and following lines; written only by its own CPU.
+// The third and following lines; written only by its own CPU, read with relaxed loads (§5.7).
 struct PmCpuCounters {
 	uint64_t usage[kMaxCStates];
 	uint64_t timeNs[kMaxCStates];
+	uint64_t stepDowns[kMaxCStates];   // PredictorStepDowns: entries on which step 5 stepped over that state
+	uint64_t budgetCapped;             // entries whose candidate the budget kept shallower (kCapBudget)
+	uint64_t limitCapped;              // entries whose candidate the latency limit kept shallower (kCapLimit)
+	uint64_t bmDemotions;              // type-3 picks re-chosen because BM_STS was set (step 6)
 	Predictor predictor;
 };
 

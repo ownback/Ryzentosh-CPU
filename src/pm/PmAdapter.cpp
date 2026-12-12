@@ -27,6 +27,7 @@
 
 #include <IOKit/IOLib.h>
 #include <IOKit/acpi/IOACPIPlatformDevice.h>
+#include <kern/clock.h>
 #include <kern/thread.h>
 #include <libkern/OSAtomic.h>
 #include <libkern/sysctl.h>
@@ -74,6 +75,8 @@ struct PmAdapterState {
 	AcpiObject nodes[kAcpiNodes];
 	uint32_t nodeCount;
 	uint32_t sameCstNubs;                                 // nubs whose _CST equals nub 0's (one log line)
+	uint64_t workerStartNs;                               // mach_absolute_time (ns on x86) as the worker started
+	uint64_t registeredAtNs;                              // the same, right after step 12; 0 if not registered
 	char uuid[48];
 	char text[kTextBytes];
 	char path[kPathBytes];
@@ -530,7 +533,12 @@ uint32_t hookLcpuCpuNum(void *, uintptr_t lcpu) { return lcpuCpuNum(lcpu); }
 
 PmCpuidRegs hookCpuid(void *, uint32_t leaf) { return cpuidLeaf(leaf); }
 
-void hookInitComplete(void *, const PmCallbacks *callbacks) { callbacks->initComplete(); }
+// The last call of step 12: registration is complete when it returns (C1's "time from boot to registration").
+void hookInitComplete(void *ctx, const PmCallbacks *callbacks) {
+	callbacks->initComplete();
+	if (PmAdapterState *st = adapter(ctx).state)
+		st->registeredAtNs = mach_absolute_time();
+}
 
 // §12 item 32: the only place gPmBlocks is set. The gate calls it once, when step 10 has built the blocks, before
 // step 11 and before registerDispatch (in the dry run at the same point).
@@ -805,6 +813,10 @@ OSDictionary *copyGateReport(const PmAdapterState &st) {
 	if (d == nullptr)
 		return nullptr;
 	putString(d, "Reason", pmGateReasonString(r.reason));
+	// ns since boot (mach_absolute_time, nanoseconds on x86): when the worker started and when step 12 completed.
+	putNumber(d, "WorkerStartNs", st.workerStartNs);
+	if (r.registered && st.registeredAtNs != 0)
+		putNumber(d, "RegisteredAtNs", st.registeredAtNs);
 	if (OSDictionary *checks = OSDictionary::withCapacity(kPmGateCheckCount)) {
 		for (uint32_t c = 0; c < kPmGateCheckCount; c++)
 			putString(checks, pmGateCheckString(static_cast<PmGateCheck>(c)), pmCheckResultString(r.checks[c]));
@@ -903,6 +915,7 @@ bool startPm(IOService *service, thread_continue_t worker) {
 }
 
 void runPmWorker(IOService *service) {
+	const uint64_t workerStart = mach_absolute_time();
 	PmAdapter a = {service, nullptr, nullptr};
 	PmPlatform p;
 	makePlatform(p, &a);
@@ -915,6 +928,7 @@ void runPmWorker(IOService *service) {
 		return;
 	}
 	a.state = st;
+	st->workerStartNs = workerStart;
 	(void)runPmGate<kPmGateMode>(p, kGatePins, pmDispatchTable(), st->work, st->arena);
 
 	if (st->work.report.registered) {
@@ -959,24 +973,29 @@ OSDictionary *copyCStatesDictionary() {
 		putChild(d, "Tables", tables);
 	}
 	uint64_t sumUsage[kMaxCStates] = {}, sumTime[kMaxCStates] = {};
-	uint64_t usage[kMaxCStates], timeNs[kMaxCStates];
+	PmCpuSnapshot c;
 	if (OSArray *cpus = OSArray::withCapacity(b.cpuCount)) {
 		for (uint32_t cpu = 0; cpu < b.cpuCount; cpu++) {
-			readCpuCounters(cpu, usage, timeNs);
+			readCpuCounters(cpu, c);
 			const PmIdleTable *t = pmCpuHeader(b, cpu)->table;
 			const uint32_t n = stateCountOf(t);
 			for (uint32_t s = 0; s < n; s++) {
-				sumUsage[s] += usage[s];
-				sumTime[s] += timeNs[s];
+				sumUsage[s] += c.usage[s];
+				sumTime[s] += c.timeNs[s];
 			}
-			OSDictionary *e = OSDictionary::withCapacity(4);
+			OSDictionary *e = OSDictionary::withCapacity(8);
 			if (e == nullptr)
 				continue;
 			putNumber(e, "CPU", cpu);
 			if (t != nullptr)
 				putNumber(e, "Table", static_cast<uint64_t>(t - b.tables));
-			putChild(e, "Usage", numberArray(usage, n));
-			putChild(e, "TimeNs", numberArray(timeNs, n));
+			putChild(e, "Usage", numberArray(c.usage, n));
+			putChild(e, "TimeNs", numberArray(c.timeNs, n));
+			// §5.7: why entries went shallower than the deepest state (step 4 caps, step 5, step 6).
+			putNumber(e, "BudgetCapped", c.budgetCapped);
+			putNumber(e, "LimitCapped", c.limitCapped);
+			putChild(e, "PredictorStepDowns", numberArray(c.stepDowns, n));
+			putNumber(e, "BMDemotions", c.bmDemotions);
 			appendChild(cpus, e);
 		}
 		putChild(d, "CPUs", cpus);
@@ -1010,15 +1029,15 @@ void formatTablesText(char *buf, size_t size) {
 // Usage (which = 0) or time in ns (which = 1), summed over CPUs by state index.
 void formatSumsText(char *buf, size_t size, int which) {
 	uint64_t sum[kMaxCStates] = {};
-	uint64_t usage[kMaxCStates], timeNs[kMaxCStates];
+	PmCpuSnapshot c;
 	uint32_t maxStates = 1;
 	const PmBlocks &b = gPmBlocks;
 	for (uint32_t cpu = 0; cpu < b.cpuCount; cpu++) {
-		readCpuCounters(cpu, usage, timeNs);
+		readCpuCounters(cpu, c);
 		const uint32_t n = stateCountOf(pmCpuHeader(b, cpu)->table);
 		maxStates = n > maxStates ? n : maxStates;
 		for (uint32_t s = 0; s < n; s++)
-			sum[s] += which == 0 ? usage[s] : timeNs[s];
+			sum[s] += which == 0 ? c.usage[s] : c.timeNs[s];
 	}
 	size_t used = 0;
 	buf[0] = '\0';

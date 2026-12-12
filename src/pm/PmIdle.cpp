@@ -42,16 +42,21 @@ void publishPmBlocks(const PmBlocks &b) {
 
 bool pmBlocksPublished() { return __atomic_load_n(&gPublished, __ATOMIC_ACQUIRE); }
 
-void readCpuCounters(uint32_t cpu, uint64_t (&usage)[kMaxCStates], uint64_t (&timeNs)[kMaxCStates]) {
+void readCpuCounters(uint32_t cpu, PmCpuSnapshot &out) {
 	for (uint32_t s = 0; s < kMaxCStates; s++)
-		usage[s] = timeNs[s] = 0;
+		out.usage[s] = out.timeNs[s] = out.stepDowns[s] = 0;
+	out.budgetCapped = out.limitCapped = out.bmDemotions = 0;
 	if (!pmBlocksPublished() || cpu >= gPmBlocks.cpuCount)
 		return;
 	const PmCpuCounters *c = pmCpuCounters(gPmBlocks, cpu);
 	for (uint32_t s = 0; s < kMaxCStates; s++) {
-		usage[s] = __atomic_load_n(&c->usage[s], __ATOMIC_RELAXED);
-		timeNs[s] = __atomic_load_n(&c->timeNs[s], __ATOMIC_RELAXED);
+		out.usage[s] = __atomic_load_n(&c->usage[s], __ATOMIC_RELAXED);
+		out.timeNs[s] = __atomic_load_n(&c->timeNs[s], __ATOMIC_RELAXED);
+		out.stepDowns[s] = __atomic_load_n(&c->stepDowns[s], __ATOMIC_RELAXED);
 	}
+	out.budgetCapped = __atomic_load_n(&c->budgetCapped, __ATOMIC_RELAXED);
+	out.limitCapped = __atomic_load_n(&c->limitCapped, __ATOMIC_RELAXED);
+	out.bmDemotions = __atomic_load_n(&c->bmDemotions, __ATOMIC_RELAXED);
 }
 
 namespace {
@@ -123,6 +128,14 @@ RCPU_HOT_INLINE void counterAdd(uint64_t &counter, uint64_t v) {
 	__atomic_store_n(&counter, __atomic_load_n(&counter, __ATOMIC_RELAXED) + v, __ATOMIC_RELAXED);
 }
 
+// §5.7 PredictorStepDowns: one count for each state step 5 stepped over going from candidate cand to s.
+RCPU_HOT_INLINE void countStepDowns(PmCpuCounters &c, const PmIdleTable &t, uint32_t cand, uint32_t s,
+                                    uint8_t maxType) {
+	for (uint32_t k = s + 1; k <= cand && k < kMaxCStates; k++)
+		if (t.idle[k].acpiType <= maxType)
+			counterAdd(c.stepDowns[k], 1);
+}
+
 } // namespace
 
 } // namespace RcpuPm
@@ -142,15 +155,27 @@ extern "C" uint64_t rcpu_pm_machine_idle(uint64_t maxIdleDurationNs) {
 	const PmIdleTable *t = h->table;
 	const uint64_t start = mach_absolute_time();
 	uint32_t s = 0;
+	uint32_t cand = 0;   // the step-4 candidate of the first choice: the predictor is updated up to it
 	if (t == nullptr) {
 		// No usable _CST for this CPU (§12 item 12): the kernel's hlt, counted as state 0.
 		haltWithInterrupts();
 	} else {
 		const uint64_t budget = idleBudgetNs(lcpuRtcPop(h->lcpu), start);   // step 1
 		const uint64_t limit = latencyLimitNs(*b.limits);                    // step 2
-		s = selectState(t->idle, t->count, budget, limit, c->predictor, 3);  // steps 3-5
-		if (t->idle[s].acpiType == 3 && busMasterActive(*t))                 // step 6
-			s = selectState(t->idle, t->count, budget, limit, c->predictor, 2);
+		uint32_t cap;
+		cand = candidateState(t->idle, t->count, budget, limit, 3, cap);     // steps 3-4
+		if (cap == kCapBudget)
+			counterAdd(c->budgetCapped, 1);
+		else if (cap == kCapLimit)
+			counterAdd(c->limitCapped, 1);
+		s = predictState(t->idle, cand, c->predictor, 3);                     // step 5
+		countStepDowns(*c, *t, cand, s, 3);
+		if (t->idle[s].acpiType == 3 && busMasterActive(*t)) {                // step 6
+			counterAdd(c->bmDemotions, 1);
+			const uint32_t cand2 = candidateState(t->idle, t->count, budget, limit, 2, cap);
+			s = predictState(t->idle, cand2, c->predictor, 2);
+			countStepDowns(*c, *t, cand2, s, 2);
+		}
 		enterState(t->states[s], pmMonitorLine(b, cpu));
 	}
 	const uint64_t end = mach_absolute_time();
@@ -158,7 +183,7 @@ extern "C" uint64_t rcpu_pm_machine_idle(uint64_t maxIdleDurationNs) {
 	counterAdd(c->usage[s], 1);
 	counterAdd(c->timeNs[s], idleNs);
 	if (t != nullptr)
-		recordWake(c->predictor, s, idleNs, t->idle);
+		recordWake(c->predictor, cand, idleNs, t->idle);
 	return 0;
 }
 

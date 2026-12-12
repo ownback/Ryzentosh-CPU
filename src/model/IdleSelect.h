@@ -13,8 +13,8 @@
 //    of the next timer pop, 0 when none is armed. The bus/interrupt delay limits are nanoseconds; DELAY_UNSET
 //    (all ones, 64-bit) and 0xFFFFFFFF both mean "no limit".
 //  - Target residency = 2 x exit latency (Linux's cpuidle latency_factor default, ADR-0002 §4.2).
-//  - The predictor's constants (two 16-bit counters per state, halving every 32 wakes, step down while early > hit)
-//    are B1's own (ADR-0002 §5.5 step 5).
+//  - The predictor's constants (a 2-bit saturating miss counter per state, step down while it is >= 2) are B1's own
+//    (ADR-0002 §5.5 step 5, revision 4, §12 item 35).
 
 #pragma once
 
@@ -30,8 +30,8 @@ constexpr uint64_t kInitialLimitNs = kLimitNone;   // until a setter stores a li
 constexpr uint64_t kDelayUnset = UINT64_MAX;       // xnu's DELAY_UNSET
 constexpr uint64_t kDelayUnset32 = 0xFFFFFFFFu;
 constexpr uint64_t kResidencyFactor = 2;
-constexpr uint8_t kPredictorWindow = 32;           // wakes between two halvings
-constexpr uint16_t kCounterMax = 0xFFFF;
+constexpr uint8_t kMissMax = 3;                    // a 2-bit saturating counter
+constexpr uint8_t kMissStepDown = 2;               // a state whose counter is at least this is stepped over
 
 constexpr RCPU_HOT_INLINE uint64_t normalizedLimitNs(uint64_t v) {
 	return (v == kDelayUnset || v == kDelayUnset32) ? kLimitNone : v;
@@ -68,52 +68,76 @@ inline uint32_t buildIdleStates(const CStateTable &table, IdleState (&out)[kMaxC
 	return n;
 }
 
+// Per CPU: one miss counter per state, 0..kMissMax. miss[0] is never used (state 0 is always allowed). All zero
+// means "every state allowed", so a zeroed block is a valid boot state.
 struct Predictor {
-	uint16_t hit[kMaxCStates];
-	uint16_t early[kMaxCStates];
-	uint8_t wakes;
+	uint8_t miss[kMaxCStates];
 };
 
-// The index of the state to enter. `states` is sorted by exit latency (buildIdleStates over a parsed table), count
-// >= 1. Index 0 is always allowed, whatever the limit and budget: the gate makes it a type-1 state (ensureHaltC1,
-// ADR-0002 §12 item 31), what the kernel does without B1, so the maxType-2 re-run never returns type 3. Otherwise the
-// deepest state with acpiType <= maxType, exit latency <= limit and target residency <= budget; then, while that is a
-// type-2/3 state the predictor calls early (early > hit), the next shallower state with acpiType <= maxType.
-// maxType is 3, or 2 for the re-run after BM_STS was seen set (ADR-0002 §5.5 step 6).
-RCPU_HOT_INLINE uint32_t selectState(const IdleState *states, uint32_t count, uint64_t budgetNs, uint64_t limitNs,
-                                     const Predictor &p, uint8_t maxType) {
+// Why the candidate isn't the deepest state (§5.7 BudgetCapped, LimitCapped).
+constexpr uint32_t kCapNone = 0;     // the candidate is the deepest state of an eligible type
+constexpr uint32_t kCapBudget = 1;   // the next deeper eligible state's target residency is over the budget
+constexpr uint32_t kCapLimit = 2;    // the next deeper eligible state's exit latency is over the limit
+
+// Step 4, the candidate: the index of the deepest state with acpiType <= maxType, exit latency <= limit and target
+// residency <= budget. `states` is sorted by exit latency (buildIdleStates over a parsed table), count >= 1. Index 0
+// is always allowed, whatever the limit and budget: the gate makes it a type-1 state (ensureHaltC1, ADR-0002 §12 item
+// 31), what the kernel does without B1. `cap` says why the next deeper state of an eligible type was passed over: its
+// latency (kCapLimit, checked first) or its residency (kCapBudget); kCapNone if there is none. maxType is 3, or 2 for
+// the re-run after BM_STS was seen set (ADR-0002 §5.5 step 6).
+RCPU_HOT_INLINE uint32_t candidateState(const IdleState *states, uint32_t count, uint64_t budgetNs, uint64_t limitNs,
+                                        uint8_t maxType, uint32_t &cap) {
 	if (count > kMaxCStates)
 		count = kMaxCStates;
-	uint32_t c = 0;
+	cap = kCapNone;
 	for (uint32_t i = count; i-- > 1;) {
 		const IdleState &s = states[i];
-		if (s.acpiType <= maxType && s.exitLatencyNs <= limitNs && s.residencyNs <= budgetNs) {
-			c = i;
-			break;
-		}
+		if (s.acpiType > maxType)
+			continue;
+		if (s.exitLatencyNs > limitNs)
+			cap = kCapLimit;
+		else if (s.residencyNs > budgetNs)
+			cap = kCapBudget;
+		else
+			return i;
 	}
-	while (c > 0 && states[c].acpiType >= 2 && p.early[c] > p.hit[c]) {
-		do {
-			c--;
-		} while (c > 0 && states[c].acpiType > maxType);
-	}
-	return c;
+	return 0;
 }
 
-// After a wake from state s that idled idleNs: early if it woke before the target residency, else a hit. Every
-// kPredictorWindow wakes all counters are halved, so none reaches 2 * kPredictorWindow.
-RCPU_HOT_INLINE void recordWake(Predictor &p, uint32_t s, uint64_t idleNs, const IdleState *states) {
-	if (s >= kMaxCStates)
+// Step 5: from candidate c, while the state's miss counter is >= kMissStepDown, the next shallower state with
+// acpiType <= maxType; never below state 0. The states stepped over are (result, c] with acpiType <= maxType.
+RCPU_HOT_INLINE uint32_t predictState(const IdleState *states, uint32_t c, const Predictor &p, uint8_t maxType) {
+	uint32_t s = c < kMaxCStates ? c : 0;
+	while (s > 0 && p.miss[s] >= kMissStepDown) {
+		do {
+			s--;
+		} while (s > 0 && states[s].acpiType > maxType);
+	}
+	return s;
+}
+
+// Steps 4-5 together, for callers that don't need the candidate or the cap.
+RCPU_HOT_INLINE uint32_t selectState(const IdleState *states, uint32_t count, uint64_t budgetNs, uint64_t limitNs,
+                                     const Predictor &p, uint8_t maxType) {
+	uint32_t cap;
+	return predictState(states, candidateState(states, count, budgetNs, limitNs, maxType, cap), p, maxType);
+}
+
+// After a wake that idled idleNs, entered with step-4 candidate c (of the first, maxType-3 choice; not the state
+// entered): every state 1..c is judged on idleNs, whether it was entered or not. A miss (idleNs below its target
+// residency) counts up, a hit counts down, saturating at 0 and kMissMax.
+RCPU_HOT_INLINE void recordWake(Predictor &p, uint32_t c, uint64_t idleNs, const IdleState *states) {
+	if (c >= kMaxCStates)
 		return;
-	uint16_t &counter = idleNs < states[s].residencyNs ? p.early[s] : p.hit[s];
-	if (counter < kCounterMax)
-		counter++;
-	if (++p.wakes >= kPredictorWindow) {
-		for (uint32_t k = 0; k < kMaxCStates; k++) {
-			p.hit[k] = static_cast<uint16_t>(p.hit[k] >> 1);
-			p.early[k] = static_cast<uint16_t>(p.early[k] >> 1);
+	for (uint32_t s = 1; s <= c; s++) {
+		uint8_t m = p.miss[s];
+		if (idleNs < states[s].residencyNs) {
+			if (m < kMissMax)
+				m++;
+		} else if (m > 0) {
+			m--;
 		}
-		p.wakes = 0;
+		p.miss[s] = m;
 	}
 }
 

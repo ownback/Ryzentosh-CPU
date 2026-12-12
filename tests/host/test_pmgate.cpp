@@ -10,6 +10,7 @@
 // The five kernel functions are our own synthetic byte strings (no Apple code); their pins are computed here the way
 // gen_pins.py computes the real ones: SHA-256 of the bytes with every mask zeroed.
 
+#include <cstddef>
 #include <cstring>
 
 #include "check.h"
@@ -641,9 +642,9 @@ TEST(pmgate_blocks_layout) {
 	CHECK_EQ(b.cpuCount, 24u);
 	CHECK_EQ(b.tableCount, 1u);
 	CHECK(b.blockStride == pmBlockStride(64));
-	CHECK(b.blockStride == 5 * 64);   // MONITOR, header, 3 counter lines (168 bytes)
+	CHECK(b.blockStride == 6 * 64);   // MONITOR, header, 4 counter lines (224 bytes)
 	CHECK(b.bytesUsed == pmArenaBytes(64, 24, 1));
-	CHECK(b.bytesUsed == 8192);
+	CHECK(b.bytesUsed == 9728);
 	const uintptr_t base = reinterpret_cast<uintptr_t>(b.limits);
 	CHECK(base % 64 == 0);
 	CHECK(base >= reinterpret_cast<uintptr_t>(arenaBuf) && base < reinterpret_cast<uintptr_t>(arenaBuf) + 64);
@@ -684,11 +685,12 @@ TEST(pmgate_blocks_layout) {
 		CHECK(headerRestZero);
 		const PmCpuCounters *c = pmCpuCounters(b, n);
 		CHECK(reinterpret_cast<const uint8_t *>(c) == block + 128);
+		// Every byte of the counter lines is zero: the counters, the §5.7 statistics and the predictor's boot state.
+		const uint8_t *counterLines = reinterpret_cast<const uint8_t *>(c);
 		bool zero = true;
-		for (uint32_t i = 0; i < kMaxCStates; i++)
-			zero = zero && c->usage[i] == 0 && c->timeNs[i] == 0 && c->predictor.hit[i] == 0 &&
-			       c->predictor.early[i] == 0;
-		CHECK(zero && c->predictor.wakes == 0);
+		for (uint64_t i = 0; i < b.blockStride - 128; i++)
+			zero = zero && counterLines[i] == 0;
+		CHECK(zero);
 	}
 	// The last block ends inside the buffer.
 	CHECK(reinterpret_cast<uintptr_t>(pmCpuBlock(b, 23)) + b.blockStride <=
@@ -1470,10 +1472,12 @@ TEST(pmgate_same_table) {
 }
 
 TEST(pmgate_arena_bytes) {
-	static_assert(sizeof(PmCpuCounters) == 168, "8 usage, 8 time, the predictor");
-	static_assert(pmBlockStride(64) == 320, "MONITOR, header, 3 counter lines");
-	static_assert(pmArenaBytes(64, 24, 1) == 64 + 448 + 24 * 320, "the bench");
-	CHECK(pmArenaBytes(64, 24, 1) == 8192);
+	static_assert(sizeof(PmCpuCounters) == 224, "8 usage, 8 time, 8 step-downs, 3 statistics, 8 miss counters");
+	static_assert(sizeof(Predictor) == kMaxCStates, "one byte per state");
+	static_assert(offsetof(PmCpuCounters, predictor) == 216, "the predictor after the 27 counters");
+	static_assert(pmBlockStride(64) == 384, "MONITOR, header, 4 counter lines");
+	static_assert(pmArenaBytes(64, 24, 1) == 64 + 448 + 24 * 384, "the bench");
+	CHECK(pmArenaBytes(64, 24, 1) == 9728);
 	CHECK(pmArenaBytes(256, kMaxCpus, kMaxCpus) == 256 + pmRoundUp(kMaxCpus * sizeof(PmIdleTable), 256) +
 	                                                  kMaxCpus * 3 * 256);
 	CHECK(sizeof(PmCpuHeader) == 16);

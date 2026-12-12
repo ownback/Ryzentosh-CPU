@@ -124,34 +124,64 @@ TEST(idle_select_bm_rerun) {
 	CHECK_EQ(b.pick(20 * kUs, kLimitNone, 2), 0u);     // the re-run still honours the budget
 }
 
-TEST(idle_predictor_steps_down) {
+TEST(idle_candidate_cap) {
+	// §5.7 BudgetCapped / LimitCapped: why the step-4 candidate isn't the deepest state.
 	Bench b;
-	b.p.early[2] = 3;
-	b.p.hit[2] = 2;
-	CHECK_EQ(b.pick(kLimitNone), 1u);
-	// And on again while the next one is early too.
-	b.p.early[1] = 1;
-	CHECK_EQ(b.pick(kLimitNone), 0u);
-	// Never below C1, whatever its counters say.
-	b.p.early[0] = 50;
-	CHECK_EQ(b.pick(kLimitNone), 0u);
+	uint32_t cap = 99;
+	CHECK_EQ(candidateState(b.s, b.n, kLimitNone, kLimitNone, 3, cap), 2u);
+	CHECK_EQ(cap, kCapNone);
+	CHECK_EQ(candidateState(b.s, b.n, 700 * kUs - 1, kLimitNone, 3, cap), 1u);   // C3's residency over the budget
+	CHECK_EQ(cap, kCapBudget);
+	CHECK_EQ(candidateState(b.s, b.n, kLimitNone, 20 * kUs, 3, cap), 1u);        // C3's latency over the limit
+	CHECK_EQ(cap, kCapLimit);
+	// Both: the limit is checked first.
+	CHECK_EQ(candidateState(b.s, b.n, 40 * kUs, 20 * kUs, 3, cap), 1u);
+	CHECK_EQ(cap, kCapLimit);
+	// Down to C1: the reason of the state just deeper than the candidate (C2 here).
+	CHECK_EQ(candidateState(b.s, b.n, 10 * kUs, 20 * kUs, 3, cap), 0u);
+	CHECK_EQ(cap, kCapBudget);
+	CHECK_EQ(candidateState(b.s, b.n, kLimitNone, 10 * kUs, 3, cap), 0u);
+	CHECK_EQ(cap, kCapLimit);
+	// A state of an ineligible type is neither: in the maxType-2 re-run C2 is the deepest eligible state.
+	CHECK_EQ(candidateState(b.s, b.n, kLimitNone, kLimitNone, 2, cap), 1u);
+	CHECK_EQ(cap, kCapNone);
+	CHECK_EQ(candidateState(b.s, 1, 0, 0, 3, cap), 0u);
+	CHECK_EQ(cap, kCapNone);
 }
 
-TEST(idle_predictor_equal_does_not_step) {
+TEST(idle_predictor_steps_down) {
 	Bench b;
-	b.p.early[2] = 5;
-	b.p.hit[2] = 5;
+	b.p.miss[2] = 2;
+	CHECK_EQ(b.pick(kLimitNone), 1u);
+	b.p.miss[2] = 3;
+	CHECK_EQ(b.pick(kLimitNone), 1u);
+	// And on again while the next one misses too.
+	b.p.miss[1] = 2;
+	CHECK_EQ(b.pick(kLimitNone), 0u);
+	// Never below C1, whatever miss[0] says (it is never used).
+	b.p.miss[0] = 3;
+	CHECK_EQ(b.pick(kLimitNone), 0u);
+	// From a budget-capped candidate: only its counter and shallower ones matter.
+	b.p.miss[1] = 0;
+	CHECK_EQ(b.pick(40 * kUs), 1u);
+	b.p.miss[1] = 2;
+	CHECK_EQ(b.pick(40 * kUs), 0u);
+}
+
+TEST(idle_predictor_one_miss_does_not_step) {
+	Bench b;
+	b.p.miss[2] = 1;
 	CHECK_EQ(b.pick(kLimitNone), 2u);
-	b.p.hit[2] = 6;
+	// A missing C2 doesn't matter when C3 is the pick and isn't stepped over.
+	b.p.miss[1] = 3;
 	CHECK_EQ(b.pick(kLimitNone), 2u);
-	// An early C2 doesn't matter when C3 is the pick and isn't early.
-	b.p.early[1] = 9;
-	CHECK_EQ(b.pick(kLimitNone), 2u);
+	CHECK_EQ(predictState(b.s, 2, b.p, 3), 2u);
+	CHECK_EQ(predictState(b.s, kMaxCStates, b.p, 3), 0u);   // out of range: state 0
 }
 
 TEST(idle_predictor_with_bm_rerun) {
 	Bench b;
-	b.p.early[1] = 2;
+	b.p.miss[1] = 2;
 	CHECK_EQ(b.pick(kLimitNone, kLimitNone, 2), 0u);
 }
 
@@ -162,78 +192,59 @@ TEST(idle_predictor_skips_ineligible_types) {
 	Predictor p;
 	std::memset(&p, 0, sizeof p);
 	CHECK_EQ(selectState(s, 3, kLimitNone, kLimitNone, p, 2), 2u);
-	p.early[2] = 1;
+	p.miss[2] = 2;
 	CHECK_EQ(selectState(s, 3, kLimitNone, kLimitNone, p, 2), 0u);
 	CHECK_EQ(selectState(s, 3, kLimitNone, kLimitNone, p, 3), 1u);
 }
 
 TEST(idle_record_wake) {
+	// Every state 1..c is judged on the idle time, entered or not; states deeper than c and state 0 are untouched.
 	Bench b;
-	recordWake(b.p, 2, 700 * kUs - 1, b.s);   // below C3's residency: early
-	CHECK_EQ(b.p.early[2], 1);
-	CHECK_EQ(b.p.hit[2], 0);
-	recordWake(b.p, 2, 700 * kUs, b.s);       // at it: a hit
-	CHECK_EQ(b.p.hit[2], 1);
-	recordWake(b.p, 0, 0, b.s);               // a C1 woken at once: early
-	CHECK_EQ(b.p.early[0], 1);
-	CHECK_EQ(b.p.wakes, 3);
+	recordWake(b.p, 2, 700 * kUs - 1, b.s);   // a miss for C3, a hit for C2
+	CHECK_EQ(b.p.miss[2], 1);
+	CHECK_EQ(b.p.miss[1], 0);
+	recordWake(b.p, 2, 35 * kUs, b.s);        // a miss for both
+	CHECK_EQ(b.p.miss[2], 2);
+	CHECK_EQ(b.p.miss[1], 1);
+	recordWake(b.p, 2, 700 * kUs, b.s);       // at C3's residency: a hit for both
+	CHECK_EQ(b.p.miss[2], 1);
+	CHECK_EQ(b.p.miss[1], 0);
+	recordWake(b.p, 1, 0, b.s);               // candidate C2: C3 untouched
+	CHECK_EQ(b.p.miss[2], 1);
+	CHECK_EQ(b.p.miss[1], 1);
+	recordWake(b.p, 0, 0, b.s);               // candidate C1: nothing to judge
+	CHECK_EQ(b.p.miss[0], 0);
+	CHECK_EQ(b.p.miss[1], 1);
 	// Out of range: ignored.
 	recordWake(b.p, kMaxCStates, 0, b.s);
-	CHECK_EQ(b.p.wakes, 3);
-}
-
-TEST(idle_predictor_halving) {
-	Bench b;
-	for (uint32_t i = 0; i < 31; i++)
-		recordWake(b.p, 2, kLimitNone, b.s);
-	CHECK_EQ(b.p.hit[2], 31);
-	CHECK_EQ(b.p.wakes, 31);
-	b.p.early[1] = 7;
-	recordWake(b.p, 2, kLimitNone, b.s);      // the 32nd wake
-	CHECK_EQ(b.p.hit[2], 16);
-	CHECK_EQ(b.p.early[1], 3);
-	CHECK_EQ(b.p.wakes, 0);
-}
-
-TEST(idle_predictor_bounded) {
-	Bench b;
-	uint32_t maxSeen = 0;
-	for (uint32_t i = 0; i < 10000; i++) {
-		uint32_t s = i % 3;
-		uint64_t d = (i % 7 == 0) ? 0 : kLimitNone;
-		recordWake(b.p, s, d, b.s);
-		for (uint32_t k = 0; k < kMaxCStates; k++) {
-			if (b.p.hit[k] > maxSeen) maxSeen = b.p.hit[k];
-			if (b.p.early[k] > maxSeen) maxSeen = b.p.early[k];
-		}
-		CHECK(b.p.wakes < 32);
-	}
-	CHECK(maxSeen < 64);
-	CHECK(maxSeen >= 16);   // the counters do fill up: about 11 wakes per state per window, mostly hits
-	// A single state woken every time is the worst case.
-	Bench c;
-	for (uint32_t i = 0; i < 10000; i++)
-		recordWake(c.p, 1, 0, c.s);
-	CHECK(c.p.early[1] < 64);
-	CHECK(c.p.early[1] >= 31);
-	c.p = Predictor {};
-	uint32_t peak = 0;
-	for (uint32_t i = 0; i < 10000; i++) {
-		recordWake(c.p, 1, 0, c.s);
-		if (c.p.early[1] > peak) peak = c.p.early[1];
-	}
-	CHECK_EQ(peak, 62u);   // halved to 31 every window: 31 + 31 seen; the 32nd wake reaches 63 and halves at once
+	CHECK_EQ(b.p.miss[1], 1);
+	CHECK_EQ(b.p.miss[2], 1);
 }
 
 TEST(idle_predictor_saturates) {
-	// A counter can't reach the limit through recordWake alone; the guard keeps a corrupted one from wrapping.
+	// 0..kMissMax: misses stop at 3, hits at 0; from 3, two hits allow the state again.
 	Bench b;
-	b.p.hit[1] = 0xFFFF;
-	b.p.early[1] = 0xFFFF;
-	recordWake(b.p, 1, kLimitNone, b.s);
-	CHECK_EQ(b.p.hit[1], 0xFFFF);
-	recordWake(b.p, 1, 0, b.s);
-	CHECK_EQ(b.p.early[1], 0xFFFF);
+	for (uint32_t i = 0; i < 1000; i++)
+		recordWake(b.p, 2, 0, b.s);
+	CHECK_EQ(b.p.miss[1], kMissMax);
+	CHECK_EQ(b.p.miss[2], kMissMax);
+	CHECK_EQ(b.pick(kLimitNone), 0u);
+	recordWake(b.p, 2, kLimitNone, b.s);
+	CHECK_EQ(b.p.miss[2], 2);
+	CHECK_EQ(b.pick(kLimitNone), 0u);
+	recordWake(b.p, 2, kLimitNone, b.s);
+	CHECK_EQ(b.p.miss[2], 1);
+	CHECK_EQ(b.pick(kLimitNone), 2u);
+	for (uint32_t i = 0; i < 1000; i++)
+		recordWake(b.p, 2, kLimitNone, b.s);
+	CHECK_EQ(b.p.miss[1], 0);
+	CHECK_EQ(b.p.miss[2], 0);
+	// Bounded under any mix.
+	for (uint32_t i = 0; i < 10000; i++) {
+		recordWake(b.p, i % 3, (i % 7 == 0) ? 0 : kLimitNone, b.s);
+		for (uint32_t k = 0; k < kMaxCStates; k++)
+			CHECK(b.p.miss[k] <= kMissMax);
+	}
 }
 
 TEST(idle_bm_rerun_never_type3) {
@@ -249,13 +260,13 @@ TEST(idle_bm_rerun_never_type3) {
 	const uint64_t limits[4] = {0, 1 * kUs, 20 * kUs, kLimitNone};
 	uint32_t picks = 0;
 	for (uint32_t t = 0; t < 3; t++)
-		for (uint32_t early = 0; early < 8; early++)   // every combination of "early > hit" over three states
+		for (uint32_t miss = 0; miss < 8; miss++)   // every combination of "stepped over" over three states
 			for (uint64_t budget : budgets)
 				for (uint64_t limit : limits) {
 					Predictor p;
 					std::memset(&p, 0, sizeof p);
 					for (uint32_t s = 0; s < 3; s++)
-						p.early[s] = (early >> s) & 1u ? 2 : 0;
+						p.miss[s] = (miss >> s) & 1u ? kMissStepDown : 0;
 					const uint32_t c = selectState(tables[t], counts[t], budget, limit, p, 2);
 					CHECK(c < counts[t]);
 					CHECK(tables[t][c].acpiType <= 2);
@@ -283,10 +294,12 @@ struct Loop {
 	// One MachineIdle entry that idles for d with that budget and limit; BM_STS reads as set when bm. Returns the
 	// state entered.
 	uint32_t sleep(uint64_t d, uint64_t budget, uint64_t limit = kLimitNone, bool bm = false) {
-		uint32_t st = selectState(s, n, budget, limit, p, 3);
+		uint32_t cap;
+		const uint32_t cand = candidateState(s, n, budget, limit, 3, cap);
+		uint32_t st = predictState(s, cand, p, 3);
 		if (s[st].acpiType == 3 && bm)
-			st = selectState(s, n, budget, limit, p, 2);
-		recordWake(p, st, d, s);
+			st = predictState(s, candidateState(s, n, budget, limit, 2, cap), p, 2);
+		recordWake(p, cand, d, s);
 		return st;
 	}
 	// A timer sleep of d: the timer is armed 3 ms after it.

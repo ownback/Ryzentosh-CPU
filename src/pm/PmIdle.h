@@ -35,9 +35,19 @@ bool pmBlocksPublished();
 // the kext's wired data.
 const RyzentoshCPUModel::PmDispatchTable &pmDispatchTable();
 
-// The counters of one CPU, read with relaxed loads (each is written only by its own CPU). Outside the hot path.
-void readCpuCounters(uint32_t cpu, uint64_t (&usage)[RyzentoshCPUModel::kMaxCStates],
-                     uint64_t (&timeNs)[RyzentoshCPUModel::kMaxCStates]);
+// One CPU's counters (§5.7), as readCpuCounters copies them.
+struct PmCpuSnapshot {
+	uint64_t usage[RyzentoshCPUModel::kMaxCStates];
+	uint64_t timeNs[RyzentoshCPUModel::kMaxCStates];
+	uint64_t stepDowns[RyzentoshCPUModel::kMaxCStates];
+	uint64_t budgetCapped;
+	uint64_t limitCapped;
+	uint64_t bmDemotions;
+};
+
+// The counters of one CPU, read with relaxed loads (each is written only by its own CPU); all zero before the blocks
+// are published or for a CPU beyond them. Outside the hot path.
+void readCpuCounters(uint32_t cpu, PmCpuSnapshot &out);
 
 } // namespace RcpuPm
 
