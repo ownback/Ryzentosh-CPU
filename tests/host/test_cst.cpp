@@ -674,3 +674,46 @@ TEST(c1_later_halt_c1_is_a_duplicate) {
 	CHECK_EQ(d.duplicates, 1u);
 	CHECK_EQ(d.droppedForC1, 0u);
 }
+
+TEST(c1_full_table_with_later_halt_c1_drops_the_duplicate_not_the_deepest) {
+	// Eight states, none a C1 at index 0, the eighth a HALT C1 (latency 100 µs, after seven port states). The inserted
+	// HALT C1 equals it, so the later one goes, the table is then 7 + 1 = 8, and no deepest state is dropped (§12 item
+	// 31: "A later HALT C1 … is dropped as a duplicate. Otherwise a table already holding 8 states loses its deepest").
+	fxReset();
+	for (uint32_t i = 0; i < kMaxCStates - 1; i++)
+		fxAdd(kSysIo, 8, 0, 1, 0x410 + i, i < 4 ? 2 : 3, 10 * (i + 1));
+	fxAdd(kFfh, 2, 1, 0, 0x00, 1, 100);   // FFH class 1, type 1: HALT
+	CStateTable t;
+	DropReport d;
+	parseDropAndFix(t, d);
+	CHECK_EQ(t.count, kMaxCStates);
+	checkInsertedHaltC1(t);
+	for (uint32_t i = 1; i < kMaxCStates; i++) {
+		CHECK_EQ(t.states[i].address, 0x410u + i - 1);   // all seven port states kept, in order, deepest included
+		CHECK(t.states[i].acpiType >= 2);
+	}
+	CHECK_EQ(t.states[kMaxCStates - 1].latencyUs, 70u);
+	CHECK_EQ(d.haltC1Inserted, 1u);
+	CHECK_EQ(d.duplicates, 1u);
+	CHECK_EQ(d.droppedForC1, 0u);
+}
+
+TEST(c1_later_non_halt_c1_stays_after_the_inserted_one) {
+	// [C2 0 µs, C1 by MWAIT 1 µs]: state 0 is a C2, so a HALT C1 goes in front. The MWAIT C1 is a different state
+	// (method differs), so it stays: nothing is a duplicate. The result is [HALT C1 0, C2 0, MWAIT C1 1].
+	fxReset();
+	fxAdd(kSysIo, 8, 0, 1, 0x414, 2, 0);
+	addC1Ffh();   // MWAIT, type 1, 1 µs
+	CStateTable t;
+	DropReport d;
+	parseDropAndFix(t, d);
+	CHECK_EQ(t.count, 3u);
+	checkInsertedHaltC1(t);
+	CHECK(t.states[1].acpiType == 2 && t.states[1].address == 0x414 && t.states[1].latencyUs == 0);
+	CHECK_EQ(t.states[2].acpiType, 1);
+	CHECK(t.states[2].method == CStateMethod::Mwait);
+	CHECK_EQ(t.states[2].latencyUs, 1u);
+	CHECK_EQ(d.haltC1Inserted, 1u);
+	CHECK_EQ(d.duplicates, 0u);
+	CHECK_EQ(d.droppedForC1, 0u);
+}

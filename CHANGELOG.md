@@ -40,6 +40,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   idle data is published at one tested point before the kernel can reach the latency setters; a machine without CPU
   devices is refused with the right reason; `make audit` also rejects vector registers and any `sti` not followed by
   `hlt; cli` in the idle hook; the sensor kext links only the code it uses. 10 new host tests (199 in all).
+- `make audit` also rejects MMX, x87, AVX-512 mask and flags-restoring instructions in the idle hook, with a hand-run
+  self-test of crafted objects (`tools/kext/audit-selftest.sh`); 2 more host tests for the C1 rule (201 in all).
 - Two bench tools for B1's checks, both user space (`make pcheck`): `tools/pcheck/timerlat` (timer lateness p50/p99/max
   at 1, 2, 5 and 10 ms, for C8) and `tools/pcheck/wakeload` (wake-heavy throughput, 1 ms timer loops on 24 threads,
   run next to `b0-measure.sh`, for C10).

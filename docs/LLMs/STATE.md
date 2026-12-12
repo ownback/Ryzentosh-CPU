@@ -30,6 +30,14 @@ Updated: 2026-12-12 (B1 review fix round, by the implementer claude-opus-5-5; ro
   timers there run about 40% of the interval late (about 400 µs at 1 ms); compare builds with the same tool, don't
   read the absolute figures against the 400 µs margin.
   `timerlat --rt` (real-time thread policy) removes that leeway: dev-install p50 about 2 µs at 1 and 2 ms, but 24 and 192 µs at 5 and 10 ms (200 samples).
+- Fable re-check nits (ADR-0002 §12 item 34): N-c `audit.sh` rejects MMX, x87, `%k`, `ldmxcsr`/`xsave*`, `popf*`/`iret*`
+  too, with `tools/kext/audit-selftest.sh` (by hand; 19 cases pass on the Dell with llvm-nm/llvm-otool; all five Dell
+  builds still pass); N-d two `test_cst.cpp` tests (201 tests, 14566 checks); N-e the C0 wording. No `src/` or
+  `build/` change, so the tree hashes above hold.
+- **A1 follow-up** (needs `src/`, after the bench): N-a the setters' ordering comment (program order of
+  `publishBlocks` before `registerDispatch` plus TSO; `gPublished` pairs only with the ioreg reader); N-b a HALT C1
+  inserted by `ensureHaltC1` leaves no trace in `CStatesGate` (add the `DropReport` counts to the report, so
+  `ParsedStates` can't read parsed + 1); N1 (the `machdep.ryzentosh` parents move to the main kext).
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
 
 ## Merged

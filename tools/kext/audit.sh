@@ -10,8 +10,9 @@
 #  - No indirect call or jump, no branch to an address outside the function.
 #  - None references a lock, allocator, stack-protector or mem* symbol (lck_*, IOLock*, IOSimpleLock*, IOMalloc*,
 #    kalloc*, kfree*, OSMalloc*, __stack_chk_*, memset, memcpy, bzero, __bzero, memmove).
-#  - None has an %xmm, %ymm or %zmm operand (§5.5: no floating point or vector state on the idle path; the kernel
-#    doesn't save it around MachineIdle).
+#  - None touches floating point, vector or flags-restore state (§5.5: the kernel doesn't save it around MachineIdle):
+#    no %xmm, %ymm, %zmm, %mm0-7, %k0-7 or x87 %st operand; no x87 mnemonic (f*, emms), ldmxcsr, stmxcsr, xsave*,
+#    xrstor*, vzeroupper or vzeroall; no popf, popfq, iret or iretq (IF stays under the sti; hlt; cli rule below).
 #  - Every sti is immediately followed by hlt and then cli (§5.5: IF=0 throughout except HLT's own window). As a
 #    positive control, MachineIdle must hold at least one such sti; hlt; cli, else the disassembly wasn't understood.
 # Two sources are checked, so neither can hide a call: the disassembly (branches, and symbols otool names) and the
@@ -108,6 +109,12 @@ BEGIN {
   }
   if (mn == "sti") { sti[f] = 1; stiAt = c[1] }
   if (op ~ /%[xyz]mm[0-9]/) fail(f, "vector register operand in " mn " " op " at 0x" c[1])
+  if (op ~ /%mm[0-7]/) fail(f, "MMX register operand in " mn " " op " at 0x" c[1])
+  if (op ~ /%k[0-7]/) fail(f, "AVX-512 mask register operand in " mn " " op " at 0x" c[1])
+  if (op ~ /%st($|[^a-z0-9])/) fail(f, "x87 register operand in " mn " " op " at 0x" c[1])
+  if (mn ~ /^(f[a-z]|emms$|ldmxcsr$|stmxcsr$|vldmxcsr$|vstmxcsr$|vzero|xsave|xrstor)/)
+    fail(f, "floating point or vector state instruction " mn " " op " at 0x" c[1])
+  if (mn ~ /^(popf[wlq]?|iret[wlq]?)$/) fail(f, "flags-restoring instruction " mn " at 0x" c[1])
   rest = op; gsub(/[^A-Za-z0-9_]+/, " ", rest); m = split(rest, w, " ")
   for (i = 1; i <= m; i++) if (forbidden(w[i])) fail(f, "references a forbidden symbol " w[i] " at 0x" c[1])
   if (mn !~ /^(j|call|loop)/) next

@@ -620,7 +620,7 @@ Tests come first: host tests are written before the code. Numeric pass marks are
 | H6 | FADT reader, over whole tables including the 36-byte header (as `getACPITableData` returns them): FADT revision 1/2 (32-bit blocks) vs ≥ 3 (X_ blocks, used only when the table holds them and they are non-zero); a table too short for the X_ blocks; no PM1b. Type 3 dropped for: the hardware-reduced flag, a non-SystemIO PM1a, a PM1a address of 0, PM1_EVT_LEN < 4. An unreadable table or a non-zero `CST_CNT` → refusal | host |
 | H7 | Build audit of the kext binary: `MachineIdle` calls nothing but `_cpu_number` and `_mach_absolute_time`, the four setters and getters call nothing, and none of them references a lock or allocator symbol | host (`make audit`) |
 | B1 | Bench build: `make kext symbols kclink analyze`. Undefined symbols resolve against the KDK and the declared libraries, and `kclink` is the kmutil validation | bench |
-| C0 | **Dry run**: a test-only build that runs §5.3 steps 1–10, including step 4's callbacks-only call, and stops before step 11, so no table is registered. Logged and in ioreg: the CPU map, every table, the FADT ports, `CST_CNT`, BM_RLD and every check's result. Pass: every check through step 10 passes; 24 CPUs and 24 ACPI0007 devices are found after the wait; the logged (n, p, a) map equals §3.5's table; 24 tables equal §3.7; `CST_CNT` is 0; PM1a is 0x800 or the logged value is explained (O9). The pinned shapes match the running, OpenCore-patched kernel | candidate |
+| C0 | **Dry run**: a test-only build that runs §5.3 steps 1–10, including step 4's callbacks-only call, and stops before step 11, so no table is registered. Logged and in ioreg: the CPU map, every table, the FADT ports, `CST_CNT`, BM_RLD and every check's result. Pass: every check through step 10 passes; 24 CPUs and 24 ACPI0007 devices are found after the wait; the logged (n, p, a) map equals §3.5's table; the table every CPU points at (one shared table, `Tables`) equals §3.7; `CST_CNT` is 0; PM1a is 0x800 or the logged value is explained (O9). The pinned shapes match the running, OpenCore-patched kernel | candidate |
 | C1 | Registration boot: registration logged, `machdep.ryzentosh.cpu.cstate` shows the table, and C2 and C3 entries increase on every one of the 24 CPUs (the per-CPU `CStates` property). The time from boot to registration is recorded | candidate |
 | C2 | Idle power and residency: power from `b0-measure.sh`, residency from the `machdep.ryzentosh.cpu.cstate` counters and the per-CPU `CStates` property, 120 s after a 30 s settle. Pass: package idle ≥ 3 W below 28.3 W and within 2 W of Linux's all-states number (0008); C3 holds ≥ 50% of idle time at desktop idle; every CPU has non-zero C2 and C3 entries; the mean time per C2/C3 entry is ≥ that state's exit latency (a port read that returns at once shows up as a tiny mean) | candidate |
 | C3 | Latency limit honoured: with a holder active (`IOPlatformMaxBusDelay` < 350 µs, e.g. HDMI audio or a USB transfer), two counter reads taken while the limit holds show zero C3 entries between them | candidate |
@@ -984,5 +984,20 @@ Added 2026-12-12 (CPU#10 review fix round; the Fable code review at 6c62596, app
       bench with Apple's `otool`. On the real builds `MachineIdle` holds 3 `sti; hlt; cli` and no vector operand.
     - N5: the sensor kext links only its own model sources (`KEXT_MODEL`: CpuIdentity, ZenThermal, PackagePower,
       RefreshPolicy, SmcEncoding). The static-initializer check covers the model objects of all three binaries.
+
+34. **The Fable re-check's nits** (approve with nits at 5eb9efd; N-a and N-b need `src/` changes, so they wait for the
+    A1 follow-up, after the bench round, because the bench is running the tested binaries):
+    - N-a: the setters (`rcpu_pm_set_*` in `PmIdle.cpp`) dereference `gPmBlocks.limits` with no check or barrier.
+      That is sound only by program order plus x86-64 TSO: `publishBlocks` stores `gPmBlocks` in the gate thread
+      before it calls `registerDispatch`, and the kernel can't reach a setter before `pmKextRegister` returns. The
+      `gPublished` release store pairs only with the ioreg reader's acquire load, not with the setters. A source
+      comment saying so goes in with the A1 follow-up.
+    - N-b: an inserted HALT C1 leaves no trace in `CStatesGate` (its parsed-state count would read parsed + 1 if it
+      showed `ParsedStates` after the insert). The gate report should say it inserted one (A1 follow-up, STATE).
+    - N-c (done, no `src/`): `audit.sh` now also rejects `%mm0-7`, x87 `%st` and `f*`/`emms` mnemonics, `%k0-7`,
+      `ldmxcsr`/`stmxcsr`, `xsave*`/`xrstor*`, `vzero*` and `popf*`/`iret*`, so the "no floating point or vector
+      state" comment holds. `tools/kext/audit-selftest.sh` (by hand, needs clang for x86_64-apple-macos) holds the
+      crafted negative cases of items 33 and 34. N-d (done): two host tests in `test_cst.cpp` pin item 31's full
+      table with a later HALT C1 and a later non-HALT C1. N-e (done): C0 compares the one shared table.
 
 Models: implementer claude-opus-5-5 (review fix round).
