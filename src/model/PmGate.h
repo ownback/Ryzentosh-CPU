@@ -8,8 +8,8 @@
 // The sequence, strictly in the ADR's order:
 //   start():  the single-instance claim; phase "waiting for platform"; the worker thread.
 //   §5.2:     1 wait for the platform nub, then for the processor and ACPI0007 nubs to go quiet; 2 collect the CPUs
-//             (n, p, a; none at all is refused as cpu-set-count here); 3 each CPU's _CST source; 4 parse; 5 read the
-//             FADT once.
+//             (n, p, a); 3 each CPU's _CST source; 4 parse; 5 read the FADT once (no CPU nub at all is refused as
+//             cpu-set-count before it).
 //   §5.3:     1 shapes of pmKextRegister and pmCPUControl, pmDispatch's address inside __DATA,__common; 2 pmDispatch
 //             NULL, machdep.xcpm.mode 0; 3 the CPU set; 4 still active, pmKextRegister(102, NULL, &callbacks);
 //             5 shapes of setPop, GetLCPU and initComplete, and initComplete's two targets (§12 item 2);

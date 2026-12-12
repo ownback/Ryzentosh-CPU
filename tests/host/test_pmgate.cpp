@@ -1111,7 +1111,8 @@ TEST(pmgate_refuse_no_cpu_nubs) {
 	CHECK(checkOf(PmGateCheck::CpuSet) == PmCheckResult::Failed);
 	CHECK(checkOf(PmGateCheck::Fadt) == PmCheckResult::NotRun);
 	CHECK_EQ(fake.hookCount[HReadFadt], 0u);
-	CHECK_EQ(fake.hookCount[HCollectDevices], 0u);
+	CHECK_EQ(fake.hookCount[HCollectDevices], 1u);   // still collected: CStatesGate reports the ACPI0007 count
+	CHECK_EQ(work.report.devices, 24u);
 	CHECK_EQ(fake.hookCount[HEvalCst], 0u);
 	CHECK_EQ(fake.hookCount[HRegisterAddr], 0u);
 	CHECK_EQ(fake.hookCount[HRegisterCallbacks], 0u);

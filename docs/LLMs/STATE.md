@@ -23,7 +23,7 @@ Updated: 2026-12-12 (B1 review fix round, by the implementer claude-opus-5-5; ro
 - Part 3 round B is committed: the `RyzentoshCPUPM` PlugIn's kernel code (`src/pm/`), built and checked on the bench
   (`make kext symbols kclink analyze shapes-check` all pass). 188 host tests.
 - Part 3 round C is committed (a9d50ea, docs 04c92cf): `make audit` (H7), `make c0`, `make c7-*`. 189 host tests.
-- Tester and Fable code review at 6c62596: approve with nits. The C0 build (tree e15c3948…) is being staged.
+- Tester and Fable code review at 6c62596: approve with nits. C0 (tree e15c3948…) **passed on the bench 2026-12-12** (Orchestrator).
 - The review fix round is committed (S1, S2, S3, N2–N5; N1 goes to A1). 199 host tests. Draft PR: CPU#10.
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
 
@@ -171,10 +171,10 @@ Updated: 2026-12-12 (B1 review fix round, by the implementer claude-opus-5-5; ro
     `sti; hlt; cli` as a positive control; each new rule was seen failing on crafted Mach-O objects (Dell,
     `llvm-nm`/`llvm-otool`). N5: the sensor kext links only `KEXT_MODEL`; the static-initializer check covers the
     model objects of all three binaries.
-  - `make test`: 199 tests, 14526 checks, with g++ and clang++ (10 new: 6 H1, 1 H2, 3 H5).
+  - `make test`: 199 tests, 14527 checks, with g++ and clang++ (10 new: 6 H1, 1 H2, 3 H5).
   - Mac pass (kext, symbols, kclink, analyze, shapes-check, audit; c0; c7-*): pending the Orchestrator's go (the bench
-    is busy with C0). The C0 build staged for the C0 boot stays tree e15c3948… (from a9d50ea's sources); the fix round
-    changes the PM PlugIn, so its own C0 and registering builds get new hashes.
+    is busy with C0). The C0 build e15c3948… (from a9d50ea's sources): **C0 passed on the bench 2026-12-12**. The fix
+    round changes the PM PlugIn, so its own C0 and registering builds get new hashes.
 
 ## Orchestrator decisions this session (2026-12-08)
 - **ADR-0002 `_CST`: option (a), generic.** Lookup order:
@@ -216,7 +216,7 @@ Updated: 2026-12-12 (B1 review fix round, by the implementer claude-opus-5-5; ro
 - `machdep.cpu.signature` 0xA60F12 (19h/61h stepping 2); `machdep.cpu.microcode_version` 186 (AMD_Vanilla constant).
 
 ## Next steps
-1. The C0 boot with the staged e15c3948 build (Orchestrator).
+1. Done: C0 passed on the bench 2026-12-12 with the e15c3948 build (Orchestrator).
 2. The Mac pass of the review fix round (builds, audit, kclink, new hashes), then the registering C1 candidate from
    these sources, then the C7 builds.
 3. A1 code only after B1 has passed its candidate boot (one EFI change at a time).

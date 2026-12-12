@@ -358,16 +358,17 @@ __attribute__((noinline)) PmGateReason gateCollect(const PmPlatform &p, PmGateWo
 	const uint32_t nubs = nubsHeld(w);
 	for (uint32_t i = 0; i < nubs; i++)
 		logLine(p, PmGateLogKind::CpuNub, i, w.nubs[i].number, w.nubs[i].processorId, w.nubs[i].lapic);
-	// No AppleACPICPU at all: §5.3 step 3 would refuse it, and step 5's FADT read (on CPU 0's provider) can't run.
-	// Refused here, with the reason step 3 gives, before anything else is read.
-	if (w.nubCount == 0)
-		return refusePmGate(p, w, PmGateCheck::CpuSet, PmGateReason::CpuSetCount);
 
 	// Steps 3-4: each CPU's _CST.
 	w.deviceCount = p.collectAcpiDevices(p.ctx, w.devices, kMaxAcpiProcDevices);
 	rep.devices = w.deviceCount;
 	for (uint32_t i = 0; i < nubs; i++)
 		collectCst(p, w, i);
+
+	// No AppleACPICPU at all: §5.3 step 3 would refuse it, and step 5's FADT read (on CPU 0's provider) can't run.
+	// Refused here, with the reason step 3 gives, before the FADT (the ACPI0007 count is still reported).
+	if (w.nubCount == 0)
+		return refusePmGate(p, w, PmGateCheck::CpuSet, PmGateReason::CpuSetCount);
 
 	// Step 5: the FADT, once.
 	const uint8_t *fadt = nullptr;

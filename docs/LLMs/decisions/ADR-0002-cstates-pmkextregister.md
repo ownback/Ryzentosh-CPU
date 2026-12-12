@@ -973,9 +973,9 @@ Added 2026-12-12 (CPU#10 review fix round; the Fable code review at 6c62596, app
 33. **The review's nits** (N1, moving the `machdep.ryzentosh` parents to the main kext, goes to the A1 follow-up):
     - N2: thread-start and worker-memory come before any check. Their fault line carries `kPmNoCheck` and the adapter
       prints it without a "(check …)" suffix.
-    - N3: with zero `AppleACPICPU` nubs the gate refuses with `cpu-set-count` right after §5.2 step 2, before the
-      ACPI0007 collection and the FADT read (which needs CPU 0's provider). `CStatesGate` then has no FADT or PM1
-      entry.
+    - N3: with zero `AppleACPICPU` nubs the gate refuses with `cpu-set-count` just before §5.2 step 5's FADT read
+      (which needs CPU 0's provider). The ACPI0007 devices are still collected, so `CStatesGate` reports their
+      count; it has no FADT or PM1 entry.
     - N4: `make audit` also fails on an `%xmm`, `%ymm` or `%zmm` operand in the five functions, and on an `sti` that
       isn't immediately followed by `hlt` and `cli`. As a positive control, `MachineIdle` must hold at least one
       `sti; hlt; cli`. Checked negatively on crafted Mach-O objects (the Dell, with `llvm-nm` and `llvm-otool` in
