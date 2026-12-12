@@ -11,6 +11,34 @@ CXX      ?= clang++
 BUILD    := build
 VERSION  := 0.1.0
 
+# The PM PlugIn's test-only builds (ADR-0002 §8 C0 and C7, §12 items 16 and 29). VARIANT=<name> builds into
+# build/<name>/ with that variant's PM_DEFS and a "-<name>" suffix on the PM PlugIn's CFBundleShortVersionString,
+# and makes `audit` check that build (C0 mode for c0). Every target honours it, so `make VARIANT=c0 audit kclink`
+# checks the C0 bundle without rebuilding it as another variant. `make c0` / `make c7-<name>` build and audit one.
+# c0: the dry run (RCPU_PM_DRYRUN). c7-*: one expected shape digest flipped (RCPU_PM_C7_PIN), so that check fails.
+VARIANTS := c0 c7-pmkextregister c7-pmcpucontrol c7-setpop
+VARIANT_DEFS_c0                := -DRCPU_PM_DRYRUN=1
+VARIANT_DEFS_c7-pmkextregister := -DRCPU_PM_C7_PIN=1
+VARIANT_DEFS_c7-pmcpucontrol   := -DRCPU_PM_C7_PIN=2
+VARIANT_DEFS_c7-setpop         := -DRCPU_PM_C7_PIN=3
+VARIANT  ?=
+PM_SUFFIX :=
+AUDIT_FLAGS :=
+ifneq ($(VARIANT),)
+ifeq ($(filter $(VARIANT),$(VARIANTS)),)
+$(error VARIANT=$(VARIANT) is not one of: $(VARIANTS))
+endif
+ifeq ($(origin PM_DEFS),command line)
+$(error VARIANT sets PM_DEFS; don't pass both)
+endif
+BUILD     := $(BUILD)/$(VARIANT)
+PM_DEFS   := $(VARIANT_DEFS_$(VARIANT))
+PM_SUFFIX := -$(VARIANT)
+ifeq ($(VARIANT),c0)
+AUDIT_FLAGS := --c0
+endif
+endif
+
 MODEL_SRCS := $(wildcard src/model/*.cpp)
 MODEL_HDRS := $(wildcard src/model/*.h)
 KEXT_SRCS  := src/kext/RyzentoshCPU.cpp src/kext/SensorKeys.cpp
@@ -29,7 +57,7 @@ WARN   := -Wall -Wextra -Werror -Wshadow
 STRICT := $(WARN) -Wconversion -Wsign-conversion -fno-exceptions -fno-rtti -Wframe-larger-than=1024
 STD    := -std=gnu++17
 
-.PHONY: all test kext symbols kclink analyze pcheck package clean pins shapes-check
+.PHONY: all test kext symbols kclink analyze pcheck package clean pins shapes-check audit $(VARIANTS)
 all: test kext
 
 $(BUILD):
@@ -61,8 +89,8 @@ PMPLUGIN := $(KEXT)/Contents/PlugIns/RyzentoshCPUPM.kext
 KOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(MODEL_SRCS) $(KEXT_SRCS)) $(BUILD)/kobj/kmod_cpu.o
 POBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(MCE_SRCS) src/model/CpuIdentity.cpp) $(BUILD)/kobj/kmod_mceblock.o
 MOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(PM_SRCS) $(PM_MODEL)) $(BUILD)/kobj/kmod_pm.o
-# Extra defines for the PM PlugIn's own sources only. Round C's C0 target builds with PM_DEFS=-DRCPU_PM_DRYRUN=1 into
-# its own BUILD directory (the one switch, read only in src/pm/PmAdapter.cpp).
+# Extra defines for the PM PlugIn's own sources only; VARIANT (above) sets them for the C0 and C7 builds, each into
+# its own BUILD directory (RCPU_PM_DRYRUN and RCPU_PM_C7_PIN are read only in src/pm/PmAdapter.cpp).
 PM_DEFS  ?=
 KLINK    := ZERO_AR_DATE=1 $(CXX) -arch x86_64 -Xlinker -kext -Xlinker -oso_prefix -Xlinker $(CURDIR)/ -nostdlib \
             -lkmodc++ -lkmod -lcc_kext -isysroot $(SDK)
@@ -97,13 +125,17 @@ define finish-binary
 	@! strings -a $(1)/Contents/MacOS/$(2) | grep -q '/Users/' || { echo "kext: a home path in $(2)"; exit 1; }
 endef
 
-# check-plist <plist> <bundle id>: valid, the expected bundle id, and the Makefile's VERSION (which kmod_info takes).
+# check-plist <plist> <bundle id> [suffix]: valid, the expected bundle id, and the Makefile's VERSION (which kmod_info
+# takes); CFBundleShortVersionString is VERSION plus the suffix. CFBundleVersion never carries one: the kernel parses
+# it as a kext version (digits, dots and a d/a/b/fc stage) and rejects the kext otherwise.
 define check-plist
 	plutil -lint -s $(1)
-	@for k in CFBundleShortVersionString CFBundleVersion OSBundleCompatibleVersion; do \
+	@for k in CFBundleVersion OSBundleCompatibleVersion; do \
 	  v=$$(/usr/libexec/PlistBuddy -c "Print :$$k" $(1)); \
 	  [ "$$v" = "$(VERSION)" ] || { echo "kext: $(1) $$k is $$v, Makefile VERSION is $(VERSION)"; exit 1; }; \
 	done
+	@v=$$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" $(1)); \
+	  [ "$$v" = "$(VERSION)$(3)" ] || { echo "kext: $(1) CFBundleShortVersionString is $$v, want $(VERSION)$(3)"; exit 1; }
 	@[ "$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' $(1))" = "$(2)" ] || { echo "kext: $(1) bundle id"; exit 1; }
 endef
 
@@ -132,9 +164,10 @@ $(KEXT): $(KOBJS) $(POBJS) $(MOBJS) src/kext/Info.plist src/mceblock/Info.plist 
 	cp src/kext/Info.plist $@/Contents/Info.plist
 	cp src/mceblock/Info.plist $(PLUGIN)/Contents/Info.plist
 	cp src/pm/Info.plist $(PMPLUGIN)/Contents/Info.plist
+	$(if $(PM_SUFFIX),/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(VERSION)$(PM_SUFFIX)" $(PMPLUGIN)/Contents/Info.plist)
 	$(call check-plist,$@/Contents/Info.plist,com.ryzentosh.cpu)
 	$(call check-plist,$(PLUGIN)/Contents/Info.plist,com.ryzentosh.cpu.mceblock)
-	$(call check-plist,$(PMPLUGIN)/Contents/Info.plist,com.ryzentosh.cpu.pm)
+	$(call check-plist,$(PMPLUGIN)/Contents/Info.plist,com.ryzentosh.cpu.pm,$(PM_SUFFIX))
 	@echo "kext: $@ with PlugIns/RyzentoshCPUMCEBlock.kext and PlugIns/RyzentoshCPUPM.kext (not signed; OpenCore injection doesn't need a signature)"
 
 # Every undefined symbol is exported by a library the Info.plist declares: Apple's from the pinned KDK, Lilu's and
@@ -159,6 +192,16 @@ shapes-check: | $(BUILD)
 	$(GEN_PINS) --out $(BUILD)/KernelPins25G241.h
 	diff -u $(PINS_HDR) $(BUILD)/KernelPins25G241.h
 	@echo "shapes-check: $(PINS_HDR) matches the kernel"
+
+# H7 (ADR-0002 §8, §12 item 28): MachineIdle calls only cpu_number and mach_absolute_time, the setters and getters
+# nothing, none touches a lock, allocator, stack protector or mem*; for c0 also exactly one pmKextRegister call site
+# and no full-registration hook.
+audit: $(KEXT)
+	tools/kext/audit.sh $(KEXT) $(AUDIT_FLAGS)
+
+# The test-only builds: build/<name>/RyzentoshCPU.kext, audited. Check one further with `make VARIANT=<name> kclink`.
+$(VARIANTS):
+	$(MAKE) VARIANT=$@ kext audit
 
 # OpenCore's own linker on a copy of the boot KC: Lilu, VirtualSMC, RyzentoshCPU and both PlugIns; then each PlugIn
 # alone (local only).

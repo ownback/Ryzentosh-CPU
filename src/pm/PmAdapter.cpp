@@ -663,7 +663,7 @@ bool hookKernelUuid(void *ctx, const char **uuid, uint32_t *length) {
 }
 
 // ---- The C0 dry-run switch: the only place RCPU_PM_DRYRUN is read (ADR-0002 §8 C0, §12 items 10 and 16) -----------
-// A dry-run build (round C's target defines RCPU_PM_DRYRUN=1) runs runPmGate<DryRun>, and the full pmKextRegister
+// A dry-run build (`make c0` defines RCPU_PM_DRYRUN=1) runs runPmGate<DryRun>, and the full pmKextRegister
 // call below isn't compiled at all: the binary's only pmKextRegister call is hookRegisterCallbacksOnly's, whose table
 // argument is a literal NULL.
 #ifndef RCPU_PM_DRYRUN
@@ -682,6 +682,31 @@ void hookRegisterDispatch(void *ctx, uint32_t version, const PmDispatchTable *ta
 }
 constexpr PmGateMode kPmGateMode = PmGateMode::Register;
 constexpr RegisterDispatchHook kRegisterDispatch = hookRegisterDispatch;
+#endif
+
+// ---- The C7 fail-closed switch: the only place RCPU_PM_C7_PIN is read (ADR-0002 §8 C7, §12 item 29) ---------------
+// A C7 test build (`make c7-<name>`) defines RCPU_PM_C7_PIN to 1 (pmKextRegister), 2 (pmCPUControl) or 3 (setPop):
+// the gate then runs over a constant copy of the pins whose one expected digest is flipped, so that shape check fails
+// on the real kernel. The real pins (KernelPins25G241.h, kPmGatePins25G241) are never changed. A C7 build registers
+// in every other respect, so it can't be a dry run.
+#ifndef RCPU_PM_C7_PIN
+#define RCPU_PM_C7_PIN 0
+#endif
+static_assert(RCPU_PM_C7_PIN >= 0 && RCPU_PM_C7_PIN <= 3, "RCPU_PM_C7_PIN is 0, 1, 2 or 3");
+static_assert(RCPU_PM_C7_PIN == 0 || !RCPU_PM_DRYRUN, "a C7 build is a registering build, not a dry run");
+#if RCPU_PM_C7_PIN == 0
+constexpr const PmGatePins &kGatePins = kPmGatePins25G241;
+#else
+constexpr ShapePin kC7PinPmKextRegister =
+	RCPU_PM_C7_PIN == 1 ? pinWithFlippedDigest(kPinPmKextRegister) : kPinPmKextRegister;
+constexpr ShapePin kC7PinPmCPUControl =
+	RCPU_PM_C7_PIN == 2 ? pinWithFlippedDigest(kPinPmCPUControl) : kPinPmCPUControl;
+constexpr ShapePin kC7PinSetPop = RCPU_PM_C7_PIN == 3 ? pinWithFlippedDigest(kPinSetPop) : kPinSetPop;
+constexpr PmGatePins kGatePins = {
+	&kC7PinPmKextRegister, &kC7PinPmCPUControl, &kC7PinSetPop, kPmGatePins25G241.getLcpu,
+	kPmGatePins25G241.initComplete, kPmGatePins25G241.controlDispatchMask,
+	kPmGatePins25G241.initCompleteDispatchMask, kPmGatePins25G241.initCompleteInitDoneMask,
+};
 #endif
 
 void makePlatform(PmPlatform &p, PmAdapter *a) {
@@ -879,7 +904,7 @@ void runPmWorker(IOService *service) {
 		return;
 	}
 	a.state = st;
-	(void)runPmGate<kPmGateMode>(p, kPmGatePins25G241, pmDispatchTable(), st->work, st->arena);
+	(void)runPmGate<kPmGateMode>(p, kGatePins, pmDispatchTable(), st->work, st->arena);
 
 	if (st->work.report.registered) {
 		__atomic_store_n(&gRegistered, true, __ATOMIC_RELEASE);
