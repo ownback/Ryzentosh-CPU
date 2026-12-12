@@ -533,3 +533,144 @@ TEST(has_deep_state) {
 	CHECK(parseCst(fxBuild(), t, r));
 	CHECK(hasDeepState(t));
 }
+
+// ---- State 0 is type 1 after the drops (ADR-0002 §5.5 "C1 is always allowed", §12 item 31) ----------------------
+
+namespace {
+// Parse, apply the bench caps, then the C1 rule, as the gate does.
+void parseDropAndFix(CStateTable &t, DropReport &d, const CpuIdleCaps &caps = kBenchCaps) {
+	CstReport r;
+	CHECK(parseCst(fxBuild(), t, r));
+	applyCpuIdleCaps(t, caps, d);
+	ensureHaltC1(t, d);
+}
+
+void checkInsertedHaltC1(const CStateTable &t) {
+	CHECK_EQ(t.states[0].acpiType, 1);
+	CHECK(t.states[0].method == CStateMethod::Halt);
+	CHECK_EQ(t.states[0].address, 0u);
+	CHECK_EQ(t.states[0].latencyUs, 0u);
+	CHECK_EQ(t.states[0].powerMw, 0u);
+}
+} // namespace
+
+TEST(c1_inserted_when_cst_has_none) {
+	fxReset();
+	addC2Port();
+	addC3Port();
+	CStateTable t;
+	DropReport d;
+	parseDropAndFix(t, d);
+	CHECK_EQ(t.count, 3u);
+	checkInsertedHaltC1(t);
+	CHECK(t.states[1].acpiType == 2 && t.states[1].address == 0x414);
+	CHECK(t.states[2].acpiType == 3 && t.states[2].address == 0x415);
+	CHECK_EQ(d.haltC1Inserted, 1u);
+	CHECK_EQ(d.droppedForC1, 0u);
+	CHECK_EQ(d.duplicates, 0u);
+	CHECK(hasDeepState(t));
+	// A C3-only _CST: the same, C1 then C3.
+	fxReset();
+	addC3Port();
+	parseDropAndFix(t, d);
+	CHECK_EQ(t.count, 2u);
+	checkInsertedHaltC1(t);
+	CHECK_EQ(t.states[1].acpiType, 3);
+}
+
+TEST(c1_inserted_when_c1_dropped_by_parser) {
+	fxReset();
+	fxAdd(kSysIo, 8, 0, 1, 0, 1, 1);   // a SystemIO C1 at port 0: BadPort
+	addC2Port();
+	addC3Port();
+	CStateTable t;
+	CstReport r;
+	CHECK(parseCst(fxBuild(), t, r));
+	CHECK(r.verdicts[0] == CstVerdict::BadPort);
+	CHECK_EQ(t.count, 2u);
+	CHECK_EQ(t.states[0].acpiType, 2);   // what the fix is for
+	DropReport d;
+	applyCpuIdleCaps(t, kBenchCaps, d);
+	ensureHaltC1(t, d);
+	CHECK_EQ(t.count, 3u);
+	checkInsertedHaltC1(t);
+	CHECK_EQ(t.states[1].acpiType, 2);
+	CHECK_EQ(t.states[2].acpiType, 3);
+	CHECK_EQ(d.haltC1Inserted, 1u);
+	// The same with a C1 in an address space B1 doesn't know (SystemMemory, 0).
+	fxReset();
+	fxAdd(0x00, 8, 0, 1, 0x1000, 1, 1);
+	addC2Port();
+	CHECK(parseCst(fxBuild(), t, r));
+	CHECK(r.verdicts[0] == CstVerdict::UnknownSpace);
+	applyCpuIdleCaps(t, kBenchCaps, d);
+	ensureHaltC1(t, d);
+	CHECK_EQ(t.count, 2u);
+	checkInsertedHaltC1(t);
+}
+
+TEST(c1_kept_when_present) {
+	// The bench: MWAIT C1 at index 0, nothing changes.
+	CStateTable t;
+	DropReport d;
+	benchCst();
+	parseDropAndFix(t, d);
+	CHECK_EQ(t.count, 3u);
+	CHECK(t.states[0].method == CStateMethod::Mwait);
+	CHECK_EQ(t.states[0].latencyUs, 1u);
+	CHECK_EQ(d.haltC1Inserted, 0u);
+	CHECK_EQ(d.droppedForC1, 0u);
+	// MWAIT unusable: the HALT fallback is the type-1 state 0, nothing is inserted.
+	CpuIdleCaps caps = kBenchCaps;
+	caps.monitor = false;
+	benchCst();
+	parseDropAndFix(t, d, caps);
+	CHECK_EQ(t.count, 3u);
+	CHECK(t.states[0].method == CStateMethod::Halt);
+	CHECK_EQ(t.states[0].latencyUs, 1u);
+	CHECK_EQ(d.haltC1Inserted, 0u);
+}
+
+TEST(c1_inserted_into_full_table_drops_deepest) {
+	fxReset();
+	for (uint32_t i = 0; i < kMaxCStates; i++)
+		fxAdd(kSysIo, 8, 0, 1, 0x410 + i, i < 4 ? 2 : 3, 10 * (i + 1));
+	CStateTable t;
+	DropReport d;
+	parseDropAndFix(t, d);
+	CHECK_EQ(t.count, kMaxCStates);
+	checkInsertedHaltC1(t);
+	for (uint32_t i = 1; i < kMaxCStates; i++)
+		CHECK_EQ(t.states[i].address, 0x410u + i - 1);   // the old 0..6, in order
+	CHECK_EQ(t.states[kMaxCStates - 1].latencyUs, 70u);  // the deepest (0x417, 80 µs) went
+	CHECK_EQ(d.haltC1Inserted, 1u);
+	CHECK_EQ(d.droppedForC1, 1u);
+}
+
+TEST(c1_empty_table_stays_empty) {
+	// No state left: the CPU keeps a NULL table and the kernel's hlt (§12 item 12); nothing is inserted.
+	CStateTable t;
+	t.count = 0;
+	DropReport d {};
+	ensureHaltC1(t, d);
+	CHECK_EQ(t.count, 0u);
+	CHECK_EQ(d.haltC1Inserted, 0u);
+}
+
+TEST(c1_later_halt_c1_is_a_duplicate) {
+	// A firmware whose C2 is faster than its HALT C1: the inserted HALT C1 equals the later one, which goes.
+	fxReset();
+	fxAdd(kSysIo, 8, 0, 1, 0x414, 2, 0);
+	fxAdd(kFfh, 2, 1, 0, 0x00, 1, 1);   // FFH class 1, type 1: HALT
+	addC3Port();
+	CStateTable t;
+	DropReport d;
+	parseDropAndFix(t, d);
+	CHECK_EQ(t.count, 3u);
+	checkInsertedHaltC1(t);
+	CHECK_EQ(t.states[1].acpiType, 2);
+	CHECK_EQ(t.states[2].acpiType, 3);
+	CHECK_EQ(d.haltC1Inserted, 1u);
+	CHECK_EQ(d.duplicates, 1u);
+	CHECK_EQ(d.droppedForC1, 0u);
+}

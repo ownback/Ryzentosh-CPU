@@ -532,6 +532,10 @@ PmCpuidRegs hookCpuid(void *, uint32_t leaf) { return cpuidLeaf(leaf); }
 
 void hookInitComplete(void *, const PmCallbacks *callbacks) { callbacks->initComplete(); }
 
+// §12 item 32: the only place gPmBlocks is set. The gate calls it once, when step 10 has built the blocks, before
+// step 11 and before registerDispatch (in the dry run at the same point).
+void hookPublishBlocks(void *, const PmBlocks *blocks) { publishPmBlocks(*blocks); }
+
 void hookPublishPhase(void *ctx, PmGatePhase phase) {
 	adapter(ctx).service->setProperty("CStatesPhase", pmGatePhaseString(phase));
 }
@@ -589,9 +593,13 @@ void hookLog(void *ctx, const PmGateLogLine *line) {
 	const PmGateLogLine &l = *line;
 	switch (l.kind) {
 	case PmGateLogKind::Fault:
-		// The one fault line of a refusal (§5.3).
-		RCPU_PM_FAULT("refused: %{public}s (check %{public}s); the kernel's hlt idle stays", pmGateReasonString(l.reason),
-		              pmGateCheckString(static_cast<PmGateCheck>(l.index)));
+		// The one fault line of a refusal (§5.3). Thread-start and worker-memory come before any check (kPmNoCheck).
+		if (l.index < kPmGateCheckCount) {
+			RCPU_PM_FAULT("refused: %{public}s (check %{public}s); the kernel's hlt idle stays",
+			              pmGateReasonString(l.reason), pmGateCheckString(static_cast<PmGateCheck>(l.index)));
+		} else {
+			RCPU_PM_FAULT("refused: %{public}s; the kernel's hlt idle stays", pmGateReasonString(l.reason));
+		}
 		break;
 	case PmGateLogKind::Declined:
 		RCPU_PM_LOG("another instance holds the claim; declining");
@@ -674,9 +682,9 @@ using RegisterDispatchHook = void (*)(void *, uint32_t, const PmDispatchTable *,
 constexpr PmGateMode kPmGateMode = PmGateMode::DryRun;
 constexpr RegisterDispatchHook kRegisterDispatch = nullptr;
 #else
-// §5.3 step 12. The blocks are published first: the setters are reachable as soon as pmKextRegister stores the table.
-void hookRegisterDispatch(void *ctx, uint32_t version, const PmDispatchTable *table, PmCallbacks *callbacks) {
-	publishPmBlocks(adapter(ctx).state->arena.blocks);
+// §5.3 step 12. The gate published the blocks before (hookPublishBlocks): the setters are reachable as soon as
+// pmKextRegister stores the table.
+void hookRegisterDispatch(void *, uint32_t version, const PmDispatchTable *table, PmCallbacks *callbacks) {
 	// The kernel only reads the table; pmKextRegister's prototype isn't const.
 	(void)pmKextRegister(version, const_cast<PmDispatchTable *>(table), callbacks);
 }
@@ -729,6 +737,7 @@ void makePlatform(PmPlatform &p, PmAdapter *a) {
 	p.apicId = hookApicId;
 	p.isInactive = hookIsInactive;
 	p.registerCallbacksOnly = hookRegisterCallbacksOnly;
+	p.publishBlocks = hookPublishBlocks;
 	p.registerDispatch = kRegisterDispatch;
 	p.getLcpu = hookGetLcpu;
 	p.lcpuCpuNum = hookLcpuCpuNum;
@@ -817,7 +826,9 @@ OSDictionary *copyGateReport(const PmAdapterState &st) {
 		putChild(d, "CPUID", caps);
 	}
 	if (r.checks[static_cast<uint32_t>(PmGateCheck::Platform)] == PmCheckResult::Passed) {
-		if (OSDictionary *f = OSDictionary::withCapacity(8)) {
+		// The FADT and PM1 only once step 5 ran (zero CPU nubs stops before it).
+		const bool fadtRead = r.checks[static_cast<uint32_t>(PmGateCheck::Fadt)] != PmCheckResult::NotRun;
+		if (OSDictionary *f = fadtRead ? OSDictionary::withCapacity(8) : nullptr) {
 			putNumber(f, "Revision", w.fadt.revision);
 			putNumber(f, "CST_CNT", w.fadt.cstCnt);
 			putNumber(f, "PM1aStatusPort", w.fadt.pm1aStatusPort);
@@ -827,7 +838,7 @@ OSDictionary *copyGateReport(const PmAdapterState &st) {
 			putNumber(f, "Type3Drop", static_cast<uint64_t>(w.fadt.type3Drop));
 			putChild(d, "FADT", f);
 		}
-		if (OSDictionary *pm1 = OSDictionary::withCapacity(4)) {
+		if (OSDictionary *pm1 = fadtRead ? OSDictionary::withCapacity(4) : nullptr) {
 			if (r.pm1.statusARead)
 				putNumber(pm1, "PM1aStatus", r.pm1.statusA);
 			if (r.pm1.statusBRead)
@@ -897,7 +908,7 @@ void runPmWorker(IOService *service) {
 	makePlatform(p, &a);
 	PmAdapterState *st = static_cast<PmAdapterState *>(IOMallocZero(sizeof(PmAdapterState)));
 	if (st == nullptr) {
-		const PmGateLogLine fault = {PmGateLogKind::Fault, PmGateReason::WorkerMemory, 0, 0, 0, 0};
+		const PmGateLogLine fault = {PmGateLogKind::Fault, PmGateReason::WorkerMemory, kPmNoCheck, 0, 0, 0};
 		p.log(p.ctx, &fault);
 		p.publishPhase(p.ctx, PmGatePhase::Refused);
 		p.publishRefusal(p.ctx, PmGateReason::WorkerMemory);
@@ -910,14 +921,11 @@ void runPmWorker(IOService *service) {
 		__atomic_store_n(&gRegistered, true, __ATOMIC_RELEASE);
 		registerPmSysctls();
 	}
-	// Built blocks stay for ever (registered: the kernel calls into them; otherwise ioreg's CStates shows the tables,
-	// as C0 wants). An arena without blocks was never reachable and is freed.
-	if (st->arena.blocks.firstBlock != nullptr) {
-		if (!pmBlocksPublished())
-			publishPmBlocks(st->arena.blocks);
-	} else if (st->arena.bytes != nullptr) {
+	// Built blocks were published by the gate (hookPublishBlocks) and stay for ever (registered: the kernel calls into
+	// them; otherwise ioreg's CStates shows the tables, as C0 wants). An arena without blocks was never published or
+	// reachable and is freed.
+	if (st->arena.blocks.firstBlock == nullptr && st->arena.bytes != nullptr)
 		IOFreeAligned(st->arena.bytes, static_cast<vm_size_t>(st->arena.size));
-	}
 	OSDictionary *report = copyGateReport(*st);
 	if (report != nullptr) {
 		service->setProperty("CStatesGate", report);

@@ -245,7 +245,7 @@ PmStart startPmGate(const PmPlatform &p, uint32_t &claim) {
 	}
 	p.publishPhase(p.ctx, PmGatePhase::WaitingForPlatform);
 	if (!p.startThread(p.ctx)) {
-		PmGateLogLine line = {PmGateLogKind::Fault, PmGateReason::ThreadStart, 0, 0, 0, 0};
+		PmGateLogLine line = {PmGateLogKind::Fault, PmGateReason::ThreadStart, kPmNoCheck, 0, 0, 0};
 		p.log(p.ctx, &line);
 		p.publishPhase(p.ctx, PmGatePhase::Refused);
 		p.publishRefusal(p.ctx, PmGateReason::ThreadStart);
@@ -358,6 +358,10 @@ __attribute__((noinline)) PmGateReason gateCollect(const PmPlatform &p, PmGateWo
 	const uint32_t nubs = nubsHeld(w);
 	for (uint32_t i = 0; i < nubs; i++)
 		logLine(p, PmGateLogKind::CpuNub, i, w.nubs[i].number, w.nubs[i].processorId, w.nubs[i].lapic);
+	// No AppleACPICPU at all: §5.3 step 3 would refuse it, and step 5's FADT read (on CPU 0's provider) can't run.
+	// Refused here, with the reason step 3 gives, before anything else is read.
+	if (w.nubCount == 0)
+		return refusePmGate(p, w, PmGateCheck::CpuSet, PmGateReason::CpuSetCount);
 
 	// Steps 3-4: each CPU's _CST.
 	w.deviceCount = p.collectAcpiDevices(p.ctx, w.devices, kMaxAcpiProcDevices);
@@ -501,6 +505,7 @@ __attribute__((noinline)) PmGateReason gateTables(const PmPlatform &p, PmGateWor
 		if (!w.fadt.type3Allowed)
 			dropStatesOfType(w.tables[i], 3);
 		applyCpuIdleCaps(w.tables[i], caps, w.drops[i]);
+		ensureHaltC1(w.tables[i], w.drops[i]);   // state 0 is type 1 (§12 item 31)
 	}
 
 	// Step 9: something deeper than C1 is left.

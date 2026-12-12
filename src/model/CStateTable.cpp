@@ -190,4 +190,32 @@ void applyCpuIdleCaps(CStateTable &table, const CpuIdleCaps &caps, DropReport &r
 	table.count = kept;
 }
 
+void ensureHaltC1(CStateTable &table, DropReport &report) {
+	uint32_t count = table.count < kMaxCStates ? table.count : kMaxCStates;
+	if (count == 0 || table.states[0].acpiType == 1) {
+		table.count = count;
+		return;
+	}
+	const CState c1 = {1, CStateMethod::Halt, 0, 0, 0};
+	// A later HALT C1 (a firmware with a state faster than its C1) would equal the inserted one.
+	uint32_t kept = 0;
+	for (uint32_t i = 0; i < count; i++) {
+		if (sameState(table.states[i], c1)) {
+			report.duplicates++;
+			continue;
+		}
+		table.states[kept++] = table.states[i];
+	}
+	count = kept;
+	if (count == kMaxCStates) {
+		count--;   // the deepest, the last by latency
+		report.droppedForC1++;
+	}
+	for (uint32_t i = count; i > 0; i--)
+		table.states[i] = table.states[i - 1];
+	table.states[0] = c1;
+	table.count = count + 1;
+	report.haltC1Inserted++;
+}
+
 } // namespace RyzentoshCPUModel

@@ -8,12 +8,14 @@
 // The sequence, strictly in the ADR's order:
 //   start():  the single-instance claim; phase "waiting for platform"; the worker thread.
 //   §5.2:     1 wait for the platform nub, then for the processor and ACPI0007 nubs to go quiet; 2 collect the CPUs
-//             (n, p, a); 3 each CPU's _CST source; 4 parse; 5 read the FADT once.
+//             (n, p, a; none at all is refused as cpu-set-count here); 3 each CPU's _CST source; 4 parse; 5 read the
+//             FADT once.
 //   §5.3:     1 shapes of pmKextRegister and pmCPUControl, pmDispatch's address inside __DATA,__common; 2 pmDispatch
 //             NULL, machdep.xcpm.mode 0; 3 the CPU set; 4 still active, pmKextRegister(102, NULL, &callbacks);
 //             5 shapes of setPop, GetLCPU and initComplete, and initComplete's two targets (§12 item 2);
-//             6 GetLCPU(n)->cpu_num == n; 7 ARAT; 8 MWAIT; 9 a deep state left somewhere; 10 the per-CPU blocks;
-//             11 still active and pmDispatch still NULL; 12 pmKextRegister(102, &table, &callbacks), initComplete.
+//             6 GetLCPU(n)->cpu_num == n; 7 ARAT; 8 MWAIT (then state 0 made type 1, §12 item 31); 9 a deep state
+//             left somewhere; 10 the per-CPU blocks, then publishBlocks (§12 item 32); 11 still active and
+//             pmDispatch still NULL; 12 pmKextRegister(102, &table, &callbacks), initComplete.
 // Any failure stops it: nothing is registered, exactly one fault line names the reason, the refusal is published.
 //
 // The C0 dry run (H5, §8 C0) is the template argument PmGateMode::DryRun, never a runtime switch: it runs through
@@ -116,6 +118,8 @@ enum class PmGateCheck : uint8_t {
 	Count
 };
 constexpr uint32_t kPmGateCheckCount = static_cast<uint32_t>(PmGateCheck::Count);
+// The index of a fault line that no check produced (thread-start, worker-memory): the line names no check.
+constexpr uint32_t kPmNoCheck = kPmGateCheckCount;
 enum class PmCheckResult : uint8_t { NotRun, Passed, Failed };
 
 // A stable name per check and per result, for the C0 report in ioreg.
@@ -129,7 +133,7 @@ struct PmCpuidRegs {
 };
 
 enum class PmGateLogKind : uint8_t {
-	Fault,      // the one refusal line: reason
+	Fault,      // the one refusal line: reason; index = the failed PmGateCheck, or kPmNoCheck before any check
 	Declined,   // start(): another instance holds the claim
 	CpuNub,     // §5.2 step 2, per nub: index = nub, a = processor-number, b = processor-id, c = processor-lapic
 	Cst,        // §5.2 steps 3-4, per nub: index = nub, a = CstSource, b = CstHaltReason | device << 8, c = states
@@ -145,6 +149,8 @@ enum class PmGateLogKind : uint8_t {
 	            // each value | 1 << 16 when its port was read (a port of 0 isn't read)
 };
 
+struct PmBlocks;   // §5.3 step 10, below
+
 struct PmGateLogLine {
 	PmGateLogKind kind;
 	PmGateReason reason;
@@ -153,7 +159,7 @@ struct PmGateLogLine {
 };
 
 // One function per external call. ctx is passed back unchanged. Every hook is required, except registerDispatch
-// (never called by a dry run) and kernelUuid (only called by a dry run).
+// (never called by a dry run) and kernelUuid (only called by a dry run). publishBlocks is required in both modes.
 struct PmPlatform {
 	void *ctx;
 	// start(): retain the service, kernel_thread_start, thread_deallocate. On failure the hook releases the retain.
@@ -196,6 +202,11 @@ struct PmPlatform {
 	bool (*isInactive)(void *ctx);
 	// §5.3 step 4: pmKextRegister(version, NULL, callbacks).
 	void (*registerCallbacksOnly)(void *ctx, uint32_t version, PmCallbacks *callbacks);
+	// §5.3 step 10 done (ADR-0002 §12 item 32): make the built blocks the ones MachineIdle, the setters, ioreg and the
+	// sysctls read. Called once, as soon as the blocks are built and before step 11, in both modes: before
+	// registerDispatch makes the setters reachable, and so that a later refusal still shows the tables. Never
+	// called when the blocks weren't built.
+	void (*publishBlocks)(void *ctx, const PmBlocks *blocks);
 	// §5.3 step 12: pmKextRegister(version, table, callbacks). Register mode only.
 	void (*registerDispatch)(void *ctx, uint32_t version, const PmDispatchTable *table, PmCallbacks *callbacks);
 	// §5.3 step 6: callbacks->GetLCPU(cpu) as an address (0 = NULL), and that x86_lcpu's cpu_num (lcpuCpuNum).
@@ -282,7 +293,8 @@ constexpr uint64_t pmArenaBytes(uint32_t line, uint32_t cpus, uint32_t tables) {
 	       static_cast<uint64_t>(cpus) * pmBlockStride(line);
 }
 
-// Where MachineIdle and the setters find their data; filled at step 10, before step 12 makes the setters reachable.
+// Where MachineIdle and the setters find their data; filled at step 10 and handed to publishBlocks, before step 12
+// makes the setters reachable.
 struct PmBlocks {
 	PmLatencyLimits *limits;   // the first line of its own, written only by the setters
 	PmIdleTable *tables;
@@ -407,6 +419,10 @@ template <PmGateMode kMode>
 PmGateReason runPmGate(const PmPlatform &p, const PmGatePins &pins, const PmDispatchTable &table, PmGateWork &w,
                        PmArena &arena) {
 	PmGateReason r = runPmGateThroughBlocks(p, pins, w, arena);
+	// Step 10 built the blocks (None means it did): publish them now, at the same point in both modes, before step
+	// 11 and before step 12 makes the setters reachable (§12 item 32).
+	if (r == PmGateReason::None)
+		p.publishBlocks(p.ctx, &arena.blocks);
 	if constexpr (kMode == PmGateMode::DryRun) {
 		// kern.uuid is compared after the checks, whatever their result, so a failing dry run says which kernel it
 		// met. It never changes the result.
@@ -436,7 +452,8 @@ PmGateReason runPmGate(const PmPlatform &p, const PmGatePins &pins, const PmDisp
 		if (p.readKernelPointer(p.ctx, w.dispatchAddr) != 0)
 			return refusePmGate(p, w, PmGateCheck::DispatchNullLate, PmGateReason::DispatchSetLate);
 		w.report.checks[static_cast<uint32_t>(PmGateCheck::DispatchNullLate)] = PmCheckResult::Passed;
-		// Step 12. The setters are reachable from here on; step 10 initialised their line.
+		// Step 12. The setters are reachable from here on; step 10 initialised their line and publishBlocks
+		// published it.
 		p.registerDispatch(p.ctx, kPmDispatchVersion, &table, &w.callbacks);
 		p.initComplete(p.ctx, &w.callbacks);
 		w.report.registered = true;

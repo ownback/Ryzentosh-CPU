@@ -21,8 +21,9 @@
 
 namespace RcpuPm {
 
-// The block layout of §5.3 step 10. Filled once by publishPmBlocks, before step 12 makes the setters reachable, and
-// read-only afterwards (the counters and the limits live in the blocks, not here).
+// The block layout of §5.3 step 10. Filled once by publishPmBlocks, which only the gate's publishBlocks hook calls
+// (ADR-0002 §12 item 32), before step 12 makes the setters reachable, and read-only afterwards (the counters and the
+// limits live in the blocks, not here).
 extern RyzentoshCPUModel::PmBlocks gPmBlocks;
 
 // Copies the layout field by field (no struct copy, so no memcpy) and marks it published (release).

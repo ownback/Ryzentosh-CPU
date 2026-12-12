@@ -235,3 +235,31 @@ TEST(idle_predictor_saturates) {
 	recordWake(b.p, 1, 0, b.s);
 	CHECK_EQ(b.p.early[1], 0xFFFF);
 }
+
+TEST(idle_bm_rerun_never_type3) {
+	// The gate makes state 0 of every table type 1 (ADR-0002 §12 item 31). Then the BM_STS re-choice (maxType 2) never
+	// returns a type-3 state, whatever the budget, the limit and the predictor say.
+	const IdleState tables[3][3] = {
+		{{1, 0, 0}, {3, 350 * kUs, 700 * kUs}, {0, 0, 0}},                              // C1, C3
+		{{1, 1 * kUs, 2 * kUs}, {2, 18 * kUs, 36 * kUs}, {3, 350 * kUs, 700 * kUs}},   // the bench
+		{{1, 0, 0}, {3, 10 * kUs, 20 * kUs}, {2, 20 * kUs, 40 * kUs}},                 // a type 3 faster than type 2
+	};
+	const uint32_t counts[3] = {2, 3, 3};
+	const uint64_t budgets[6] = {0, 1 * kUs, 3 * kUs, 40 * kUs, 1000 * kUs, kLimitNone};
+	const uint64_t limits[4] = {0, 1 * kUs, 20 * kUs, kLimitNone};
+	uint32_t picks = 0;
+	for (uint32_t t = 0; t < 3; t++)
+		for (uint32_t early = 0; early < 8; early++)   // every combination of "early > hit" over three states
+			for (uint64_t budget : budgets)
+				for (uint64_t limit : limits) {
+					Predictor p;
+					std::memset(&p, 0, sizeof p);
+					for (uint32_t s = 0; s < 3; s++)
+						p.early[s] = (early >> s) & 1u ? 2 : 0;
+					const uint32_t c = selectState(tables[t], counts[t], budget, limit, p, 2);
+					CHECK(c < counts[t]);
+					CHECK(tables[t][c].acpiType <= 2);
+					picks++;
+				}
+	CHECK_EQ(picks, 3u * 8u * 6u * 4u);
+}

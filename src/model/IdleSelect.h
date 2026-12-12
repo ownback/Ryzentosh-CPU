@@ -75,7 +75,8 @@ struct Predictor {
 };
 
 // The index of the state to enter. `states` is sorted by exit latency (buildIdleStates over a parsed table), count
-// >= 1. Index 0 is always allowed, whatever the limit and budget: it is what the kernel does without B1. Otherwise the
+// >= 1. Index 0 is always allowed, whatever the limit and budget: the gate makes it a type-1 state (ensureHaltC1,
+// ADR-0002 §12 item 31), what the kernel does without B1, so the maxType-2 re-run never returns type 3. Otherwise the
 // deepest state with acpiType <= maxType, exit latency <= limit and target residency <= budget; then, while that is a
 // type-2/3 state the predictor calls early (early > hit), the next shallower state with acpiType <= maxType.
 // maxType is 3, or 2 for the re-run after BM_STS was seen set (ADR-0002 §5.5 step 6).

@@ -87,7 +87,7 @@ void cstAdd(Cst &c, uint8_t space, uint8_t width, uint8_t offset, uint64_t addre
 	c.top = acpiPackage(c.elems, c.entries + 1);
 }
 
-enum CstKind : uint8_t { CstBench, CstAlt, CstC1C3, CstFfhDeep, CstNone, CstKinds };
+enum CstKind : uint8_t { CstBench, CstAlt, CstC1C3, CstFfhDeep, CstNoC1, CstC1Dropped, CstNone, CstKinds };
 
 void buildCst(Cst &c, CstKind kind) {
 	std::memset(&c, 0, sizeof c);
@@ -107,6 +107,15 @@ void buildCst(Cst &c, CstKind kind) {
 		cstAdd(c, kFfh, 2, 2, 0x10, 2, 18);
 		cstAdd(c, kFfh, 2, 2, 0x20, 3, 350);
 		break;
+	case CstNoC1:        // C2 and C3 only (§12 item 31)
+		cstAdd(c, kSysIo, 8, 0, 0x414, 2, 18);
+		cstAdd(c, kSysIo, 8, 0, 0x415, 3, 350);
+		break;
+	case CstC1Dropped:   // a SystemIO C1 at port 0, which the parser drops (BadPort), then C2 and C3
+		cstAdd(c, kSysIo, 8, 0, 0, 1, 1);
+		cstAdd(c, kSysIo, 8, 0, 0x414, 2, 18);
+		cstAdd(c, kSysIo, 8, 0, 0x415, 3, 350);
+		break;
 	default:
 		break;
 	}
@@ -117,7 +126,7 @@ void buildCst(Cst &c, CstKind kind) {
 enum Hook : uint8_t {
 	HStartThread, HWaitPlatform, HWaitQuiet, HCollectCpus, HCollectDevices, HEvalCst, HReadFadt, HRegisterAddr,
 	HControlAddr, HCode, HCommon, HReadPointer, HXcpm, HRealNcpus, HApicId, HInactive, HRegisterCallbacks,
-	HRegisterDispatch, HGetLcpu, HCpuNum, HCpuid, HInitComplete, HKernelUuid, HReadPort,
+	HRegisterDispatch, HGetLcpu, HCpuNum, HCpuid, HInitComplete, HKernelUuid, HReadPort, HPublishBlocks, HCount,
 };
 
 constexpr uint32_t kMaxCalls = 1024;
@@ -159,7 +168,7 @@ struct Fake {
 	// Records.
 	uint8_t calls[kMaxCalls];
 	uint32_t callCount;
-	uint32_t hookCount[HReadPort + 1];
+	uint32_t hookCount[HCount];
 	uint32_t cpuidLeaves[8];
 	uint32_t cpuidCount;
 	PmGatePhase phases[8];
@@ -169,11 +178,14 @@ struct Fake {
 	PmGateReason refusal;
 	uint32_t logCount[16];
 	PmGateReason faultReason;
+	uint32_t faultIndex;
 	uint32_t callbacksVersion, dispatchVersion;
 	const PmDispatchTable *dispatchTable;
 	bool callbacksPointerSet, dispatchCallbacksPointerSet;
 	uint64_t limitAtRegister, busAtRegister;
 	bool initBeforeRegister;
+	bool publishedBeforeRegister;
+	PmBlocks published;          // what publishBlocks was given
 	uint64_t pointerReads[4];
 	uint32_t pointerReadCount;
 	uint16_t portValue[3];       // what the PM1a status, PM1b status and PM1a control ports read
@@ -395,9 +407,15 @@ void fRegisterDispatch(void *, uint32_t version, const PmDispatchTable *table, P
 	fake.dispatchVersion = version;
 	fake.dispatchTable = table;
 	fake.dispatchCallbacksPointerSet = cb != nullptr;
-	fake.limitAtRegister = latencyLimitNs(*arena.blocks.limits);
-	fake.busAtRegister = latencyGetBus(*arena.blocks.limits);
+	// The setters are reachable from here on: they must find the published blocks (S2).
+	fake.publishedBeforeRegister = fake.hookCount[HPublishBlocks] == 1 && fake.published.limits == arena.blocks.limits;
+	fake.limitAtRegister = latencyLimitNs(*fake.published.limits);
+	fake.busAtRegister = latencyGetBus(*fake.published.limits);
 	fake.initBeforeRegister = fake.hookCount[HInitComplete] != 0;
+}
+void fPublishBlocks(void *, const PmBlocks *blocks) {
+	called(HPublishBlocks);
+	fake.published = *blocks;
 }
 uintptr_t fGetLcpu(void *, const PmCallbacks *cb, uint32_t cpu) {
 	called(HGetLcpu);
@@ -434,8 +452,10 @@ void fRefusal(void *, PmGateReason reason) {
 }
 void fLog(void *, const PmGateLogLine *line) {
 	fake.logCount[static_cast<uint32_t>(line->kind)]++;
-	if (line->kind == PmGateLogKind::Fault)
+	if (line->kind == PmGateLogKind::Fault) {
 		fake.faultReason = line->reason;
+		fake.faultIndex = line->index;
+	}
 	if (line->kind == PmGateLogKind::Pm1)
 		fake.pm1Line = *line;
 }
@@ -450,7 +470,7 @@ PmPlatform platform(bool dryRun = false) {
 	return PmPlatform {
 		nullptr, fStartThread, fWaitPlatform, fWaitQuiet, fCollectCpus, fCollectDevices, fEvalCst, fReadFadt, fReadPort,
 		fRegisterAddr, fControlAddr, fCode, fCommon, fReadPointer, fXcpm, fRealNcpus, fApicId, fInactive,
-		fRegisterCallbacks, dryRun ? nullptr : fRegisterDispatch, fGetLcpu, fCpuNum, fCpuid, fInitComplete, fPhase,
+		fRegisterCallbacks, fPublishBlocks, dryRun ? nullptr : fRegisterDispatch, fGetLcpu, fCpuNum, fCpuid, fInitComplete, fPhase,
 		fRegistered, fRefusal, fLog, dryRun ? fKernelUuid : nullptr,
 	};
 }
@@ -511,6 +531,10 @@ TEST(pmgate_bench_registers) {
 	CHECK(fake.callbacksPointerSet && fake.dispatchCallbacksPointerSet);
 	CHECK(fake.dispatchTable == &kTable);
 	CHECK(!fake.initBeforeRegister);
+	// The blocks were published once, before registerDispatch made the setters reachable (S2).
+	CHECK_EQ(fake.hookCount[HPublishBlocks], 1u);
+	CHECK(fake.publishedBeforeRegister);
+	CHECK(fake.published.firstBlock == arena.blocks.firstBlock && fake.published.cpuCount == 24u);
 	CHECK_EQ(fake.registeredCount, 1u);
 	CHECK_EQ(fake.refusalCount, 0u);
 	CHECK_EQ(faults(), 0u);
@@ -590,6 +614,7 @@ TEST(pmgate_hook_order) {
 	want[n++] = HCpuid;   // 6: ARAT
 	want[n++] = HCpuid;   // 1: MONITOR
 	want[n++] = HCpuid;   // 5: EMX, IBE, sub-states, line size
+	want[n++] = HPublishBlocks;   // step 10 built them; before step 11, so a step-11 refusal still shows them
 	want[n++] = HInactive;
 	want[n++] = HReadPointer;
 	want[n++] = HRegisterDispatch;
@@ -740,6 +765,58 @@ TEST(pmgate_drop_mwait_c1_to_halt) {
 	CHECK(t->states[2].method == CStateMethod::Port);
 	CHECK(!work.report.caps.monitor);
 	CHECK_EQ(work.drops[0].mwaitToHalt, 1u);
+}
+
+// §12 item 31: after the drops, state 0 is type 1. A table without one gets a HALT C1 at index 0.
+static void checkHaltC1First(const PmIdleTable *t) {
+	CHECK(t != nullptr);
+	if (t == nullptr)
+		return;
+	CHECK_EQ(t->count, 3u);
+	CHECK_EQ(t->states[0].acpiType, 1);
+	CHECK(t->states[0].method == CStateMethod::Halt);
+	CHECK_EQ(t->states[0].address, 0u);
+	CHECK_EQ(t->idle[0].exitLatencyNs, 0u);
+	CHECK(t->states[1].acpiType == 2 && t->states[1].address == 0x414);
+	CHECK(t->states[2].acpiType == 3 && t->states[2].address == 0x415);
+	// The BM_STS re-choice over this table never lands on type 3.
+	Predictor p;
+	std::memset(&p, 0, sizeof p);
+	CHECK_EQ(selectState(t->idle, t->count, kLimitNone, kLimitNone, p, 2), 1u);
+	CHECK_EQ(selectState(t->idle, t->count, 10000, kLimitNone, p, 2), 0u);
+	CHECK_EQ(selectState(t->idle, t->count, kLimitNone, 0, p, 2), 0u);
+}
+
+TEST(pmgate_c1_inserted_when_cst_has_none) {
+	reset();
+	for (uint32_t i = 0; i < kBenchCpus; i++)
+		fake.cstOfDevice[i] = CstNoC1;
+	CHECK(runRegister() == PmGateReason::None);
+	checkHaltC1First(pmCpuHeader(arena.blocks, 0)->table);
+	CHECK_EQ(work.drops[0].haltC1Inserted, 1u);
+	CHECK_EQ(work.report.uniqueTables, 1u);
+	CHECK_EQ(work.report.cpusWithDeepState, 24u);
+}
+
+TEST(pmgate_c1_inserted_when_c1_dropped) {
+	reset();
+	fake.cstOfDevice[5] = CstC1Dropped;   // CPU 5 only: its own table, the others keep the bench's
+	CHECK(runRegister() == PmGateReason::None);
+	const uint32_t nub5 = work.nubOfCpu[5];
+	CHECK(work.cstReports[nub5].verdicts[0] == CstVerdict::BadPort);
+	checkHaltC1First(pmCpuHeader(arena.blocks, 5)->table);
+	CHECK_EQ(work.drops[nub5].haltC1Inserted, 1u);
+	CHECK_EQ(work.report.uniqueTables, 2u);
+	const PmIdleTable *bench = pmCpuHeader(arena.blocks, 0)->table;
+	CHECK(bench != nullptr && bench->states[0].method == CStateMethod::Mwait);
+	CHECK_EQ(work.drops[0].haltC1Inserted, 0u);
+	// With the FADT's type-3 drop too: HALT C1 and C2.
+	reset();
+	fake.cstOfDevice[5] = CstC1Dropped;
+	put32(fake.fadt, 112, 0x000084A5 | (1u << 20));
+	CHECK(runRegister() == PmGateReason::None);
+	const PmIdleTable *t = pmCpuHeader(arena.blocks, 5)->table;
+	CHECK(t != nullptr && t->count == 2 && t->states[0].acpiType == 1 && t->states[1].acpiType == 2);
 }
 
 TEST(pmgate_drop_no_arat_alone) {
@@ -1026,6 +1103,26 @@ TEST(pmgate_refuse_no_cst_anywhere) {
 	expectRefusal(refusedWith(), PmGateReason::NoDeepState);
 }
 
+TEST(pmgate_refuse_no_cpu_nubs) {
+	// No AppleACPICPU at all: the CPU set is refused before the FADT is read (CPU 0's provider doesn't exist).
+	reset();
+	fake.nubCount = 0;
+	expectRefusal(refusedWith(), PmGateReason::CpuSetCount);
+	CHECK(checkOf(PmGateCheck::CpuSet) == PmCheckResult::Failed);
+	CHECK(checkOf(PmGateCheck::Fadt) == PmCheckResult::NotRun);
+	CHECK_EQ(fake.hookCount[HReadFadt], 0u);
+	CHECK_EQ(fake.hookCount[HCollectDevices], 0u);
+	CHECK_EQ(fake.hookCount[HEvalCst], 0u);
+	CHECK_EQ(fake.hookCount[HRegisterAddr], 0u);
+	CHECK_EQ(fake.hookCount[HRegisterCallbacks], 0u);
+	CHECK_EQ(work.report.nubs, 0u);
+	// The dry run stops at the same point.
+	reset();
+	fake.nubCount = 0;
+	expectRefusal(runDry(), PmGateReason::CpuSetCount);
+	CHECK_EQ(fake.hookCount[HReadFadt], 0u);
+}
+
 TEST(pmgate_refuse_all_dropped_by_fadt) {
 	reset();
 	for (uint32_t i = 0; i < kBenchCpus; i++)
@@ -1056,6 +1153,7 @@ TEST(pmgate_refuse_block_buffer) {
 	arena.size = pmArenaBytes(64, 24, 1) + 62;
 	expectRefusal(refusedWith(), PmGateReason::BlockBuffer);
 	CHECK_EQ(fake.hookCount[HInactive], 1u);   // stopped before step 11
+	CHECK_EQ(fake.hookCount[HPublishBlocks], 0u);   // no blocks, nothing published
 }
 
 TEST(pmgate_block_buffer_exact_fit) {
@@ -1072,6 +1170,9 @@ TEST(pmgate_refuse_inactive_before_register) {
 	expectRefusal(refusedWith(), PmGateReason::InactiveBeforeRegister);
 	CHECK_EQ(fake.hookCount[HRegisterCallbacks], 1u);
 	CHECK(checkOf(PmGateCheck::ServiceActiveLate) == PmCheckResult::Failed);
+	// The blocks were built and published before step 11, so ioreg still shows the tables; nothing registered.
+	CHECK_EQ(fake.hookCount[HPublishBlocks], 1u);
+	CHECK(fake.published.firstBlock == arena.blocks.firstBlock);
 }
 
 TEST(pmgate_refuse_dispatch_set_step11) {
@@ -1122,6 +1223,7 @@ TEST(pmgate_start_thread_failure) {
 	CHECK(fake.phases[fake.phaseCount - 1] == PmGatePhase::Refused);
 	CHECK_EQ(faults(), 1u);
 	CHECK(fake.faultReason == PmGateReason::ThreadStart);
+	CHECK_EQ(fake.faultIndex, kPmNoCheck);   // no check ran: the fault line names none
 	CHECK_EQ(fake.refusalCount, 1u);
 	CHECK(fake.refusal == PmGateReason::ThreadStart);
 	CHECK_EQ(fake.hookCount[HWaitPlatform], 0u);
@@ -1139,6 +1241,8 @@ TEST(pmgate_dry_run_bench) {
 	CHECK(runDry() == PmGateReason::None);
 	CHECK_EQ(fake.hookCount[HRegisterDispatch], 0u);
 	CHECK_EQ(fake.hookCount[HInitComplete], 0u);
+	CHECK_EQ(fake.hookCount[HPublishBlocks], 1u);       // at the same point as the registering gate (S2)
+	CHECK(fake.published.firstBlock == arena.blocks.firstBlock);
 	CHECK_EQ(fake.hookCount[HRegisterCallbacks], 1u);   // step 4's callbacks-only call is included
 	CHECK_EQ(fake.hookCount[HInactive], 1u);            // step 11's checks don't run
 	CHECK_EQ(fake.pointerReadCount, 1u);
