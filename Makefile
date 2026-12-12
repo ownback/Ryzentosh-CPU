@@ -44,6 +44,10 @@ MODEL_HDRS := $(wildcard src/model/*.h)
 KEXT_SRCS  := src/kext/RyzentoshCPU.cpp src/kext/SensorKeys.cpp
 MCE_SRCS   := src/mceblock/RyzentoshCPUMCEBlock.cpp
 PM_SRCS    := $(wildcard src/pm/*.cpp)
+# The model code the sensor kext links: decoders, the power meter, the refresh policy and the SMC encoding; nothing
+# of B1.
+KEXT_MODEL := src/model/CpuIdentity.cpp src/model/ZenThermal.cpp src/model/PackagePower.cpp \
+              src/model/RefreshPolicy.cpp src/model/SmcEncoding.cpp
 # The model code the PM PlugIn links (ADR-0002 §5.2-§5.3): the gate and what it calls, nothing of the sensors.
 PM_MODEL   := src/model/PmGate.cpp src/model/CStateTable.cpp src/model/CpuJoin.cpp src/model/Fadt.cpp \
               src/model/KernelShape.cpp src/model/Sha256.cpp
@@ -84,9 +88,9 @@ TP_FLAGS := --system-header-prefix=Headers/ --system-header-prefix=VirtualSMCSDK
 KEXT     := $(BUILD)/RyzentoshCPU.kext
 PLUGIN   := $(KEXT)/Contents/PlugIns/RyzentoshCPUMCEBlock.kext
 PMPLUGIN := $(KEXT)/Contents/PlugIns/RyzentoshCPUPM.kext
-# The sensor service: model code, the kext sources, VirtualSMC. The MCE block PlugIn: its own class plus the CPU
+# The sensor service: its model code, the kext sources, VirtualSMC. The MCE block PlugIn: its own class plus the CPU
 # identity decoder, kernel KPIs only. The PM PlugIn (B1): its sources and the gate's model code, kernel KPIs only.
-KOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(MODEL_SRCS) $(KEXT_SRCS)) $(BUILD)/kobj/kmod_cpu.o
+KOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(KEXT_MODEL) $(KEXT_SRCS)) $(BUILD)/kobj/kmod_cpu.o
 POBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(MCE_SRCS) src/model/CpuIdentity.cpp) $(BUILD)/kobj/kmod_mceblock.o
 MOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(PM_SRCS) $(PM_MODEL)) $(BUILD)/kobj/kmod_pm.o
 # Extra defines for the PM PlugIn's own sources only; VARIANT (above) sets them for the C0 and C7 builds, each into
@@ -147,7 +151,7 @@ $(KEXT): $(KOBJS) $(POBJS) $(MOBJS) src/kext/Info.plist src/mceblock/Info.plist 
 	$(KLINK) $(MOBJS) -o $(PMPLUGIN)/Contents/MacOS/RyzentoshCPUPM
 	@# The IOKit classes' metaclass constructors are static initializers by design (libkmodc++ runs them); the model
 	@# code must have none.
-	@! nm $(filter $(BUILD)/kobj/model/%,$(KOBJS)) | grep -E '__GLOBAL__sub_I|__cxx_global' || { echo "kext: static initializer in model code"; exit 1; }
+	@! nm $(sort $(filter $(BUILD)/kobj/model/%,$(KOBJS) $(POBJS) $(MOBJS))) | grep -E '__GLOBAL__sub_I|__cxx_global' || { echo "kext: static initializer in model code"; exit 1; }
 	@# The PM PlugIn's own code has none either: its globals are constant-initialized (the hot path reads them).
 	@! nm $(filter $(BUILD)/kobj/pm/Pm%,$(MOBJS)) | grep -E '__GLOBAL__sub_I|__cxx_global' || { echo "kext: static initializer in the PM PlugIn"; exit 1; }
 	@# The PlugIns must not depend on VirtualSMC or Lilu: they work without them (ADR-0001 §5, ADR-0002 §5.1).

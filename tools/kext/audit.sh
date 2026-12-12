@@ -10,6 +10,10 @@
 #  - No indirect call or jump, no branch to an address outside the function.
 #  - None references a lock, allocator, stack-protector or mem* symbol (lck_*, IOLock*, IOSimpleLock*, IOMalloc*,
 #    kalloc*, kfree*, OSMalloc*, __stack_chk_*, memset, memcpy, bzero, __bzero, memmove).
+#  - None has an %xmm, %ymm or %zmm operand (§5.5: no floating point or vector state on the idle path; the kernel
+#    doesn't save it around MachineIdle).
+#  - Every sti is immediately followed by hlt and then cli (§5.5: IF=0 throughout except HLT's own window). As a
+#    positive control, MachineIdle must hold at least one such sti; hlt; cli, else the disassembly wasn't understood.
 # Two sources are checked, so neither can hide a call: the disassembly (branches, and symbols otool names) and the
 # external relocations whose address lies inside a function (every import a function uses, data references
 # included, even where otool prints a bare displacement).
@@ -52,7 +56,7 @@ function fnOf(a,    k) { for (k = 1; k <= nf; k++) if (a >= lo[k] && a < hi[k]) 
 function allowed(f, s) { return f == "_rcpu_pm_machine_idle" && (s == "_cpu_number" || s == "_mach_absolute_time") }
 function fail(f, what) { sub(/^_/, "", f); print "audit: FAIL " f ": " what; bad++ }
 BEGIN {
-  pmSites = 0; disSites = 0; bad = 0
+  pmSites = 0; disSites = 0; bad = 0; lastF = ""; stiAt = ""
   nf = split("_rcpu_pm_machine_idle _rcpu_pm_set_max_bus_delay _rcpu_pm_get_max_bus_delay " \
              "_rcpu_pm_set_max_int_delay _rcpu_pm_get_max_int_delay", fn, " ")
   getline line < textfile; split(line, t, " "); textEnd = hex(t[1]) + hex(t[2])
@@ -83,11 +87,27 @@ BEGIN {
 }
 # The disassembly: "<address>\t<mnemonic>\t<operands>[ ## comment]"; symbol labels end in ":".
 /^[0-9a-f]+\t/ {
-  split($0, c, "\t"); a = hex(c[1]); mn = c[2]; op = c[3]
+  split($0, c, "\t"); a = hex(c[1]); mn = c[2]; op = c[3]; sub(/[ \t]+$/, "", mn)
   if (mn ~ /^(call|jmp)/ && op ~ /^_pmKextRegister$/) disSites++
   f = fnOf(a)
+  # sti; hlt; cli: a sequence still open when its function ends is a lone sti.
+  if (f != lastF) {
+    if (lastF != "" && sti[lastF]) fail(lastF, "sti at 0x" stiAt " not followed by hlt; cli (the function ends)")
+    if (lastF != "") sti[lastF] = 0
+    lastF = f
+  }
   if (f == "") next
   insns[f]++
+  if (sti[f] == 1) {
+    if (mn == "hlt") sti[f] = 2
+    else { fail(f, "sti at 0x" stiAt " followed by " mn ", not hlt; cli"); sti[f] = 0 }
+  } else if (sti[f] == 2) {
+    if (mn == "cli") stiHltCli[f]++
+    else fail(f, "sti; hlt at 0x" stiAt " followed by " mn ", not cli")
+    sti[f] = 0
+  }
+  if (mn == "sti") { sti[f] = 1; stiAt = c[1] }
+  if (op ~ /%[xyz]mm[0-9]/) fail(f, "vector register operand in " mn " " op " at 0x" c[1])
   rest = op; gsub(/[^A-Za-z0-9_]+/, " ", rest); m = split(rest, w, " ")
   for (i = 1; i <= m; i++) if (forbidden(w[i])) fail(f, "references a forbidden symbol " w[i] " at 0x" c[1])
   if (mn !~ /^(j|call|loop)/) next
@@ -101,13 +121,17 @@ BEGIN {
   else if (mn ~ /^call/) calls[f] = calls[f] " " op
 }
 END {
+  if (lastF != "" && sti[lastF]) fail(lastF, "sti at 0x" stiAt " not followed by hlt; cli (the function ends)")
+  if (stiHltCli["_rcpu_pm_machine_idle"] == 0)
+    fail("_rcpu_pm_machine_idle", "no sti; hlt; cli in the disassembly (format not understood)")
   for (k = 1; k <= nf; k++) {
     f = fn[k]
     if (lo[k] < 0) continue
     if (insns[f] == 0) fail(f, "no instructions in the disassembly")
     out = f; sub(/^_/, "", out)
     cl = calls[f]; if (cl == "") cl = " none"
-    printf "audit: %s: %d bytes, %d instructions, calls:%s\n", out, hi[k] - lo[k], insns[f], cl
+    printf "audit: %s: %d bytes, %d instructions, %d sti; hlt; cli, calls:%s\n", out, hi[k] - lo[k], insns[f], \
+      stiHltCli[f], cl
   }
   # Positive control: MachineIdle must import _cpu_number through a relocation inside its range, else the
   # relocation addresses and the symbol addresses do not line up and the relocation check proved nothing.
