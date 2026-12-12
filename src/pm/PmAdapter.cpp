@@ -541,9 +541,40 @@ void hookInitComplete(void *ctx, const PmCallbacks *callbacks) {
 		st->registeredAtNs = mach_absolute_time();
 }
 
+// ---- The c1halt test switch: the only place RCPU_PM_C1_HALT is read (ADR-0002 §12 item 35, TESTPLAN C2) ----------
+// A c1halt build (`make c1halt`) registers like the default build, except that a state 0 entered by MWAIT is entered
+// by HLT (`sti; hlt; cli`, the kernel's own idle) instead. Its latency and residency stay as parsed, so the choice is
+// unchanged, and ioreg and the sysctl show state 0's method as "hlt". The default build never compiles the rewrite.
+#ifndef RCPU_PM_C1_HALT
+#define RCPU_PM_C1_HALT 0
+#endif
+static_assert(RCPU_PM_C1_HALT == 0 || RCPU_PM_C1_HALT == 1, "RCPU_PM_C1_HALT is 0 or 1");
+
+// Before publishing, so before step 11 and registration: nothing reads the tables concurrently yet.
+void applyC1HaltVariant(const PmBlocks &b) {
+#if RCPU_PM_C1_HALT
+	uint32_t rewritten = 0;
+	for (uint32_t k = 0; k < b.tableCount; k++) {
+		PmIdleTable &t = b.tables[k];
+		if (t.count != 0 && t.states[0].method == CStateMethod::Mwait) {
+			t.states[0].method = CStateMethod::Halt;
+			t.states[0].address = 0;
+			rewritten++;
+		}
+	}
+	RCPU_PM_LOG("c1halt test build: state 0 entered by hlt instead of mwait in %u of %u tables", rewritten,
+	            b.tableCount);
+#else
+	(void)b;
+#endif
+}
+
 // §12 item 32: the only place gPmBlocks is set. The gate calls it once, when step 10 has built the blocks, before
 // step 11 and before registerDispatch (in the dry run at the same point).
-void hookPublishBlocks(void *, const PmBlocks *blocks) { publishPmBlocks(*blocks); }
+void hookPublishBlocks(void *, const PmBlocks *blocks) {
+	applyC1HaltVariant(*blocks);
+	publishPmBlocks(*blocks);
+}
 
 void hookPublishPhase(void *ctx, PmGatePhase phase) {
 	adapter(ctx).service->setProperty("CStatesPhase", pmGatePhaseString(phase));
@@ -711,6 +742,7 @@ constexpr RegisterDispatchHook kRegisterDispatch = hookRegisterDispatch;
 #endif
 static_assert(RCPU_PM_C7_PIN >= 0 && RCPU_PM_C7_PIN <= 3, "RCPU_PM_C7_PIN is 0, 1, 2 or 3");
 static_assert(RCPU_PM_C7_PIN == 0 || !RCPU_PM_DRYRUN, "a C7 build is a registering build, not a dry run");
+static_assert(!RCPU_PM_C1_HALT || (!RCPU_PM_DRYRUN && RCPU_PM_C7_PIN == 0), "c1halt is a plain registering build");
 #if RCPU_PM_C7_PIN == 0
 constexpr const PmGatePins &kGatePins = kPmGatePins25G241;
 #else

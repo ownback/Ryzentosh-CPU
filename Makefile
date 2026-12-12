@@ -14,13 +14,16 @@ VERSION  := 0.1.0
 # The PM PlugIn's test-only builds (ADR-0002 §8 C0 and C7, §12 items 16 and 29). VARIANT=<name> builds into
 # build/<name>/ with that variant's PM_DEFS and a "-<name>" suffix on the PM PlugIn's CFBundleShortVersionString,
 # and makes `audit` check that build (C0 mode for c0). Every target honours it, so `make VARIANT=c0 audit kclink`
-# checks the C0 bundle without rebuilding it as another variant. `make c0` / `make c7-<name>` build and audit one.
+# checks the C0 bundle without rebuilding it as another variant. `make c0` / `make c7-<name>` / `make c1halt` build and
+# audit one.
 # c0: the dry run (RCPU_PM_DRYRUN). c7-*: one expected shape digest flipped (RCPU_PM_C7_PIN), so that check fails.
-VARIANTS := c0 c7-pmkextregister c7-pmcpucontrol c7-setpop
+# c1halt: registers, but enters state 0 by HLT instead of MWAIT (RCPU_PM_C1_HALT; ADR-0002 §12 item 35, TESTPLAN C2).
+VARIANTS := c0 c7-pmkextregister c7-pmcpucontrol c7-setpop c1halt
 VARIANT_DEFS_c0                := -DRCPU_PM_DRYRUN=1
 VARIANT_DEFS_c7-pmkextregister := -DRCPU_PM_C7_PIN=1
 VARIANT_DEFS_c7-pmcpucontrol   := -DRCPU_PM_C7_PIN=2
 VARIANT_DEFS_c7-setpop         := -DRCPU_PM_C7_PIN=3
+VARIANT_DEFS_c1halt            := -DRCPU_PM_C1_HALT=1
 VARIANT  ?=
 PM_SUFFIX :=
 AUDIT_FLAGS :=
@@ -94,7 +97,8 @@ KOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(KEXT_MODEL) $(KEXT_SRCS)) $
 POBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(MCE_SRCS) src/model/CpuIdentity.cpp) $(BUILD)/kobj/kmod_mceblock.o
 MOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(PM_SRCS) $(PM_MODEL)) $(BUILD)/kobj/kmod_pm.o
 # Extra defines for the PM PlugIn's own sources only; VARIANT (above) sets them for the C0 and C7 builds, each into
-# its own BUILD directory (RCPU_PM_DRYRUN and RCPU_PM_C7_PIN are read only in src/pm/PmAdapter.cpp).
+# its own BUILD directory (RCPU_PM_DRYRUN, RCPU_PM_C7_PIN and RCPU_PM_C1_HALT are read
+# only in src/pm/PmAdapter.cpp).
 PM_DEFS  ?=
 KLINK    := ZERO_AR_DATE=1 $(CXX) -arch x86_64 -Xlinker -kext -Xlinker -oso_prefix -Xlinker $(CURDIR)/ -nostdlib \
             -lkmodc++ -lkmod -lcc_kext -isysroot $(SDK)

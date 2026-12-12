@@ -1068,5 +1068,20 @@ Added 2026-12-12 (bench C2 finding, ADR revision 4):
       hit/early/halving tests are replaced by miss-counter tests, and a new one covers the cap reasons.
     - **Not changed** (D6): state 0 stays MWAIT C1, and steps 1–4 and 6 are as before. HLT vs MWAIT for C1 is a
       separate decision that may follow from the baseline data.
+    - **Test-only experiment `c1halt`** (HLT vs MWAIT for C1; decision pending on bench data). The matched `hlt`
+      baseline (a fail-closed C7 boot, the kernel's HLT idle) is 27.9–28.2 W with no plateau. The first B1 run was a
+      two-level trace: about 62% of its samples sat on a flat 35.8–36.1 W plateau, the rest at the `hlt` floor, and
+      it kept about one CPU in MWAIT C1 on average. On Linux, MWAIT-C1-only idles at 40.4 W. The hypothesis is that
+      MWAIT hint 0 is shallower than the kernel's HLT on this firmware, so any long sleep in state 0 holds the core
+      and the package out of their deep states.
+      - `make c1halt` (`VARIANT=c1halt`, PM PlugIn version suffix `-c1halt`) defines `RCPU_PM_C1_HALT=1`, read only
+        in `PmAdapter.cpp`. In `hookPublishBlocks`, before the blocks are published (so before step 11 and
+        registration), a state 0 whose method is MWAIT becomes HLT in every shared table.
+      - Its latency and residency stay as parsed, so every choice is the same as the default build's. Only state 0's
+        entry instruction differs (`sti; hlt; cli`, which `enterState` already has).
+      - ioreg's `CStates` → `Tables` and the sysctl show state 0's method as `hlt`, and the log has one line saying so,
+        so the boot identifies itself.
+      - It touches no model code, so it has no host test. `make VARIANT=c1halt audit` (the registering mode) checks
+        the hot path. The default build never compiles the rewrite.
 
 Models: implementer claude-opus-5-5 (bench C2 fix round).
