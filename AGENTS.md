@@ -1,14 +1,13 @@
-# For AI agents (Claude Code, Codex, others)
+# Agent instructions
 
-Load the skill at `.agents/skills/ryzentosh/SKILL.md (symlink to the control plane; if it's missing, see https://github.com/ownback/Ryzentosh/tree/main/.agents/skills/ryzentosh)` before doing anything (Claude Code: `/ryzentosh`). The short version:
+Load `.agents/skills/ryzentosh/SKILL.md` before work. It defines the current roles, workflow, safety rules, and handoffs.
 
-1. **Parity rule.** If a real Mac can't do it, Ryzentosh doesn't. If a real Mac can, Ryzentosh must, in full. Classify bugs (macOS / driver / config) only with evidence.
-2. **No workarounds** in shipped code: no post-login scripts, replayed modes, timing sleeps, polling daemons or boot-arg crutches.
-3. **Engineering bar:** Apple's own driver teams. Read `references/apple-driver-quality.md`. Never claim Apple approval.
-4. **Never write to an ESP, `/System` or `/Library/Extensions`** unless you are the Root Orchestrator holding the EFI lock. The internal ESP is shared with Linux.
-5. **Licensing:** read a LICENSE before using code. No license means study only. Record provenance for every derived file.
-6. **Privacy:** never commit serials, SMBIOS identity, MAC addresses, credentials, home paths or personal data.
-7. **Pipeline:** investigate → reason → plan → tests → code → refactor → build → independent review → real-hardware test.
-8. **Write back** what you learned to `docs/LLMs/STATE.md` before you stop.
+- This repository owns its component scope and human-created issues. AI-discovered cross-project work is tracked in `ownback/Ryzentosh` with this repository selected as target.
+- The Project Architect leads issue and PR work here: investigates through scoped workers, waits for their reports, owns technical decisions and plan, and delegates implementation, testing, and review.
+- Root Orchestrator only routes AI-issue links: it launches the Issue threads, then settles. The Issue thread launches the PR thread. The PR thread merges after explicit owner approval. The Orchestrator does not investigate, engineer, stage or merge.
+- For driver behavior or Apple interfaces, complete Apple reverse engineering before planning. Preserve native behavior; no workarounds in shipped code. “Apple-quality” is an engineering target, never a claim of Apple review or approval.
+- Read licenses before using external material. No license means study only. Track provenance for derived files.
+- Never write to an ESP, `/System`, or `/Library/Extensions` except EFI staging under `tools/efi-lock` as described in the shared skill's `efi-and-boot.md`, when the task explicitly requires it. Protect private identity and credentials.
+- The developer updates `docs/LLMs/STATE.md` inside the PR. Every thread writes its handoff on the issue or PR and settles when its stage is done. Work until fixed and settled; keep conversations short for the sake of the context.
 
-External contributors' agents: open an issue first for anything larger than a small fix. PRs must include test evidence.
+External contributors: larger changes need an issue first. PRs include test evidence and the human test checklist where hardware behavior is involved.

@@ -3,6 +3,13 @@
 Updated: 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5; max while designing, the
 implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14).
 
+## 2026-12-09 — Workflow policy sync
+
+- Instruction files now follow the central ADR-0007 workflow: this component thread is led by a Project Architect; implementation, testing, and independent review are delegated as scoped roles.
+- Human issues stay in this component repository. AI-discovered cross-project issues are tracked in `ownback/Ryzentosh` and target this component.
+- Driver plans requiring Apple behavior/interface knowledge need a reverse-engineering report before planning; fresh PR threads use concise handoffs.
+- No product code, issue, PR, or hardware state was changed in this policy sync. Earlier state below is preserved as the component status snapshot.
+
 ## Phase
 **Phase 2, B1 implementation.**
 - CPU#9 (ADR-0002 revision 3) is merged (689f28e). Main is merged into the feature branch (fd94dee).

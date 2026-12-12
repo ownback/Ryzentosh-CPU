@@ -1,11 +1,22 @@
-## What / why
+## Source issue
+<!-- Link the human component issue or central AI issue. Use Fixes #N or Fixes ownback/Ryzentosh#N as appropriate. -->
 
-## Parity target (what a real Mac does)
+## Plan and acceptance criteria
 
-## Evidence (tests, boot report, RE findings)
+## Implementation summary
 
-## Risk & rollback
+## Apple behavior evidence
+<!-- Link the reverse-engineering note/build/symbol when applicable. -->
 
-## Provenance (third-party code? PROVENANCE.md updated?)
+## Tests and build evidence
 
-## Models used (<model>/<effort> per stage)
+## Human test checklist
+<!-- Exact setup, steps, duration, expected result, metrics/logs, pass/fail criteria, rollback. -->
+
+## Risk and rollback
+
+## Provenance
+<!-- Third-party additions? License and PROVENANCE.md updated? -->
+
+## Models used
+<!-- Model/effort per Architect, Developer, Tester, Reviewer, and research stage. -->
