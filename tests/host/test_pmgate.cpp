@@ -117,7 +117,7 @@ void buildCst(Cst &c, CstKind kind) {
 enum Hook : uint8_t {
 	HStartThread, HWaitPlatform, HWaitQuiet, HCollectCpus, HCollectDevices, HEvalCst, HReadFadt, HRegisterAddr,
 	HControlAddr, HCode, HCommon, HReadPointer, HXcpm, HRealNcpus, HApicId, HInactive, HRegisterCallbacks,
-	HRegisterDispatch, HGetLcpu, HCpuNum, HCpuid, HInitComplete, HKernelUuid,
+	HRegisterDispatch, HGetLcpu, HCpuNum, HCpuid, HInitComplete, HKernelUuid, HReadPort,
 };
 
 constexpr uint32_t kMaxCalls = 1024;
@@ -159,7 +159,7 @@ struct Fake {
 	// Records.
 	uint8_t calls[kMaxCalls];
 	uint32_t callCount;
-	uint32_t hookCount[HKernelUuid + 1];
+	uint32_t hookCount[HReadPort + 1];
 	uint32_t cpuidLeaves[8];
 	uint32_t cpuidCount;
 	PmGatePhase phases[8];
@@ -176,6 +176,10 @@ struct Fake {
 	bool initBeforeRegister;
 	uint64_t pointerReads[4];
 	uint32_t pointerReadCount;
+	uint16_t portValue[3];       // what the PM1a status, PM1b status and PM1a control ports read
+	uint16_t portReads[8];
+	uint32_t portReadCount;
+	PmGateLogLine pm1Line;
 };
 
 Fake fake;
@@ -316,6 +320,17 @@ bool fReadFadt(void *, const uint8_t **table, uint32_t *length) {
 	*length = sizeof fake.fadt;
 	return true;
 }
+uint16_t fReadPort(void *, uint16_t port) {
+	called(HReadPort);
+	if (fake.portReadCount < 8)
+		fake.portReads[fake.portReadCount++] = port;
+	switch (port) {
+	case 0x800: return fake.portValue[0];
+	case 0x900: return fake.portValue[1];
+	case 0x804: return fake.portValue[2];
+	default: return 0xFFFF;
+	}
+}
 uint64_t fRegisterAddr(void *) { called(HRegisterAddr); return kAddrRegister; }
 uint64_t fControlAddr(void *) { called(HControlAddr); return kAddrControl; }
 const uint8_t *fCode(void *, uint64_t address, uint32_t length) {
@@ -421,6 +436,8 @@ void fLog(void *, const PmGateLogLine *line) {
 	fake.logCount[static_cast<uint32_t>(line->kind)]++;
 	if (line->kind == PmGateLogKind::Fault)
 		fake.faultReason = line->reason;
+	if (line->kind == PmGateLogKind::Pm1)
+		fake.pm1Line = *line;
 }
 bool fKernelUuid(void *, const char **uuid, uint32_t *length) {
 	called(HKernelUuid);
@@ -431,7 +448,7 @@ bool fKernelUuid(void *, const char **uuid, uint32_t *length) {
 
 PmPlatform platform(bool dryRun = false) {
 	return PmPlatform {
-		nullptr, fStartThread, fWaitPlatform, fWaitQuiet, fCollectCpus, fCollectDevices, fEvalCst, fReadFadt,
+		nullptr, fStartThread, fWaitPlatform, fWaitQuiet, fCollectCpus, fCollectDevices, fEvalCst, fReadFadt, fReadPort,
 		fRegisterAddr, fControlAddr, fCode, fCommon, fReadPointer, fXcpm, fRealNcpus, fApicId, fInactive,
 		fRegisterCallbacks, dryRun ? nullptr : fRegisterDispatch, fGetLcpu, fCpuNum, fCpuid, fInitComplete, fPhase,
 		fRegistered, fRefusal, fLog, dryRun ? fKernelUuid : nullptr,
@@ -525,6 +542,7 @@ TEST(pmgate_bench_registers) {
 	CHECK_EQ(fake.logCount[static_cast<uint32_t>(PmGateLogKind::CpuNub)], 24u);
 	CHECK_EQ(fake.logCount[static_cast<uint32_t>(PmGateLogKind::Cst)], 24u);
 	CHECK_EQ(fake.logCount[static_cast<uint32_t>(PmGateLogKind::Fadt)], 1u);
+	CHECK_EQ(fake.logCount[static_cast<uint32_t>(PmGateLogKind::Pm1)], 1u);
 	CHECK_EQ(fake.logCount[static_cast<uint32_t>(PmGateLogKind::Caps)], 1u);
 	CHECK_EQ(fake.logCount[static_cast<uint32_t>(PmGateLogKind::Tables)], 1u);
 	CHECK_EQ(fake.logCount[static_cast<uint32_t>(PmGateLogKind::Registered)], 1u);
@@ -548,6 +566,8 @@ TEST(pmgate_hook_order) {
 	for (uint32_t i = 0; i < kBenchCpus; i++)
 		want[n++] = HEvalCst;
 	want[n++] = HReadFadt;
+	want[n++] = HReadPort;   // PM1a status
+	want[n++] = HReadPort;   // PM1a control (no PM1b on the bench)
 	want[n++] = HRegisterAddr;
 	want[n++] = HCode;
 	want[n++] = HControlAddr;
@@ -1136,6 +1156,97 @@ TEST(pmgate_dry_run_stops_at_first_failure) {
 	CHECK_EQ(fake.hookCount[HRegisterCallbacks], 1u);
 }
 
+// ---- The PM1 registers, read once and only read (§5.2 step 5, §5.5 BM_RLD, §5.7) ----------------------------------
+
+TEST(pmgate_pm1_read_once_bench) {
+	reset();
+	fake.portValue[0] = 0x0011;   // BM_STS and TMR_STS set
+	fake.portValue[2] = 0x0003;   // SCI_EN and BM_RLD
+	CHECK(runRegister() == PmGateReason::None);
+	CHECK_EQ(fake.hookCount[HReadPort], 2u);
+	CHECK_EQ(fake.portReads[0], 0x800);
+	CHECK_EQ(fake.portReads[1], 0x804);
+	const PmPm1Registers &r = work.report.pm1;
+	CHECK(r.statusARead && !r.statusBRead && r.controlRead);
+	CHECK_EQ(r.statusA, 0x0011);
+	CHECK_EQ(r.statusB, 0);
+	CHECK_EQ(r.control, 0x0003);
+	CHECK((r.statusA & kPm1StatusBmSts) != 0);
+	CHECK((r.control & kPm1ControlBmRld) != 0);
+	CHECK_EQ(fake.logCount[static_cast<uint32_t>(PmGateLogKind::Pm1)], 1u);
+	CHECK(fake.pm1Line.a == (0x0011u | 1u << 16));
+	CHECK(fake.pm1Line.b == 0);
+	CHECK(fake.pm1Line.c == (0x0003u | 1u << 16));
+}
+
+TEST(pmgate_pm1_reads_pm1b_when_present) {
+	reset();
+	put32(fake.fadt, 60, 0x900);   // PM1b_EVT_BLK (32-bit; X_PM1b is 0)
+	fake.portValue[1] = 0x0010;
+	CHECK(runRegister() == PmGateReason::None);
+	CHECK_EQ(fake.hookCount[HReadPort], 3u);
+	CHECK_EQ(fake.portReads[0], 0x800);
+	CHECK_EQ(fake.portReads[1], 0x900);
+	CHECK_EQ(fake.portReads[2], 0x804);
+	CHECK(work.report.pm1.statusBRead);
+	CHECK_EQ(work.report.pm1.statusB, 0x0010);
+	CHECK(fake.pm1Line.b == (0x0010u | 1u << 16));
+}
+
+TEST(pmgate_pm1_not_read_without_a_readable_fadt) {
+	reset();
+	fake.fadtReadable = false;
+	expectRefusal(refusedWith(), PmGateReason::FadtUnreadable);
+	CHECK_EQ(fake.hookCount[HReadPort], 0u);
+	CHECK_EQ(fake.logCount[static_cast<uint32_t>(PmGateLogKind::Pm1)], 0u);
+	CHECK(!work.report.pm1.statusARead && !work.report.pm1.controlRead);
+}
+
+TEST(pmgate_pm1_logged_before_cst_cnt_refusal) {
+	// C0 wants BM_RLD in the log even when the FADT then refuses.
+	reset();
+	fake.fadt[95] = 0xE3;
+	expectRefusal(refusedWith(), PmGateReason::FadtCstCnt);
+	CHECK_EQ(fake.hookCount[HReadPort], 2u);
+	CHECK_EQ(fake.logCount[static_cast<uint32_t>(PmGateLogKind::Pm1)], 1u);
+}
+
+TEST(pmgate_pm1_no_port_no_read) {
+	// PM1a not SystemIO: no status port; the control port is still SystemIO here.
+	reset();
+	fake.fadt[148] = 0x00;   // X_PM1a_EVT_BLK in system memory
+	CHECK(runRegister() == PmGateReason::None);   // type 3 is dropped; C2 is still deep
+	CHECK_EQ(fake.hookCount[HReadPort], 1u);
+	CHECK_EQ(fake.portReads[0], 0x804);
+	CHECK(!work.report.pm1.statusARead);
+	CHECK(fake.pm1Line.a == 0);
+}
+
+TEST(pmgate_pm1_dry_run_reads_too) {
+	reset();
+	fake.portValue[2] = 0x0001;
+	CHECK(runDry() == PmGateReason::None);
+	CHECK_EQ(fake.hookCount[HReadPort], 2u);
+	CHECK(work.report.pm1.controlRead);
+	CHECK((work.report.pm1.control & kPm1ControlBmRld) == 0);
+}
+
+TEST(pmgate_check_strings) {
+	for (uint32_t i = 0; i < kPmGateCheckCount; i++) {
+		const char *s = pmGateCheckString(static_cast<PmGateCheck>(i));
+		CHECK(s != nullptr && s[0] != '\0');
+		for (uint32_t j = 0; j < i; j++)
+			CHECK(std::strcmp(s, pmGateCheckString(static_cast<PmGateCheck>(j))) != 0);
+	}
+	CHECK(std::strcmp(pmGateCheckString(PmGateCheck::Platform), "platform") == 0);
+	CHECK(std::strcmp(pmGateCheckString(PmGateCheck::KernelUuid), "kernel-uuid") == 0);
+	CHECK(std::strcmp(pmGateCheckString(PmGateCheck::Count), "unknown") == 0);
+	CHECK(std::strcmp(pmCheckResultString(PmCheckResult::NotRun), "not run") == 0);
+	CHECK(std::strcmp(pmCheckResultString(PmCheckResult::Passed), "passed") == 0);
+	CHECK(std::strcmp(pmCheckResultString(PmCheckResult::Failed), "failed") == 0);
+	CHECK(std::strcmp(pmCheckResultString(static_cast<PmCheckResult>(9)), "unknown") == 0);
+}
+
 // ---- Pure helpers ---------------------------------------------------------------------------------------------------
 
 TEST(pmgate_reason_strings) {
@@ -1147,6 +1258,7 @@ TEST(pmgate_reason_strings) {
 	}
 	CHECK(std::strcmp(pmGateReasonString(PmGateReason::None), "none") == 0);
 	CHECK(std::strcmp(pmGateReasonString(PmGateReason::NoDeepState), "no-deep-state") == 0);
+	CHECK(std::strcmp(pmGateReasonString(PmGateReason::WorkerMemory), "worker-memory") == 0);
 	CHECK(std::strcmp(pmGateReasonString(PmGateReason::Count), "unknown") == 0);
 	CHECK(std::strcmp(pmGateReasonString(static_cast<PmGateReason>(200)), "unknown") == 0);
 	for (uint32_t i = 0; i < kPmGatePhaseCount; i++) {

@@ -54,6 +54,7 @@ namespace RyzentoshCPUModel {
 enum class PmGateReason : uint8_t {
 	None,
 	ThreadStart,              // start(): the worker thread couldn't be started
+	WorkerMemory,             // the worker couldn't allocate its workspace (the adapter's, before §5.2 step 1)
 	PlatformWait,             // §5.2 step 1: waitForMatchingService returned NULL
 	FadtUnreadable,           // §5.2 step 5
 	FadtCstCnt,               // §5.2 step 5: CST_CNT != 0
@@ -115,8 +116,11 @@ enum class PmGateCheck : uint8_t {
 	Count
 };
 constexpr uint32_t kPmGateCheckCount = static_cast<uint32_t>(PmGateCheck::Count);
-
 enum class PmCheckResult : uint8_t { NotRun, Passed, Failed };
+
+// A stable name per check and per result, for the C0 report in ioreg.
+const char *pmGateCheckString(PmGateCheck check);
+const char *pmCheckResultString(PmCheckResult result);
 
 // ---- The platform ------------------------------------------------------------------------------------------------
 
@@ -137,6 +141,8 @@ enum class PmGateLogKind : uint8_t {
 	Registered, // §5.3 step 12
 	DryRun,     // the dry run stopped before step 11
 	KernelUuid, // dry run: a = 1 if kern.uuid equals the pinned UUID
+	Pm1,        // §5.2 step 5, §5.7, read-only: a = PM1a status, b = PM1b status, c = PM1a control (BM_RLD = bit 1);
+	            // each value | 1 << 16 when its port was read (a port of 0 isn't read)
 };
 
 struct PmGateLogLine {
@@ -167,6 +173,9 @@ struct PmPlatform {
 	// §5.2 step 5: getACPITableData("FACP", 0) on CPU 0's provider (the adapter chooses it): the whole table. False
 	// if it can't be read. The bytes stay valid for the rest of the gate.
 	bool (*readFadtTable)(void *ctx, const uint8_t **table, uint32_t *length);
+	// §5.2 step 5, §5.5 BM_RLD, §5.7: a 16-bit read (inw) of an I/O port, to log the PM1 status registers and PM1a
+	// control's BM_RLD once. Read-only: the gate never writes a port (§5.5, "BM_RLD: not written").
+	uint16_t (*readPort16)(void *ctx, uint16_t port);
 	// §5.3 step 1: the exported functions' addresses, and a view of `length` bytes of kernel code at `address` (NULL
 	// if it can't be read). Also used in step 5 for the callback targets.
 	uint64_t (*pmKextRegisterAddress)(void *ctx);
@@ -305,6 +314,14 @@ RCPU_HOT_INLINE PmCpuCounters *pmCpuCounters(const PmBlocks &b, uint32_t cpu) {
 
 // ---- The gate ----------------------------------------------------------------------------------------------------
 
+// The PM1 registers as read once after the FADT (§5.2 step 5, §5.7). Logged and published; nothing depends on them.
+struct PmPm1Registers {
+	bool statusARead, statusBRead, controlRead;   // false when the FADT gave no such port
+	uint16_t statusA, statusB, control;
+};
+constexpr uint16_t kPm1StatusBmSts = 1u << 4;    // PM1 status bit 4, write-1-to-clear (ACPI 6.5 §4.8.3.1)
+constexpr uint16_t kPm1ControlBmRld = 1u << 1;   // PM1 control bit 1 (ACPI 6.5 §4.8.3.2)
+
 struct PmGateReport {
 	PmGateReason reason;
 	PmCheckResult checks[kPmGateCheckCount];
@@ -316,6 +333,7 @@ struct PmGateReport {
 	uint32_t cpusWithoutTable;
 	CpuIdleCaps caps;
 	uint32_t lineBytes;
+	PmPm1Registers pm1;
 	bool registered;
 };
 

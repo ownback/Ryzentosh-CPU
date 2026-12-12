@@ -12,6 +12,7 @@ namespace {
 const char *const kReasonStrings[] = {
 	"none",
 	"thread-start",
+	"worker-memory",
 	"platform-wait",
 	"fadt-unreadable",
 	"fadt-cst-cnt",
@@ -46,6 +47,29 @@ const char *const kPhaseStrings[] = {
 	"waiting for platform", "collecting", "checking", "registered", "refused", "dry run complete",
 };
 static_assert(sizeof kPhaseStrings / sizeof kPhaseStrings[0] == kPmGatePhaseCount, "one string per phase");
+
+const char *const kCheckStrings[] = {
+	"platform",
+	"fadt",
+	"shape-pmKextRegister",
+	"shape-pmCPUControl",
+	"dispatch-address",
+	"dispatch-null",
+	"xcpm-mode",
+	"cpu-set",
+	"service-active",
+	"shape-setPop",
+	"shape-GetLCPU",
+	"shape-initComplete",
+	"initComplete-targets",
+	"lcpu",
+	"deep-state",
+	"blocks",
+	"service-active-late",
+	"dispatch-null-late",
+	"kernel-uuid",
+};
+static_assert(sizeof kCheckStrings / sizeof kCheckStrings[0] == kPmGateCheckCount, "one string per check");
 
 void setCheck(PmGateWork &w, PmGateCheck check, PmCheckResult result) {
 	w.report.checks[static_cast<uint32_t>(check)] = result;
@@ -99,12 +123,35 @@ void resetReport(PmGateReport &r) {
 	r.cpus = r.nubs = r.devices = r.cpusWithDeepState = r.uniqueTables = r.cpusWithoutTable = 0;
 	r.caps = CpuIdleCaps {false, false, false, false, 0};
 	r.lineBytes = 0;
+	r.pm1 = PmPm1Registers {false, false, false, 0, 0, 0};
 	r.registered = false;
 }
 
 void zeroBytes(uint8_t *p, uint64_t n) {
 	for (uint64_t i = 0; i < n; i++)
 		p[i] = 0;
+}
+
+// §5.2 step 5, §5.7: the PM1 status registers and PM1a control (BM_RLD), each read once with a 16-bit read and
+// logged. Read-only: B1 writes no PM1 register here (§5.5, "BM_RLD: not written"). A port of 0 isn't read.
+void readPm1Registers(const PmPlatform &p, PmGateWork &w) {
+	PmPm1Registers &r = w.report.pm1;
+	const FadtInfo &f = w.fadt;
+	if (f.pm1aStatusPort != 0) {
+		r.statusA = p.readPort16(p.ctx, f.pm1aStatusPort);
+		r.statusARead = true;
+	}
+	if (f.pm1bStatusPort != 0) {
+		r.statusB = p.readPort16(p.ctx, f.pm1bStatusPort);
+		r.statusBRead = true;
+	}
+	if (f.pm1aControlPort != 0) {
+		r.control = p.readPort16(p.ctx, f.pm1aControlPort);
+		r.controlRead = true;
+	}
+	const uint64_t read = 1u << 16;
+	logLine(p, PmGateLogKind::Pm1, 0, r.statusARead ? (r.statusA | read) : 0, r.statusBRead ? (r.statusB | read) : 0,
+	        r.controlRead ? (r.control | read) : 0);
 }
 
 // §5.2 steps 3-4 for nub i: the source, then the parse. A CPU without a usable _CST keeps an empty table: the
@@ -135,6 +182,20 @@ void collectCst(const PmPlatform &p, PmGateWork &w, uint32_t i) {
 const char *pmGateReasonString(PmGateReason reason) {
 	const uint32_t i = static_cast<uint32_t>(reason);
 	return i < kPmGateReasonCount ? kReasonStrings[i] : "unknown";
+}
+
+const char *pmGateCheckString(PmGateCheck check) {
+	const uint32_t i = static_cast<uint32_t>(check);
+	return i < kPmGateCheckCount ? kCheckStrings[i] : "unknown";
+}
+
+const char *pmCheckResultString(PmCheckResult result) {
+	switch (result) {
+	case PmCheckResult::NotRun: return "not run";
+	case PmCheckResult::Passed: return "passed";
+	case PmCheckResult::Failed: return "failed";
+	default: return "unknown";
+	}
 }
 
 const char *pmGatePhaseString(PmGatePhase phase) {
@@ -317,6 +378,7 @@ __attribute__((noinline)) PmGateReason gateCollect(const PmPlatform &p, PmGateWo
 	        w.fadt.cstCnt | static_cast<uint64_t>(w.fadt.type3Drop) << 8, w.fadt.pm1aControlPort);
 	if (w.fadt.refusal == FadtRefusal::Unreadable)
 		return refusePmGate(p, w, PmGateCheck::Fadt, PmGateReason::FadtUnreadable);
+	readPm1Registers(p, w);   // before the CST_CNT refusal, so that C0 logs BM_RLD either way
 	if (w.fadt.refusal == FadtRefusal::CstCnt)
 		return refusePmGate(p, w, PmGateCheck::Fadt, PmGateReason::FadtCstCnt);
 	pass(w, PmGateCheck::Fadt);
