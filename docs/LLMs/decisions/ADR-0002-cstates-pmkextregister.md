@@ -449,12 +449,19 @@ Choosing a state:
 3. The target residency of a state is 2 × its exit latency (Linux's factor): 36 µs for C2 and 700 µs for C3 on this
    board. B1 doesn't use the firmware's `_LPI` residencies (§3.7).
 4. **Candidate:** the deepest allowed state whose target residency is ≤ the budget.
-5. **Predictor.** These constants are B1's own, so H2 can be written first.
-   - Each CPU keeps two 16-bit counters per state, `hit[s]` and `early[s]`.
-   - After each wake from state s with a measured idle time d (`mach_absolute_time` delta): if d is below the target
-     residency of s, `early[s]` += 1; otherwise `hit[s]` += 1.
-   - Every 32 wakes on that CPU, all its counters are halved, which keeps every counter below 64.
-   - While s is deeper than C1 and `early[s]` > `hit[s]`, s steps down one state.
+5. **Predictor** (revision 4, §12 item 35; it replaces the hit/early pair and its halving). These constants are
+   B1's own, so H2 can be written first.
+   - Each CPU keeps, for each state s ≥ 1, a 2-bit saturating miss counter `m[s]` in 0..3, zero at start. Zero
+     means allowed, so a zeroed block is a valid boot state.
+   - **Choice:** c is the step-4 candidate. s = c; while s ≥ 1 and `m[s]` ≥ 2, s steps down to the next shallower
+     state (skipping states of a type the current choice excludes, as in step 6's re-choice). State 0 is never
+     stepped over.
+   - **Update on wake:** d is the measured idle time (exit − entry, `mach_absolute_time`). For every s in 1..c, where
+     c is the candidate recorded at entry (of the first choice, before any step-6 re-choice), not the state entered:
+     if d < the target residency of s, `m[s]` = min(3, `m[s]` + 1); otherwise `m[s]` = max(0, `m[s]` − 1).
+   - So every wake judges every state the budget and limit allowed, whether it was entered or not. A state that one
+     early wake stepped down is released by the CPU's next long sleeps, not by a halving every 32 wakes. From a
+     saturated counter, two long sleeps allow the state again.
 6. **Type 3 only:** read BM_STS (16-bit `inw` of the PM1a status port, and PM1b if present). If bit 4 is set:
    - write `0x0010` to that port to clear it. The register is write-1-to-clear, so the other status bits are
      untouched;
@@ -473,7 +480,7 @@ Entering it:
 - FFH: MONITOR on the CPU's reserved line, then `MWAIT(hint, ECX = 1)` with IF=0.
 - SystemIO: `inb(port)` with IF=0.
 - Afterwards it reads `mach_absolute_time` again, adds the delta to that state's per-CPU usage and time counters, and
-  updates `hit`/`early` from it.
+  updates the miss counters of states 1..c from it (step 5).
 
 ### 5.6 Latency constraints
 
@@ -497,6 +504,18 @@ Entering it:
   per-state usage and time, summed over CPUs.
 - An IOKit property `CStates` on the service shows the same for ioreg, plus each CPU's usage per state, so a CPU that
   never leaves C1 shows up.
+- Each CPU's entry in `CStates` → `CPUs` also shows why its entries went shallower than its deepest state (revision
+  4). Each is a single-writer counter in the CPU's own block, counted once per entry at most:
+  - `BudgetCapped`: the step-4 candidate was shallower than the deepest state because of the budget. The next deeper
+    state's exit latency was within the limit, but its target residency was over the budget.
+  - `LimitCapped`: the same because of the latency limit. The next deeper state's exit latency was over the limit
+    (checked first, so an entry capped by both counts here).
+  - `PredictorStepDowns`: an array, one per state: entries on which step 5 stepped over that state.
+  - `BMDemotions`: type-3 picks re-chosen because BM_STS was set (step 6).
+  - The caps are taken from the first choice. A step-6 re-choice adds its own step-downs.
+- `CStatesGate` carries `WorkerStartNs` (the worker thread's start) and, after a registration, `RegisteredAtNs`
+  (right after step 12's `initComplete` returns). Both are `mach_absolute_time`, nanoseconds since boot on x86, so C1's
+  time from boot to registration is exact.
 - There is no timer and no polling: the counters are read only when someone asks.
 
 ### 5.8 What B1 does not do
@@ -613,9 +632,9 @@ Tests come first: host tests are written before the code. Numeric pass marks are
 | # | Test | Where |
 |---|---|---|
 | H1 | `_CST` parser: a fixture of the BIOS 4005 package (§3.7), plus malformed packages (bad count, wrong types, missing register, unknown space, duplicates, more than 8 states) | host |
-| H2 | State choice as a pure function: budget (`rtcPop` 0 = unbounded, past = 0), latency limit (a limit under 1 µs still allows C1; the initial limit is none), the predictor's constants (`early` > `hit` steps down; halving every 32 wakes keeps every counter below 64), and BM_STS demotion (the choice re-runs over the type-1 and type-2 states) | host |
+| H2 | State choice as a pure function: budget (`rtcPop` 0 = unbounded, past = 0), latency limit (a limit under 1 µs still allows C1; the initial limit is none), the predictor's constants (a 2-bit miss counter per state, stepped over at ≥ 2, judged on every wake for states 1..candidate), the closed-loop scenarios of §12 item 35, and BM_STS demotion (the choice re-runs over the type-1 and type-2 states) | host |
 | H3 | Dispatch-table audit: exactly the five fields set; the struct sizes and offsets match the 25G241 DWARF; 0x1590 + 0x60 = 0x15f0 and 0x1590 + 0x68 = 0x15f8 (§5.3 step 5) | host |
-| H4 | The join (§5.2) over a model of the bench's nubs, keyed by `processor-number`: CPU 2 (PR01, p 2) → C002, CPU 1 (PR0C) → C001, CPU 12 (PR06, p 12, APIC 16) → C00C (`_UID` 12; the names are hex, §12 item 5). Also: a provider `_CST` wins over the device's; no matching device, or two, gives HLT with the reason; a non-Integer `_UID` doesn't match; the CPU set has a gap, a duplicate, an out-of-range number or an APIC mismatch → refusal | host |
+| H4 | The join (§5.2) over a model of the bench's nubs, keyed by `processor-id` (the ACPI `_UID` the device must match; `processor-number` is xnu's CPU number, which the result is indexed by): CPU 2 (PR01, p 2) → C002, CPU 1 (PR0C) → C001, CPU 12 (PR06, p 12, APIC 16) → C00C (`_UID` 12; the names are hex, §12 item 5). Also: a provider `_CST` wins over the device's; no matching device, or two, gives HLT with the reason; a non-Integer `_UID` doesn't match; the CPU set has a gap, a duplicate, an out-of-range number or an APIC mismatch → refusal | host |
 | H5 | Every refusal (§5.2, §5.3) gives no registration and exactly one reason. The cases: a `kernel_thread_start` failure; a NULL from `waitForMatchingService`; a shape mismatch in `pmKextRegister`, `pmCPUControl`, `setPop`, `GetLCPU` or `initComplete`; an address outside `__common`; `pmDispatch` non-NULL at step 2 or step 11; `xcpm.mode` ≠ 0 or a `sysctlbyname` error; a gap, duplicate, out-of-range number or APIC mismatch in the CPU set; `GetLCPU(n)` NULL or a `cpu_num` mismatch; an unreadable FADT or a non-zero `CST_CNT`; no CPU keeping a state of type 2 or 3 (no `_CST` anywhere, or everything dropped by the FADT, ARAT or MWAIT checks); the service terminated before step 4 or step 11. The drops are tested on their own too: no ARAT removes types 2 and 3, and unusable MWAIT turns an FFH C1 into HLT. Also the single-instance claim | host |
 | H6 | FADT reader, over whole tables including the 36-byte header (as `getACPITableData` returns them): FADT revision 1/2 (32-bit blocks) vs ≥ 3 (X_ blocks, used only when the table holds them and they are non-zero); a table too short for the X_ blocks; no PM1b. Type 3 dropped for: the hardware-reduced flag, a non-SystemIO PM1a, a PM1a address of 0, PM1_EVT_LEN < 4. An unreadable table or a non-zero `CST_CNT` → refusal | host |
 | H7 | Build audit of the kext binary: `MachineIdle` calls nothing but `_cpu_number` and `_mach_absolute_time`, the four setters and getters call nothing, and none of them references a lock or allocator symbol | host (`make audit`) |
@@ -737,6 +756,17 @@ each against the kernel, the symbol sets, the bench and GitHub before applying i
 
 Models: design, kernel facts and revisions 2 and 3 by claude-opus-5-5/max (Lead); review 1 and the re-check by
 claude-fable-5-2/high (reviewer). No code yet.
+
+- **Revision 4 (2026-12-12, bench C2 finding)**, finding → where applied (details in §12 item 35):
+  - **The predictor locked states out:** §5.5 step 5 is rewritten. A 2-bit miss counter per state, judged on every
+    wake for states 1..candidate, replaces the hit/early pair and its halving.
+  - **The cause wasn't visible in ioreg:** §5.7 adds `BudgetCapped`, `LimitCapped`, `PredictorStepDowns` and
+    `BMDemotions` per CPU.
+  - **C1's boot-to-registration time was approximate:** §5.7 adds `WorkerStartNs` and `RegisteredAtNs` to
+    `CStatesGate`.
+  - **The H4 wording:** the join is keyed by `processor-id` (ACPI `_UID`), not `processor-number` (§8 H4, TESTPLAN).
+  - Unchanged: state 0 is still MWAIT C1 on the bench (HLT vs MWAIT for C1 may follow from the baseline data), and
+    steps 1–4 and 6.
 
 ## 12. Implementation notes (2026-12-08, CPU#10)
 
@@ -1001,3 +1031,42 @@ Added 2026-12-12 (CPU#10 review fix round; the Fable code review at 6c62596, app
       table with a later HALT C1 and a later non-HALT C1. N-e (done): C0 compares the one shared table.
 
 Models: implementer claude-opus-5-5 (review fix round).
+
+Added 2026-12-12 (bench C2 finding, ADR revision 4):
+
+35. **The predictor kept SMT second threads out of C3** (bench C2 FAIL; diagnosed by an independent Fable review,
+    reproduced in a scratch replay of the model). The old rule judged a wake only for the state that was entered.
+    - **The mechanism.** One early wake stepped a state down (`early` > `hit`). After that only the CPU's own later
+      wakes could release it, through the halving every 32 wakes, which took up to about 192 wakes. The SMT second
+      threads wake 17–49 times per 150 s, so C3 (and C2) stayed locked out for minutes. With `_CSD` HW_ALL the core
+      follows its shallower sibling.
+    - **The bench numbers.** C3 held 31% of idle time (Linux: 98.9%). 158 CPU-seconds were spent in MWAIT C1
+      during multi-second sleeps. Package power was 33.6 W against the 28.3 W baseline.
+    - **The rule** (§5.5 step 5, Architect decision D1). Each state s ≥ 1 has a miss counter `m[s]` in 0..3. The
+      choice steps over a state while `m[s]` ≥ 2. Every wake updates states 1..c, where c is the first choice's
+      step-4 candidate, against each state's target residency: a miss counts up, a hit counts down. So one early wake
+      no longer locks a state out (one miss allows it), and a burst of short wakes is forgotten after two long
+      sleeps.
+    - **The hot path** keeps the H7 rules. `candidateState`, `predictState` and `recordWake` are pure,
+      `RCPU_HOT_INLINE` functions in `IdleSelect.h`. `MachineIdle` still calls only `cpu_number` and
+      `mach_absolute_time`, and its `sti` is always followed by `hlt; cli`. A freestanding `-mkernel` build of
+      `PmIdle.cpp` on the Dell shows no vector operand (`-mkernel` implies `-mno-implicit-float`). The Mac `make
+      audit` is the binding check.
+    - **The block.** `PmCpuCounters` gains `stepDowns[8]`, `budgetCapped`, `limitCapped` and `bmDemotions`. The
+      predictor shrinks to 8 bytes. That makes 224 bytes (was 168), four counter lines, a 384-byte stride at 64-byte
+      lines, and 9728 bytes of arena on the bench (was 8192). Step 10 zeroes the whole block after the MONITOR line,
+      and the layout test now checks every counter byte.
+    - **Tests (H2, written first).** Five closed-loop scenarios drive the real functions in `MachineIdle`'s order.
+      All counts are on the bench table (C1 MWAIT 1 µs, C2 18 µs, C3 350 µs):
+      1. From boot, one 100 µs wake in C3, then 30 ms sleeps with a 33 ms budget: C3 by the 3rd sleep.
+      2. 500 × 5 s sleeps, 32 × 100 µs wakes, then 5 s sleeps: at most 2 sleeps out of C3.
+      3. The same for C2 → C1 with 5 µs wakes, under a 20 µs limit; and unlimited, where both C3 and C2 step
+         down.
+      4. BM_STS set before every entry: C2, never C3.
+      5. A long run of 10 µs sleeps settles in C1; at most 2 long sleeps out of C3 afterwards.
+      On the old predictor 1, 2, 3 and 5 failed (9 checks). 4 passed on both; it is a guard for step 6. The
+      hit/early/halving tests are replaced by miss-counter tests, and a new one covers the cap reasons.
+    - **Not changed** (D6): state 0 stays MWAIT C1, and steps 1–4 and 6 are as before. HLT vs MWAIT for C1 is a
+      separate decision that may follow from the baseline data.
+
+Models: implementer claude-opus-5-5 (bench C2 fix round).

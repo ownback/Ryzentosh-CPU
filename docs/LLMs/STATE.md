@@ -1,6 +1,7 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-12 (B1 review fix round, by the implementer claude-opus-5-5; rounds A–C earlier that day), branch
+Updated: 2026-12-12 (bench C2 fix round, ADR-0002 revision 4, by the implementer claude-opus-5-5; the review fix
+round and rounds A–C earlier that day), branch
 `feature/14-b1-cstates` (issue ownback/Ryzentosh#14, draft PR #10).
 
 ## 2026-12-09 — Workflow policy sync
@@ -39,6 +40,19 @@ Updated: 2026-12-12 (B1 review fix round, by the implementer claude-opus-5-5; ro
   inserted by `ensureHaltC1` leaves no trace in `CStatesGate` (add the `DropReport` counts to the report, so
   `ParsedStates` can't read parsed + 1); N1 (the `machdep.ryzentosh` parents move to the main kext).
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
+- **Bench C2 FAILED** on the registering build (C3 31% of idle time vs Linux 98.9%; 33.6 W vs 28.3 W). Cause: the
+  §5.5 step 5 predictor locked SMT second threads out of C3 for minutes (ADR-0002 §12 item 35). **Revision 4 fix
+  round (Dell only, not built on the Mac yet):**
+  - Tests first (d31a509): five closed-loop H2 scenarios; 4 of them failed on the old predictor (9 checks).
+  - Fix (0f532c9): a 2-bit miss counter per state, judged on every wake for states 1..candidate; per-CPU ioreg
+    `BudgetCapped`, `LimitCapped`, `PredictorStepDowns`, `BMDemotions`; `CStatesGate` `WorkerStartNs`,
+    `RegisteredAtNs`. `PmCpuCounters` 168 → 224 bytes (stride 384, bench arena 9728).
+  - `make test`: 205 tests, 0 failed (g++ and clang++). A freestanding `-mkernel` build of `PmIdle.cpp` on the Dell:
+    MachineIdle calls only `_cpu_number` and `_mach_absolute_time`, 3 `sti; hlt; cli`, no vector operand.
+    `audit-selftest.sh` passes.
+  - Docs: ADR-0002 §5.5 step 5, §5.7, §8 H2/H4, §11 revision 4, §12 item 35; TESTPLAN H2, H4, C1, C2.
+  - The trees and hashes below (e5048c9) are superseded for the bench. Next: the Mac pass (all five builds), then a
+    C2 re-run.
 
 ## Merged
 - **CPU#2** (205e641): v0.1 (TCXc/PCPT sensors + MCE block). rc1 live on the bench, 12h27 soak clean.
@@ -250,8 +264,9 @@ Updated: 2026-12-12 (B1 review fix round, by the implementer claude-opus-5-5; ro
 
 ## Next steps
 1. Done: C0 passed on the bench 2026-12-12 with the e15c3948 build (Orchestrator).
-2. Done: the Mac pass of the review fix round. Next: a re-review/tester pass of the fix round if the Orchestrator
-   wants one, then the registering C1 candidate (`build/RyzentoshCPU.kext`, tree 8eb2dbc2…), then the C7 builds.
+2. Done: the Mac pass of the review fix round and the first C2 run (it failed, ADR-0002 §12 item 35). Next: the
+   Mac pass of revision 4 (`make kext symbols kclink analyze audit`, `make c0`, `make c7-pmkextregister`,
+   `make c7-pmcpucontrol`, `make c7-setpop`), review, then the C2 re-run against a C7 (hlt idle) reference.
 3. A1 code only after B1 has passed its candidate boot (one EFI change at a time).
 4. Later: B2 (CPPC/EPP), B3 (topology), SMU single owner shared with RyzentoshGPU (iGPU stays in the GPU kext).
 

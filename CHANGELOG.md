@@ -42,6 +42,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   `hlt; cli` in the idle hook; the sensor kext links only the code it uses. 10 new host tests (199 in all).
 - `make audit` also rejects MMX, x87, AVX-512 mask and flags-restoring instructions in the idle hook, with a hand-run
   self-test of crafted objects (`tools/kext/audit-selftest.sh`); 2 more host tests for the C1 rule (201 in all).
+- B1's predictor of early wake-ups is replaced: each CPU now keeps a small miss counter per idle state and judges
+  every state it could have entered on each wake, so one early wake-up no longer keeps a CPU out of C3 for minutes
+  (the bench's idle-power check failed on this). ioreg shows per CPU why idle entries went shallower (the timer
+  budget, a driver's latency limit, the predictor, active bus masters), and the gate report records when the worker
+  started and when registration completed. 4 new host tests (205 in all).
 - Two bench tools for B1's checks, both user space (`make pcheck`): `tools/pcheck/timerlat` (timer lateness p50/p99/max
   at 1, 2, 5 and 10 ms, for C8) and `tools/pcheck/wakeload` (wake-heavy throughput, 1 ms timer loops on 24 threads,
   run next to `b0-measure.sh`, for C10).
