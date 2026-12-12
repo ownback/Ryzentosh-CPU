@@ -783,7 +783,7 @@ claude-fable-5-2/high (reviewer). No code yet.
   - **The review's S2, N1 and S1:** MachineIdle's per-entry sequence is one model function the tests call
     (`chooseIdleState`); a state's step-down counts once per entry; S1's scenario is an H2 test (item 36).
   - **Cancelled by the owner** (no benchmark over 5 min): C5, C10's 30-min audio part, C4 ×10 (C4 is one sleep/wake
-    done by the owner). C3 and C9 are deferred to the A1 follow-up.
+    done by the owner). C3, C6 and C9 are deferred to ownback/Ryzentosh#91.
 
 ## 12. Implementation notes (2026-12-08, CPU#10)
 
@@ -1020,7 +1020,7 @@ Added 2026-12-12 (CPU#10 review fix round; the Fable code review at 6c62596, app
     - Tests: `pmgate_hook_order` pins the position (after the three CPUID reads, before step 11's `isInactive`); the
       bench test checks that `registerDispatch` finds the blocks already published, with the same limits line; the dry
       run publishes once; a `block-buffer` refusal publishes nothing.
-33. **The review's nits** (N1, moving the `machdep.ryzentosh` parents to the main kext, goes to the A1 follow-up):
+33. **The review's nits** (N1, moving the `machdep.ryzentosh` parents to the main kext, goes to the A1 follow-up, ownback/Ryzentosh#92):
     - N2: thread-start and worker-memory come before any check. Their fault line carries `kPmNoCheck` and the adapter
       prints it without a "(check …)" suffix.
     - N3: with zero `AppleACPICPU` nubs the gate refuses with `cpu-set-count` just before §5.2 step 5's FADT read
@@ -1036,14 +1036,14 @@ Added 2026-12-12 (CPU#10 review fix round; the Fable code review at 6c62596, app
       RefreshPolicy, SmcEncoding). The static-initializer check covers the model objects of all three binaries.
 
 34. **The Fable re-check's nits** (approve with nits at 5eb9efd; N-a and N-b need `src/` changes, so they wait for the
-    A1 follow-up, after the bench round, because the bench is running the tested binaries):
+    ownback/Ryzentosh#91, after the bench round, because the bench is running the tested binaries):
     - N-a: the setters (`rcpu_pm_set_*` in `PmIdle.cpp`) dereference `gPmBlocks.limits` with no check or barrier.
       That is sound only by program order plus x86-64 TSO: `publishBlocks` stores `gPmBlocks` in the gate thread
       before it calls `registerDispatch`, and the kernel can't reach a setter before `pmKextRegister` returns. The
       `gPublished` release store pairs only with the ioreg reader's acquire load, not with the setters. A source
-      comment saying so goes in with the A1 follow-up.
+      comment saying so goes in with ownback/Ryzentosh#91.
     - N-b: an inserted HALT C1 leaves no trace in `CStatesGate` (its parsed-state count would read parsed + 1 if it
-      showed `ParsedStates` after the insert). The gate report should say it inserted one (A1 follow-up, STATE).
+      showed `ParsedStates` after the insert). The gate report should say it inserted one (ownback/Ryzentosh#91, STATE).
     - N-c (done, no `src/`): `audit.sh` now also rejects `%mm0-7`, x87 `%st` and `f*`/`emms` mnemonics, `%k0-7`,
       `ldmxcsr`/`stmxcsr`, `xsave*`/`xrstor*`, `vzero*` and `popf*`/`iret*`, so the "no floating point or vector
       state" comment holds. `tools/kext/audit-selftest.sh` (by hand, needs clang for x86_64-apple-macos) holds the

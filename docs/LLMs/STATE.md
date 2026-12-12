@@ -25,7 +25,7 @@ round, the review fix round and rounds A–C earlier that day), branch
   (`make kext symbols kclink analyze shapes-check` all pass). 188 host tests.
 - Part 3 round C is committed (a9d50ea, docs 04c92cf): `make audit` (H7), `make c0`, `make c7-*`. 189 host tests.
 - Tester and Fable code review at 6c62596: approve with nits. C0 (tree e15c3948…) **passed on the bench 2026-12-12** (Orchestrator).
-- The review fix round is committed (S1, S2, S3, N2–N5; N1 goes to A1). 199 host tests. Draft PR: CPU#10.
+- The review fix round is committed (S1, S2, S3, N2–N5; N1 goes to A1, ownback/Ryzentosh#92). 199 host tests. Draft PR: CPU#10.
 - Bench tools for TESTPLAN C8 and C10 are added (`tools/pcheck/timerlat.c`, `wakeload.c`; in `make pcheck`; user space only,
   the kext trees above are unchanged). Built and smoke-run on the dev install. Note: even without B1, default-QoS
   timers there run about 40% of the interval late (about 400 µs at 1 ms); compare builds with the same tool, don't
@@ -35,10 +35,11 @@ round, the review fix round and rounds A–C earlier that day), branch
   too, with `tools/kext/audit-selftest.sh` (by hand; 19 cases pass on the Dell with llvm-nm/llvm-otool; all five Dell
   builds still pass); N-d two `test_cst.cpp` tests (201 tests, 14566 checks); N-e the C0 wording. No `src/` or
   `build/` change, so the tree hashes above hold.
-- **A1 follow-up** (needs `src/`, after the bench): N-a the setters' ordering comment (program order of
-  `publishBlocks` before `registerDispatch` plus TSO; `gPublished` pairs only with the ioreg reader); N-b a HALT C1
-  inserted by `ensureHaltC1` leaves no trace in `CStatesGate` (add the `DropReport` counts to the report, so
-  `ParsedStates` can't read parsed + 1); N1 (the `machdep.ryzentosh` parents move to the main kext). Rev-5 review follow-ups: S-a (the `_CST of nub` log line prints mwait before the rule, and `c1MwaitToHalt` is not exposed), N-a (the rule is keyed on index 0 only), N-b (HLT-state time includes handler time); bench checks deferred: C3, C6, C9.
+- **Follow-ups** (open, each in its own issue):
+  - B1 leftovers (C3, C6, C9, the review and rev-5 nits, the bench checks): ownback/Ryzentosh#91
+  - A1 review N1 (move the `machdep.ryzentosh` parents to the main kext): ownback/Ryzentosh#92
+  - A2: ownback/Ryzentosh#93; B2: ownback/Ryzentosh#94; B3: ownback/Ryzentosh#95
+  - SMU single owner: ownback/Ryzentosh#96; shutdown stalls on the dev install: ownback/Ryzentosh#97
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
 - **Bench C2 FAILED** on the registering build (C3 31% of idle time vs Linux 98.9%; 33.6 W vs 28.3 W). Cause: the
   §5.5 step 5 predictor locked SMT second threads out of C3 for minutes (ADR-0002 §12 item 35). **Revision 4 fix
@@ -85,7 +86,7 @@ round, the review fix round and rounds A–C earlier that day), branch
     MWAIT path. 212 tests pass (g++ and clang++).
   - Docs: ADR-0002 §5.3 step 8, §5.5, §5.9 item 3 (reverted to "C1 stays `hlt`"), §8 C2 restated (≤ 28.2 W + 0.5 W
     and C3 ≥ 50%), §11 revision 5, §12 items 13, 28, 30, 35, 36; TESTPLAN C1 and C7 pass, C2 restated, C2a history,
-    C4 one cycle by the owner, C5 and C10 audio cancelled, C3 and C9 deferred to A1, C8 and C10 wakeload no
+    C4 one cycle by the owner, C5 and C10 audio cancelled, C3 and C9 deferred to ownback/Ryzentosh#91, C8 and C10 wakeload no
     difference against `hlt`.
   - **Mac pass** (2026-12-12 ~07:30Z, `git archive` of 2a9c091 in `/tmp/rcpu-r5`, removed afterwards): `make kext
     symbols kclink analyze shapes-check audit` pass (imports 313/290/338, all resolved; kclink full and each PlugIn
@@ -106,7 +107,7 @@ round, the review fix round and rounds A–C earlier that day), branch
       c0c667599bf87c763f57055e2f0b502bd0e339a580b571b54df00a5cd5eeca56.
   - Next: a short re-review, then one registering boot with one ≤ 5-min power read (C2 restated), one sleep/wake by
     the owner (C4), C6.
-- **Bench, revision 5** (2026-12-12): C1 pass, C2 pass (mean 28.44 W, C3 69.0%), C7 pass, C8 measured with no difference against `hlt`, C10 wakeload no difference (audio cancelled). C3, C6 and C9 deferred to A1; C4 (one sleep/wake by the owner) pending; C5 cancelled.
+- **Bench, revision 5** (2026-12-12): C1 pass, C2 pass (mean 28.44 W, C3 69.0%), C7 pass, C8 measured with no difference against `hlt`, C10 wakeload no difference (audio cancelled). C3, C6 and C9 deferred to ownback/Ryzentosh#91; C4 (one sleep/wake by the owner) pending; C5 cancelled.
 
 ## Merged
 - **CPU#2** (205e641): v0.1 (TCXc/PCPT sensors + MCE block). rc1 live on the bench, 12h27 soak clean.
