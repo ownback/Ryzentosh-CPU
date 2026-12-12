@@ -105,16 +105,22 @@ struct DropReport {
 	uint32_t duplicates;     // HALT C1s dropped because the fallback, or ensureHaltC1, made them equal to an earlier one
 	uint32_t haltC1Inserted; // ensureHaltC1 put a HALT C1 at index 0
 	uint32_t droppedForC1;   // ensureHaltC1 dropped the deepest state of a full table to make room
+	uint32_t c1MwaitToHalt;  // ensureHaltC1 made a usable MWAIT state 0 enter by HLT (revision 5, §12 item 36)
 };
 
 // ADR-0002 §5.3 steps 7-8, in place; the order (by latency) is kept. Resets report.
 void applyCpuIdleCaps(CStateTable &table, const CpuIdleCaps &caps, DropReport &report);
 
-// ADR-0002 §5.5 "C1 is always allowed", §12 item 31: after every drop, state 0 of a non-empty table is type 1, so that
-// MachineIdle's always-allowed state 0 is a C1 and the BM_STS re-choice can't end on a type-3 state. Where it isn't,
-// a HALT C1 (latency 0, power 0: the kernel's own sti; hlt; cli) is inserted at index 0. A later HALT C1 is then its
-// duplicate and goes; otherwise a full table loses its deepest state. An empty table stays empty (the CPU keeps the
-// kernel's hlt, §12 item 12). Adds to report, never resets it; the order (by latency) is kept.
+// ADR-0002 §5.5 "C1 is always allowed", §12 items 31 and 36: after every drop, state 0 of a non-empty table is a C1
+// that isn't entered by MWAIT, so that MachineIdle's always-allowed state 0 is a C1, the BM_STS re-choice can't end on
+// a type-3 state, and state 0 is never MWAIT hint 0 (shallower than the kernel's HLT on the bench, item 36).
+//  - Where state 0 is a type-1 MWAIT state, it is entered by HLT instead (method Halt, address 0); its latency and
+//    power stay as parsed, so every choice is unchanged. A later HALT C1 is then its duplicate and goes. A type-1
+//    SystemIO state 0 stays as it is, and so do deeper MWAIT states.
+//  - Where state 0 isn't type 1, a HALT C1 (latency 0, power 0: the kernel's own sti; hlt; cli) is inserted at index
+//    0. A later HALT C1 is then its duplicate and goes; otherwise a full table loses its deepest state.
+// An empty table stays empty (the CPU keeps the kernel's hlt, §12 item 12). Adds to report, never resets it; the order
+// (by latency) is kept.
 void ensureHaltC1(CStateTable &table, DropReport &report);
 
 // Gate 9: a state deeper than C1 (ACPI type 2 or 3) is left.

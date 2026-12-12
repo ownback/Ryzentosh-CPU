@@ -623,6 +623,7 @@ TEST(c1_kept_when_present) {
 	CHECK_EQ(t.states[0].latencyUs, 1u);
 	CHECK(t.states[1].method == CStateMethod::Port && t.states[1].address == 0x414);
 	CHECK(t.states[2].method == CStateMethod::Port && t.states[2].address == 0x415);
+	CHECK_EQ(d.c1MwaitToHalt, 1u);
 	CHECK_EQ(d.haltC1Inserted, 0u);
 	CHECK_EQ(d.droppedForC1, 0u);
 	// MWAIT unusable: the HALT fallback is the type-1 state 0, nothing is inserted.
@@ -634,6 +635,8 @@ TEST(c1_kept_when_present) {
 	CHECK(t.states[0].method == CStateMethod::Halt);
 	CHECK_EQ(t.states[0].latencyUs, 1u);
 	CHECK_EQ(d.haltC1Inserted, 0u);
+	CHECK_EQ(d.c1MwaitToHalt, 0u);   // already HALT by the MWAIT drop (mwaitToHalt)
+	CHECK_EQ(d.mwaitToHalt, 1u);
 }
 
 TEST(c1_inserted_into_full_table_drops_deepest) {
@@ -746,6 +749,7 @@ TEST(c1_mwait_state0_entered_by_halt) {
 	CHECK_EQ(t.states[1].address, 0x10u);
 	CHECK_EQ(t.states[2].acpiType, 3);
 	CHECK_EQ(d.duplicates, 1u);
+	CHECK_EQ(d.c1MwaitToHalt, 1u);
 	CHECK_EQ(d.haltC1Inserted, 0u);
 	CHECK_EQ(d.mwaitToHalt, 0u);   // that counter stays "MWAIT unusable"
 	// A SystemIO C1 is not MWAIT: it stays a port read.

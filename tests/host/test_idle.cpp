@@ -15,8 +15,9 @@ namespace {
 constexpr uint64_t kUs = 1000;
 constexpr uint64_t kXnuDelayUnset = 0xFFFFFFFFFFFFFFFFULL;   // xnu's DELAY_UNSET, independent of the header
 
-// The BIOS 4005 table after the parser (§3.7): C1 MWAIT 1 µs, C2 port 18 µs, C3 port 350 µs.
-constexpr CStateTable kBench {{{1, CStateMethod::Mwait, 0, 1, 0},
+// The BIOS 4005 table after the gate (§3.7, §12 item 36): C1 1 µs (FFH MWAIT in _CST, entered by HLT), C2 port 18 µs,
+// C3 port 350 µs.
+constexpr CStateTable kBench {{{1, CStateMethod::Halt, 0, 1, 0},
                                {2, CStateMethod::Port, 0x414, 18, 0},
                                {3, CStateMethod::Port, 0x415, 350, 0}},
                               3};

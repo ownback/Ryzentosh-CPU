@@ -192,11 +192,29 @@ void applyCpuIdleCaps(CStateTable &table, const CpuIdleCaps &caps, DropReport &r
 
 void ensureHaltC1(CStateTable &table, DropReport &report) {
 	uint32_t count = table.count < kMaxCStates ? table.count : kMaxCStates;
-	if (count == 0 || table.states[0].acpiType == 1) {
-		table.count = count;
+	table.count = count;
+	if (count == 0)
+		return;
+	const CState c1 = {1, CStateMethod::Halt, 0, 0, 0};
+	if (table.states[0].acpiType == 1) {
+		if (table.states[0].method != CStateMethod::Mwait)
+			return;
+		// Revision 5 (§12 item 36): state 0 by MWAIT is entered by HLT; its latency and power stay as parsed.
+		table.states[0].method = CStateMethod::Halt;
+		table.states[0].address = 0;
+		report.c1MwaitToHalt++;
+		// A later HALT C1 from _CST is now its duplicate; the first by latency stays, as in the parser.
+		uint32_t kept = 1;
+		for (uint32_t i = 1; i < count; i++) {
+			if (sameState(table.states[i], c1)) {
+				report.duplicates++;
+				continue;
+			}
+			table.states[kept++] = table.states[i];
+		}
+		table.count = kept;
 		return;
 	}
-	const CState c1 = {1, CStateMethod::Halt, 0, 0, 0};
 	// A later HALT C1 (a firmware with a state faster than its C1) would equal the inserted one.
 	uint32_t kept = 0;
 	for (uint32_t i = 0; i < count; i++) {

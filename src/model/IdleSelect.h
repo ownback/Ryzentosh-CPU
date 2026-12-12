@@ -81,8 +81,8 @@ constexpr uint32_t kCapLimit = 2;    // the next deeper eligible state's exit la
 
 // Step 4, the candidate: the index of the deepest state with acpiType <= maxType, exit latency <= limit and target
 // residency <= budget. `states` is sorted by exit latency (buildIdleStates over a parsed table), count >= 1. Index 0
-// is always allowed, whatever the limit and budget: the gate makes it a type-1 state (ensureHaltC1, ADR-0002 §12 item
-// 31), what the kernel does without B1. `cap` says why the next deeper state of an eligible type was passed over: its
+// is always allowed, whatever the limit and budget: the gate makes it a type-1 state not entered by MWAIT
+// (ensureHaltC1, ADR-0002 §12 items 31 and 36), what the kernel does without B1. `cap` says why the next deeper state of an eligible type was passed over: its
 // latency (kCapLimit, checked first) or its residency (kCapBudget); kCapNone if there is none. maxType is 3, or 2 for
 // the re-run after BM_STS was seen set (ADR-0002 §5.5 step 6).
 RCPU_HOT_INLINE uint32_t candidateState(const IdleState *states, uint32_t count, uint64_t budgetNs, uint64_t limitNs,
@@ -160,8 +160,9 @@ RCPU_HOT_INLINE void countCap(Counters &c, uint32_t cap) {
 
 // The choice of one MachineIdle entry, in its order: the step-4 candidate over all types (its cap reason counted),
 // the step-5 predictor step-down, and, where that lands on a type-3 state and bmActive() says BM_STS was set, step 6:
-// bmDemotions counted and the choice re-run over types 1 and 2. Every state stepped over is counted. Returns the state
-// to enter; cand is the first (maxType 3) candidate, which recordWake takes after the wake. `count` >= 1.
+// bmDemotions counted and the choice re-run over types 1 and 2. Every state stepped over by either choice is counted
+// once per entry (review N1). Returns the state to enter; cand is the first (maxType 3) candidate, which recordWake
+// takes after the wake. `count` >= 1.
 // Counters has stepDowns[kMaxCStates], budgetCapped, limitCapped, bmDemotions and predictor (PmCpuCounters, PmGate.h).
 // BmActive is called at most once, only for a type-3 choice; in the kext it reads and clears BM_STS (PmIdle.cpp), so
 // its operator() must be RCPU_HOT_INLINE too.
@@ -172,13 +173,14 @@ RCPU_HOT_INLINE uint32_t chooseIdleState(const IdleState *states, uint32_t count
 	cand = candidateState(states, count, budgetNs, limitNs, 3, cap);   // steps 3-4
 	countCap(c, cap);
 	uint32_t s = predictState(states, cand, c.predictor, 3);           // step 5
-	countStepDowns(c, stepDownMask(states, cand, s, 3));
+	uint32_t stepped = stepDownMask(states, cand, s, 3);
 	if (states[s].acpiType == 3 && bmActive()) {                         // step 6
 		idleCounterAdd(c.bmDemotions, 1);
 		const uint32_t cand2 = candidateState(states, count, budgetNs, limitNs, 2, cap);
 		s = predictState(states, cand2, c.predictor, 2);
-		countStepDowns(c, stepDownMask(states, cand2, s, 2));
+		stepped |= stepDownMask(states, cand2, s, 2);   // review N1: a state stepped over twice counts once
 	}
+	countStepDowns(c, stepped);
 	return s;
 }
 

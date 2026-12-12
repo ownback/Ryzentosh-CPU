@@ -506,7 +506,7 @@ __attribute__((noinline)) PmGateReason gateTables(const PmPlatform &p, PmGateWor
 		if (!w.fadt.type3Allowed)
 			dropStatesOfType(w.tables[i], 3);
 		applyCpuIdleCaps(w.tables[i], caps, w.drops[i]);
-		ensureHaltC1(w.tables[i], w.drops[i]);   // state 0 is type 1 (§12 item 31)
+		ensureHaltC1(w.tables[i], w.drops[i]);   // state 0 is a C1, not by MWAIT (§12 items 31, 36)
 	}
 
 	// Step 9: something deeper than C1 is left.

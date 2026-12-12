@@ -13,7 +13,7 @@
 //   §5.3:     1 shapes of pmKextRegister and pmCPUControl, pmDispatch's address inside __DATA,__common; 2 pmDispatch
 //             NULL, machdep.xcpm.mode 0; 3 the CPU set; 4 still active, pmKextRegister(102, NULL, &callbacks);
 //             5 shapes of setPop, GetLCPU and initComplete, and initComplete's two targets (§12 item 2);
-//             6 GetLCPU(n)->cpu_num == n; 7 ARAT; 8 MWAIT (then state 0 made type 1, §12 item 31); 9 a deep state
+//             6 GetLCPU(n)->cpu_num == n; 7 ARAT; 8 MWAIT (then state 0 a C1 by HLT, §12 items 31, 36); 9 a deep state
 //             left somewhere; 10 the per-CPU blocks, then publishBlocks (§12 item 32); 11 still active and
 //             pmDispatch still NULL; 12 pmKextRegister(102, &table, &callbacks), initComplete.
 // Any failure stops it: nothing is registered, exactly one fault line names the reason, the refusal is published.
