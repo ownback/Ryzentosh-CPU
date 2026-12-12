@@ -980,7 +980,8 @@ Added 2026-12-12 (CPU#10 review fix round; the Fable code review at 6c62596, app
       isn't immediately followed by `hlt` and `cli`. As a positive control, `MachineIdle` must hold at least one
       `sti; hlt; cli`. Checked negatively on crafted Mach-O objects (the Dell, with `llvm-nm` and `llvm-otool` in
       place of `nm` and `otool`): an `%xmm`, `%ymm` and `%zmm` operand in a setter, `sti; nop`, `sti; hlt; nop`, an
-      `sti` before `ret`, an `sti` as a function's last instruction, and no `sti` at all each fail.
+      `sti` before `ret`, an `sti` as a function's last instruction, and no `sti` at all each fail; the same on the
+      bench with Apple's `otool`. On the real builds `MachineIdle` holds 3 `sti; hlt; cli` and no vector operand.
     - N5: the sensor kext links only its own model sources (`KEXT_MODEL`: CpuIdentity, ZenThermal, PackagePower,
       RefreshPolicy, SmcEncoding). The static-initializer check covers the model objects of all three binaries.
 

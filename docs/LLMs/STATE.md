@@ -172,9 +172,29 @@ Updated: 2026-12-12 (B1 review fix round, by the implementer claude-opus-5-5; ro
     `llvm-nm`/`llvm-otool`). N5: the sensor kext links only `KEXT_MODEL`; the static-initializer check covers the
     model objects of all three binaries.
   - `make test`: 199 tests, 14527 checks, with g++ and clang++ (10 new: 6 H1, 1 H2, 3 H5).
-  - Mac pass (kext, symbols, kclink, analyze, shapes-check, audit; c0; c7-*): pending the Orchestrator's go (the bench
-    is busy with C0). The C0 build e15c3948… (from a9d50ea's sources): **C0 passed on the bench 2026-12-12**. The fix
-    round changes the PM PlugIn, so its own C0 and registering builds get new hashes.
+  - Mac pass (2026-12-12, dev install, `git archive` of e5048c9 in `/tmp/rcpu-fix`, removed afterwards): `make kext
+    symbols kclink analyze shapes-check audit` pass (imports 313/290/338, all resolved in the KC link, full and each
+    PlugIn alone); `make c0` + `make VARIANT=c0 audit kclink` pass (1 `_pmKextRegister` site, no
+    `hookRegisterDispatch`); the three `c7-*` pass `audit` and `kclink` (2 sites each). In every build `MachineIdle`
+    is 1024 bytes with 3 `sti; hlt; cli` and no vector operand. With Apple's `otool`, the N4 crafted objects fail as
+    on the Dell (exit 1 each), the clean one passes.
+  - Tree sha256 (sorted per-file `shasum -a 256` list of the three binaries and three Info.plists, from inside the
+    kext; this recipe reproduces e15c3948 on the Dell copy). The PM binary's sha256 follows each.
+    - C0 from a9d50ea (Dell `build/c0/`): e15c3948f3efc9e4e1c215c6719767146ad59c0b167fd950d343f2a8a72ae6bf, **C0
+      passed on the bench 2026-12-12** (Orchestrator). Unchanged on the Dell.
+    - Registering, e5048c9 (Dell `build/RyzentoshCPU.kext`, the C1 candidate):
+      8eb2dbc28c8b241461e3e75e3b87af01992c9f68eeda09d83cb53b90c1181428; PM
+      49516e5a3136577daf3a6bdd3251d6226fadee2d6e738d1acc93dfe2784479d6.
+    - C0, e5048c9 (built and audited on the Mac, not copied; the bench's C0 stays e15c3948):
+      1e6a80bfcc335e71b186722f2282abf04dcc329620ea34a490a6d01fb60e9a5a; PM
+      049aab3faf8491e3e8cea283e4d42d0dceeb990a886c79d13d0e7fd5b01018ba.
+    - c7-pmkextregister (Dell `build/c7-pmkextregister/`): 752ebe771e026e5469481f3999cc492ae47073c7ec669e9662b41a033394aa5b;
+      PM 08688094f388ea0bb132c528b641c7e8a2c6ea9c0c418fbd7a381cce4a3073c2.
+    - c7-pmcpucontrol (Dell `build/c7-pmcpucontrol/`): f6130ca1951111c502827119e1e21be54f1a459dded3ecebad28c6afeed76f18;
+      PM 7cf08c5871a8a9f8e92ae0fc25350fca554f72d155a2755bb5b922e1c50fb2db.
+    - c7-setpop (Dell `build/c7-setpop/`): 3e2775792550f98173ab2d4706f4fa0adb31d2f890ec70d9fc0963a668d966af; PM
+      e2adc4ee009e68fbfbe73a5ebec066cfc4ef2aca73dfcf73ed5422078566dd0b.
+    - The Dell copies were re-hashed after the copy and match.
 
 ## Orchestrator decisions this session (2026-12-08)
 - **ADR-0002 `_CST`: option (a), generic.** Lookup order:
@@ -217,8 +237,8 @@ Updated: 2026-12-12 (B1 review fix round, by the implementer claude-opus-5-5; ro
 
 ## Next steps
 1. Done: C0 passed on the bench 2026-12-12 with the e15c3948 build (Orchestrator).
-2. The Mac pass of the review fix round (builds, audit, kclink, new hashes), then the registering C1 candidate from
-   these sources, then the C7 builds.
+2. Done: the Mac pass of the review fix round. Next: a re-review/tester pass of the fix round if the Orchestrator
+   wants one, then the registering C1 candidate (`build/RyzentoshCPU.kext`, tree 8eb2dbc2…), then the C7 builds.
 3. A1 code only after B1 has passed its candidate boot (one EFI change at a time).
 4. Later: B2 (CPPC/EPP), B3 (topology), SMU single owner shared with RyzentoshGPU (iGPU stays in the GPU kext).
 
