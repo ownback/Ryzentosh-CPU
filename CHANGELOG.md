@@ -40,6 +40,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   idle data is published at one tested point before the kernel can reach the latency setters; a machine without CPU
   devices is refused with the right reason; `make audit` also rejects vector registers and any `sti` not followed by
   `hlt; cli` in the idle hook; the sensor kext links only the code it uses. 10 new host tests (199 in all).
+- Two bench tools for B1's checks, both user space (`make pcheck`): `tools/pcheck/timerlat` (timer lateness p50/p99/max
+  at 1, 2, 5 and 10 ms, for C8) and `tools/pcheck/wakeload` (wake-heavy throughput, 1 ms timer loops on 24 threads,
+  run next to `b0-measure.sh`, for C10).
 
 ### Documentation (phase 2 design)
 - ADR-0004 (proposed, revision 4, approved by the Fable review with its fixes applied): Hypervisor.framework on AMD

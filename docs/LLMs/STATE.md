@@ -25,6 +25,10 @@ Updated: 2026-12-12 (B1 review fix round, by the implementer claude-opus-5-5; ro
 - Part 3 round C is committed (a9d50ea, docs 04c92cf): `make audit` (H7), `make c0`, `make c7-*`. 189 host tests.
 - Tester and Fable code review at 6c62596: approve with nits. C0 (tree e15c3948…) **passed on the bench 2026-12-12** (Orchestrator).
 - The review fix round is committed (S1, S2, S3, N2–N5; N1 goes to A1). 199 host tests. Draft PR: CPU#10.
+- Bench tools for TESTPLAN C8 and C10 are added (`tools/pcheck/timerlat.c`, `wakeload.c`; in `make pcheck`; user space only,
+  the kext trees above are unchanged). Built and smoke-run on the dev install. Note: even without B1, default-QoS
+  timers there run about 40% of the interval late (about 400 µs at 1 ms); compare builds with the same tool, don't
+  read the absolute figures against the 400 µs margin.
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
 
 ## Merged
