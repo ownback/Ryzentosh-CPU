@@ -1,7 +1,7 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-12 (bench C2 fix round, ADR-0002 revision 4, by the implementer claude-opus-5-5; the review fix
-round and rounds A–C earlier that day), branch
+Updated: 2026-12-12 (revision 5 round, ADR-0002 revision 5, by the implementer claude-opus-5-5; the bench C2 fix
+round, the review fix round and rounds A–C earlier that day), branch
 `feature/14-b1-cstates` (issue ownback/Ryzentosh#14, draft PR #10).
 
 ## 2026-12-09 — Workflow policy sync
@@ -61,7 +61,8 @@ round and rounds A–C earlier that day), branch
     five 2. In all six `MachineIdle` is 1872 bytes (was 1024), 513 instructions, 3 `sti; hlt; cli`, calls only
     `_cpu_number` and `_mach_absolute_time`, no vector operand. `audit-selftest.sh` passes under Apple's `otool`.
   - Tree sha256 (recipe below) and PM binary sha256, all six copied to the Dell's `build/` and re-hashed there
-    (match). These supersede every e5048c9 and a9d50ea hash below.
+    (match). These supersede every e5048c9 and a9d50ea hash below. **Superseded** by the revision-5 builds (2a9c091,
+    below); the Dell's `build/` no longer holds them, and `build/c1halt/` is removed.
     - Registering (`build/RyzentoshCPU.kext`): b3a52730570598c165d9620561701fd36a4306888dee7cb1d4295e123814a61c; PM
       73aa8a894865ee6934ba0be5cacdad628f4c7071a1edc9579e130898d0177075.
     - c0 (`build/c0/`): 013fc75a1b3dd568aeab01e596a99de56509c73ca246418d0187676862824815; PM
@@ -75,6 +76,36 @@ round and rounds A–C earlier that day), branch
     - c1halt (`build/c1halt/`): 6685114c10476c383f9ff0b808306d872c6b6cf69fb32675cfe02dc984596a30; PM
       e2dcece22425315d238fbea416489ba42fbf6fdbce49de5fb84d7a51b75d5abe.
   - Next: review, then the C2 re-run (registering build) and C2a (`c1halt`) against the C7 `hlt` reference.
+    Done in bench report 2 (PR #10): MWAIT C1 33.1 W, `c1halt` 28.4 W, `hlt` 28.2 W; C3 77% in both.
+- **Revision 5** (the owner's decision of 2026-12-12: ship B1 with state 0 entered by HLT; ADR-0002 §11, §12 item 36):
+  - Commits: e4b7ead (review S2: `chooseIdleState` in `IdleSelect.h`, shared by `PmIdle.cpp` and the H2 tests; S1's
+    scenario as a test), 07dc43b (tests first: 5 tests, 12 checks failed), 2a9c091 (the fix: `ensureHaltC1` makes a
+    type-1 MWAIT state 0 enter by HLT with its parsed latency; N1 step-downs counted once; `c1halt` and
+    `RCPU_PM_C1_HALT` removed; N5 `<kern/clock.h>` removed). Deeper MWAIT states stay, so `MachineIdle` keeps its
+    MWAIT path. 212 tests pass (g++ and clang++).
+  - Docs: ADR-0002 §5.3 step 8, §5.5, §5.9 item 3 (reverted to "C1 stays `hlt`"), §8 C2 restated (≤ 28.2 W + 0.5 W
+    and C3 ≥ 50%), §11 revision 5, §12 items 13, 28, 30, 35, 36; TESTPLAN C1 and C7 pass, C2 restated, C2a history,
+    C4 one cycle by the owner, C5 and C10 audio cancelled, C3 and C9 deferred to A1, C8 and C10 wakeload no
+    difference against `hlt`.
+  - **Mac pass** (2026-12-12 ~07:30Z, `git archive` of 2a9c091 in `/tmp/rcpu-r5`, removed afterwards): `make kext
+    symbols kclink analyze shapes-check audit` pass (imports 313/290/338, all resolved; kclink full and each PlugIn
+    alone). `make c0` and the three `make c7-*`, each followed by `make VARIANT=<name> audit kclink`, pass.
+    `_pmKextRegister` sites: C0 1, the others 2. In all five `MachineIdle` is 2304 bytes, 603 instructions, 3
+    `sti; hlt; cli`, calls only `_cpu_number` and `_mach_absolute_time`. `audit-selftest.sh` passes (19 cases) under
+    Apple's `otool`.
+  - Tree sha256 and PM sha256, copied to the Dell's `build/` and re-hashed there (match). Not booted yet.
+    - Registering (`build/RyzentoshCPU.kext`): 0e64d4435801a49af4e76a2a8c431ccfa0b46523426f87820a80e931993646cf; PM
+      6e9fd3bf031c7a3067a54c209ac1a380c0fc169e72977c54166f8ec90ed3f770.
+    - c0 (`build/c0/`): 11d8b2d6d757fd1d00b2f670a7237f585d75e504cd5370ebf26bee8c9c9c3f67; PM
+      24b0462d5d1c3db62c235905bc6ce3858a408f268e6d5d90b32db5a1bcf0d9df.
+    - c7-pmkextregister: 429ed41a83cd35afbd8be965cfa19c7227356b9df0a252eb486155206ff5590b; PM
+      86b9f074f77f8009b9723ba691101910ebd592fce4111648029d45e35bf748a7.
+    - c7-pmcpucontrol: 75e7ce4591c7d8b8161b010a8e35ca6dafbbf0b703dbb91401ef197939e7379e; PM
+      8eda5e93e423d4ce783e4b366668ce4ff5305ef11a1061122ee62f63003ba1ea.
+    - c7-setpop: 2fad166c505717a35707f5dd3acab0e8bc3ad5a99192e019c96de78113e8cd06; PM
+      c0c667599bf87c763f57055e2f0b502bd0e339a580b571b54df00a5cd5eeca56.
+  - Next: a short re-review, then one registering boot with one ≤ 5-min power read (C2 restated), one sleep/wake by
+    the owner (C4), C6.
 
 ## Merged
 - **CPU#2** (205e641): v0.1 (TCXc/PCPT sensors + MCE block). rc1 live on the bench, 12h27 soak clean.
@@ -287,9 +318,9 @@ round and rounds A–C earlier that day), branch
 
 ## Next steps
 1. Done: C0 passed on the bench 2026-12-12 with the e15c3948 build (Orchestrator).
-2. Done: the first C2 run (it failed, ADR-0002 §12 item 35), the revision-4 fix and its Mac pass (six builds,
-   including the test-only `c1halt`). Next: review, then the C2 re-run and C2a (`c1halt`) against the C7 `hlt`
-   reference.
+2. Done: the first C2 run (it failed, ADR-0002 §12 item 35), the revision-4 fix, bench report 2, and revision 5
+   (state 0 by HLT, the owner's decision; five builds of 2a9c091). Next: re-review, one registering boot with a
+   ≤ 5-min C2 read, the owner's sleep/wake (C4), C6.
 3. A1 code only after B1 has passed its candidate boot (one EFI change at a time).
 4. Later: B2 (CPPC/EPP), B3 (topology), SMU single owner shared with RyzentoshGPU (iGPU stays in the GPU kext).
 

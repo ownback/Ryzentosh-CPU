@@ -47,6 +47,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   (the bench's idle-power check failed on this). ioreg shows per CPU why idle entries went shallower (the timer
   budget, a driver's latency limit, the predictor, active bus masters), and the gate report records when the worker
   started and when registration completed. 4 new host tests (205 in all).
+- B1 enters its shallowest idle state with the kernel's own `hlt` instead of the firmware's MWAIT C1, which on this
+  board kept the package about 5 W above plain `hlt` idle (the owner's decision after the second bench run; ADR-0002
+  revision 5). The deeper states are unchanged. A test build with the same behaviour idled at the `hlt` level (28.4 W
+  against 28.2 W, C3 77% of idle time): no saving on this board, but no cost. The idle hook's per-entry choice is now one tested model
+  function, and a state skipped twice in one entry is counted once. The test-only `c1halt` build is removed. 7 new
+  host tests (212 in all).
 - Two bench tools for B1's checks, both user space (`make pcheck`): `tools/pcheck/timerlat` (timer lateness p50/p99/max
   at 1, 2, 5 and 10 ms, for C8) and `tools/pcheck/wakeload` (wake-heavy throughput, 1 ms timer loops on 24 threads,
   run next to `b0-measure.sh`, for C10).

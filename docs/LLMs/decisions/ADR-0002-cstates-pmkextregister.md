@@ -13,7 +13,8 @@
     recorded deviation that fails closed (§5.9 item 4, O8).
   - Bridge 0008 still owes the Linux idle numbers (the B1 target) and the C-state MSRs (O3, O4). They set the
     candidate's pass marks, not the design.
-- Date: 2026-12-07 (revision 2: 2026-12-08; revision 3: 2026-12-08)
+- Date: 2026-12-07 (revision 2: 2026-12-08; revision 3: 2026-12-08; revision 4: 2026-12-12; revision 5: 2026-12-12,
+  the owner's decision that state 0 is entered by HLT, §11, §12 item 36)
 - Deciders: Ryzentosh-CPU Lead (claude-opus-5-5/max), Root Orchestrator
 - Plan: [PHASE2-PLAN.md](../PHASE2-PLAN.md) track B, step B1 (the first EFI candidate of phase 2)
 
@@ -393,7 +394,8 @@ The steps run in this order, after §5.2. Any failure, here or in §5.2, stops t
    - CPUID 1 ECX bit 3 (MONITOR);
    - CPUID 5 ECX bits 0 and 1 (EMX, IBE);
    - a non-zero sub-state count in CPUID 5 EDX for the hint's C-state, as in Linux.
-   Otherwise an FFH C1 becomes HLT, and deeper FFH entries are dropped.
+   Otherwise an FFH C1 becomes HLT, and deeper FFH entries are dropped. (Since revision 5 a type-1 MWAIT state 0
+   becomes HLT anyway, §12 item 36; this rule still decides the deeper FFH entries.)
 9. **At least one CPU keeps a state of type 2 or 3** after the drops of §5.2 step 5 (FADT) and steps 7–8. Otherwise
    nothing is registered: C1 alone gains nothing over the kernel's `hlt`. This also covers "no usable `_CST`
    anywhere".
@@ -476,7 +478,8 @@ Choosing a state:
   this is revisited.
 
 Entering it:
-- HLT: `sti; hlt; cli`, the same as the kernel's default.
+- HLT: `sti; hlt; cli`, the same as the kernel's default. State 0 is always entered this way or by a port read, never
+  by MWAIT (revision 5, §12 item 36).
 - FFH: MONITOR on the CPU's reserved line, then `MWAIT(hint, ECX = 1)` with IF=0.
 - SystemIO: `inb(port)` with IF=0.
 - Afterwards it reads `mach_absolute_time` again, adds the delta to that state's per-CPU usage and time counters, and
@@ -542,8 +545,9 @@ PHASE2-PLAN's B1 bullet is updated in the same PR to match. Recorded here as rev
 1. **A separate PlugIn** instead of the main kext's plugin-owning instance, for rollback granularity (§5.1).
 2. **`rtcPop` instead of `pmCPUGetDeadline`.** `pmCPUGetDeadline` calls our own `GetDeadline` hook and returns 0
    while it is NULL. `rtcPop` is the kernel's own record of the next pop (§3.2).
-3. **C1 is MWAIT, as the firmware's `_CST` says,** instead of "C1 stays hlt". Linux does the same, and HLT stays the
-   fallback (§5.2).
+3. **C1 stays `hlt`, as PHASE2-PLAN says** (revision 5, the owner's decision of 2026-12-12; §12 item 36). Revisions
+   1–4 deviated here: C1 was MWAIT hint 0, as the firmware's `_CST` says and Linux does. On the bench that held the
+   package about 5 W above the kernel's `hlt` idle, so the deviation is withdrawn. The C1's `_CST` latency is kept.
 4. **`pmDispatch` is read by decoding `pmCPUControl`**, instead of "through the symbol" with Lilu. Accepted by the
    Orchestrator on 2026-12-08 as a deviation that fails closed (O8).
    - The reasons are ADR-0004 §3.2.2's: no Lilu dependency, and no TooLate case or second asynchronous event to latch.
@@ -641,7 +645,7 @@ Tests come first: host tests are written before the code. Numeric pass marks are
 | B1 | Bench build: `make kext symbols kclink analyze`. Undefined symbols resolve against the KDK and the declared libraries, and `kclink` is the kmutil validation | bench |
 | C0 | **Dry run**: a test-only build that runs §5.3 steps 1–10, including step 4's callbacks-only call, and stops before step 11, so no table is registered. Logged and in ioreg: the CPU map, every table, the FADT ports, `CST_CNT`, BM_RLD and every check's result. Pass: every check through step 10 passes; 24 CPUs and 24 ACPI0007 devices are found after the wait; the logged (n, p, a) map equals §3.5's table; the table every CPU points at (one shared table, `Tables`) equals §3.7; `CST_CNT` is 0; PM1a is 0x800 or the logged value is explained (O9). The pinned shapes match the running, OpenCore-patched kernel | candidate |
 | C1 | Registration boot: registration logged, `machdep.ryzentosh.cpu.cstate` shows the table, and C2 and C3 entries increase on every one of the 24 CPUs (the per-CPU `CStates` property). The time from boot to registration is recorded | candidate |
-| C2 | Idle power and residency: power from `b0-measure.sh`, residency from the `machdep.ryzentosh.cpu.cstate` counters and the per-CPU `CStates` property, 120 s after a 30 s settle. Pass: package idle ≥ 3 W below 28.3 W and within 2 W of Linux's all-states number (0008); C3 holds ≥ 50% of idle time at desktop idle; every CPU has non-zero C2 and C3 entries; the mean time per C2/C3 entry is ≥ that state's exit latency (a port read that returns at once shows up as a tiny mean) | candidate |
+| C2 | Idle power and residency: power from `b0-measure.sh`, residency from the `machdep.ryzentosh.cpu.cstate` counters and the per-CPU `CStates` property, 120 s after a 30 s settle. Pass (restated by the owner's decision of 2026-12-12, §12 item 36): **no regression against the matched `hlt` baseline (package idle ≤ 28.2 W + 0.5 W) and C3 ≥ 50% of idle time** at desktop idle; every CPU has non-zero C2 and C3 entries; the mean time per C2/C3 entry is ≥ that state's exit latency (a port read that returns at once shows up as a tiny mean). The earlier "≥ 3 W below 28.3 W" and "within 2 W of Linux" (item 30) can't be reached on this firmware and are withdrawn | candidate |
 | C3 | Latency limit honoured: with a holder active (`IOPlatformMaxBusDelay` < 350 µs, e.g. HDMI audio or a USB transfer), two counter reads taken while the limit holds show zero C3 entries between them | candidate |
 | C4 | Sleep/wake ×10. After each wake, residency and idle W return to C2's values. Also P1–P8 sensors, no MCE, no panics, and 1T/24T clocks within 1% (`cpufreq`) | candidate |
 | C5 | 12 h soak with mixed load and idle: no hang, no panic | candidate |
@@ -768,6 +772,18 @@ claude-fable-5-2/high (reviewer). No code yet.
   - Unchanged: state 0 is still MWAIT C1 on the bench (HLT vs MWAIT for C1 may follow from the baseline data), and
     steps 1–4 and 6.
 
+- **Revision 5 (2026-12-12, the owner's decision on bench report 2)**, finding → where applied (details in §12 item
+  36):
+  - **MWAIT C1 held the package above the `hlt` floor** (33.1 W against 28.2 W; the `c1halt` build, state 0 by HLT,
+    28.4 W with C3 at 77%): state 0 is entered by HLT, keeping its `_CST` latency (`ensureHaltC1`, §5.5 "Entering it",
+    §5.9 item 3 reverted to PHASE2-PLAN's "C1 stays `hlt`"). The test-only `c1halt` build is removed.
+  - **Item 30 compared unlike references** (Linux's C1-only run was MWAIT C1, not HLT): §8 C2's pass mark is restated
+    as no regression against the matched `hlt` baseline (≤ 28.2 W + 0.5 W) and C3 ≥ 50%.
+  - **The review's S2, N1 and S1:** MachineIdle's per-entry sequence is one model function the tests call
+    (`chooseIdleState`); a state's step-down counts once per entry; S1's scenario is an H2 test (item 36).
+  - **Cancelled by the owner** (no benchmark over 5 min): C5, C10's 30-min audio part, C4 ×10 (C4 is one sleep/wake
+    done by the owner). C3 and C9 are deferred to the A1 follow-up.
+
 ## 12. Implementation notes (2026-12-08, CPU#10)
 
 Decisions taken while implementing. None changes the design; they are recorded so that the code review can check the
@@ -856,7 +872,7 @@ Added 2026-12-12 (CPU#10 part 3, round A), the gate runner (`src/model/PmGate.*`
     the line size, one line for the two limits, the shared tables rounded up to a line, then one block per CPU
     (MONITOR line, header line, counter lines). The line size is CPUID 5 EBX[15:0], at least 64, rounded up to a power
     of two; a buffer too small for the result is `block-buffer`. The MONITOR lines are never written, not even
-    initialised. On the bench the layout is 8192 bytes.
+    initialised. On the bench the layout is 9728 bytes (8192 before revision 4's counters, item 35).
 14. **The FADT hook takes no CPU argument.** §5.2 step 5 reads it from CPU 0's provider, but the CPU set is checked
     only in §5.3 step 3, so the adapter picks the provider.
 
@@ -940,7 +956,8 @@ Added 2026-12-12 (CPU#10 part 3, round C), the build audit and the test builds:
       protector in each function; `--c0` on the registering build names its two sites and the hook.
     - Bench results: the registering build has 2 sites; C0 has 1; all five builds pass the hot-path checks
       (`MachineIdle` 1024 bytes calling `_cpu_number` once and `_mach_absolute_time` twice; the setters and getters
-      call nothing).
+      call nothing). Revision 4 (f77cd24): 1872 bytes. Revision 5 (2a9c091): 2304 bytes, 603 instructions, the same
+      calls, 3 `sti; hlt; cli`.
 29. **The test builds** (§8 C0 and C7) are `make c0`, `make c7-pmkextregister`, `make c7-pmcpucontrol` and
     `make c7-setpop`.
     - Each builds the whole bundle into `build/<name>/` with its own `PM_DEFS`, then audits it. `VARIANT=<name>`
@@ -968,6 +985,8 @@ Added 2026-12-12 (CPU#10 part 3, round C), the build audit and the test builds:
       C2's "within 2 W of Linux's all-states number" is read as a saving: **B1's saving against C1 only must be at
       least 2.1 W** (Linux's 4.1 W less 2 W). The existing "at least 3 W below 28.3 W" stays the binding bar.
     - The C3 ≥ 50% bar is consistent with Linux's 98.9%.
+    - **Corrected in revision 5 (item 36):** Linux's "C1 only" run was acpi_idle's MWAIT C1, not HLT, so the 4.1 W
+      saving was measured against a shallow C1 that macOS never runs. The 2.1 W and 3 W bars are withdrawn.
 
 Models: implementer claude-opus-5-5 (round C).
 
@@ -1064,11 +1083,12 @@ Added 2026-12-12 (bench C2 finding, ADR revision 4):
          down.
       4. BM_STS set before every entry: C2, never C3.
       5. A long run of 10 µs sleeps settles in C1; at most 2 long sleeps out of C3 afterwards.
-      On the old predictor 1, 2, 3 and 5 failed (9 checks). 4 passed on both; it is a guard for step 6. The
+      On the old predictor 1, 2, 3 and 5 failed (four scenarios, 9 checks). 4 passed on both; it is a guard for step 6. The
       hit/early/halving tests are replaced by miss-counter tests, and a new one covers the cap reasons.
-    - **Not changed** (D6): state 0 stays MWAIT C1, and steps 1–4 and 6 are as before. HLT vs MWAIT for C1 is a
+    - **Not changed** (D6; superseded by revision 5, item 36): state 0 stays MWAIT C1, and steps 1–4 and 6 are as
+      before. HLT vs MWAIT for C1 is a
       separate decision that may follow from the baseline data.
-    - **Test-only experiment `c1halt`** (HLT vs MWAIT for C1; decision pending on bench data). The matched `hlt`
+    - **Test-only experiment `c1halt`** (HLT vs MWAIT for C1; decided by revision 5, item 36, and removed). The matched `hlt`
       baseline (a fail-closed C7 boot, the kernel's HLT idle) is 27.9–28.2 W with no plateau. The first B1 run was a
       two-level trace: about 62% of its samples sat on a flat 35.8–36.1 W plateau, the rest at the `hlt` floor, and
       it kept about one CPU in MWAIT C1 on average. On Linux, MWAIT-C1-only idles at 40.4 W. The hypothesis is that
@@ -1085,3 +1105,51 @@ Added 2026-12-12 (bench C2 finding, ADR revision 4):
         the hot path. The default build never compiles the rewrite.
 
 Models: implementer claude-opus-5-5 (bench C2 fix round).
+
+Added 2026-12-12 (revision 5, the owner's decision on bench report 2):
+
+36. **State 0 is entered by HLT** (bench report 2 on PR #10; the owner's decision of 2026-12-12).
+    - **Bench report 2** (head 5c4adf3, builds of f77cd24; package W from `b0-measure.sh`, 120 samples at 12 min):
+
+      | Build | Idle W (mean / median) | W settled | Samples ≥ 33 W | C1 / C2 / C3 share of idle |
+      |---|---|---|---|---|
+      | `hlt` (a fail-closed C7 boot, the kernel's own idle) | 28.2 / 28.1 | 27.9–28.1 | — | — |
+      | First registering build (e5048c9) | 33.6 / 35.9 | — | 75 of 120 | 4.4 / 64.5 / 31.1 % |
+      | A: registering, state 0 = MWAIT C1 (f77cd24) | 33.1 / 33.05 | 32.7 | 62 of 120 | 4.6 / 18.7 / 76.7 % |
+      | B: `c1halt`, state 0 = HLT (f77cd24) | 28.4 / 28.1 | 28.2 | 1 of 120 | 6.7 / 15.8 / 77.5 % |
+
+      Revision 4's predictor fixed the residency (C3 77%, every CPU in C3). In A, package W follows the per-second
+      C1 time (r ≈ 0.5–0.6 at a 1 s lag); in B it doesn't. C8 (timerlat) and C10 (wakeload) showed no difference
+      against `hlt`.
+    - **Root cause.** On this firmware MWAIT hint 0 is shallower than the kernel's `sti; hlt`: any long sleep in
+      state 0 by MWAIT holds the core, and with `_CSD` HW_ALL the package, out of its idle floor. HLT already reaches
+      that floor (28.2 W), so B1's deeper states give no measured saving on this board; B1 ships power-neutral, with
+      the residency counters and latency limits in place.
+    - **Item 30 corrected.** Linux's "C1 only" reference (40.4 W against 36.3 W with all states, #14) was acpi_idle's
+      MWAIT C1, the same shallow C1 as build A. Item 30 compared it with macOS's deep HLT, so its 2.1 W bar and §8
+      C2's "3 W below 28.3 W" can't be reached here. §8 C2 is restated by the owner: no regression against the
+      matched `hlt` baseline (≤ 28.2 W + 0.5 W) and C3 ≥ 50%. Build B met both; the revision-5 build is not booted
+      yet.
+    - **The rule** (model code, `ensureHaltC1`): after the drops, a type-1 state 0 entered by FFH MWAIT becomes
+      HALT (address 0) with its parsed latency and power, so every choice is unchanged (`DropReport.c1MwaitToHalt`).
+      A later HALT C1 is then its duplicate and goes. A SystemIO C1 and deeper MWAIT states stay, so `MachineIdle`
+      keeps its MWAIT path and MONITOR line. ioreg's `CStates` → `Tables` and the sysctl show the bench's state 0 as
+      `C1 hlt 0x0 1us`. The `c1halt` variant (`RCPU_PM_C1_HALT`, `make c1halt`) and its TESTPLAN row are removed.
+    - **Review S2** (the tests mirrored the hot path): `chooseIdleState` (`IdleSelect.h`, `RCPU_HOT_INLINE`,
+      templated over the counters and the BM_STS probe) runs steps 3–6 with the cap, step-down and BM counters.
+      `PmIdle.cpp` and the H2 closed loop both call it, then `recordWake` with the first candidate. Only `PmIdle.cpp`
+      calls `cpu_number` and `mach_absolute_time`, and only its probe touches the PM1 ports.
+    - **Review N1:** the step-downs of the first choice and the BM_STS re-choice are a bitmask each, ORed, so a state
+      stepped over by both counts once per entry.
+    - **Review S1** (the predictor counts wakes, not time): with two 10 µs wakes before each 5 s sleep, the counters
+      of C2 and C3 saturate and the 5 s sleeps are spent in state 0 (`idle_loop_wakes_not_time`). With state 0 by
+      HLT that is the kernel's own idle, power-neutral on the bench, so the test documents the behaviour and the
+      rule is unchanged.
+    - **Tests** (written first; 5 tests, 12 checks failed before the change): H1/H5 `c1_kept_when_present`,
+      `c1_mwait_state0_entered_by_halt`, `pmgate_blocks_layout`, `pmgate_c1_inserted_when_c1_dropped`; H2
+      `idle_entry_step_down_counted_once`. Also new: `idle_entry_cap_counters`, `idle_entry_step_down_counters`,
+      `idle_entry_bm_demotion`, `idle_loop_wakes_not_time`. 212 tests.
+    - **Build** (Mac, 2a9c091): `MachineIdle` 2304 bytes, 603 instructions, 3 `sti; hlt; cli`, calls only
+      `_cpu_number` and `_mach_absolute_time`; all five builds pass `audit` and `kclink`.
+
+Models: implementer claude-opus-5-5 (revision 5 round).
