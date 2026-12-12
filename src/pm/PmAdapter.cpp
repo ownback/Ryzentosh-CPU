@@ -32,6 +32,7 @@
 #include <libkern/OSAtomic.h>
 #include <libkern/sysctl.h>
 #include <mach-o/loader.h>
+#include <mach/mach_time.h>
 #include <sys/sysctl.h>
 
 #include "../model/PmGate.h"

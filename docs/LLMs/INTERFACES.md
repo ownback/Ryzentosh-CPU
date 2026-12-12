@@ -28,8 +28,8 @@ after an idle returns the pre-idle value.
 | `CStatesPhase` | string | from `start()`, updated by the worker | `waiting for platform`, `collecting`, `checking`, then `registered`, `refused` or `dry run complete` |
 | `CStatesRegistered` | bool | from `start()` (false); true after `pmKextRegister` and `initComplete` | whether B1's MachineIdle is the kernel's idle |
 | `CStatesReason` | string | on a refusal only | one stable reason (`pmGateReasonString`), e.g. `no-deep-state`, `cpu-set-count`, `shape-pmKextRegister`, `fadt-cst-cnt` |
-| `CStatesGate` | dictionary | once, when the worker ends | the gate's report: `Reason`, `Checks` (each check: `passed`, `failed`, `not run`), the counts, `CPUID`, `FADT`, `PM1` (with `BM_RLD`), `CPUMap` (per nub: n, p, a, the `_CST` source) |
-| `CStates` | dictionary | computed when the properties are serialized (`ioreg -l`, `ioreg -r -c RyzentoshCPUPM`), once the blocks are published; a single-key lookup doesn't see it | `Registered`, `Tables` (per state: type, method, address, latency, power, target residency), `Usage` and `TimeNs` summed by state index, `CPUs` (per CPU: its table, usage and time per state) |
+| `CStatesGate` | dictionary | once, when the worker ends | the gate's report: `Reason`, `Checks` (each check: `passed`, `failed`, `not run`), the counts, `CPUID`, `FADT`, `PM1` (with `BM_RLD`), `CPUMap` (per nub: n, p, a, the `_CST` source), `WorkerStartNs` and, when registered, `RegisteredAtNs` (`mach_absolute_time`, ns since boot) |
+| `CStates` | dictionary | computed when the properties are serialized (`ioreg -l`, `ioreg -r -c RyzentoshCPUPM`), once the blocks are published; a single-key lookup doesn't see it | `Registered`, `Tables` (per state: type, method, address, latency, power, target residency), `Usage` and `TimeNs` summed by state index, `CPUs` (per CPU: its table, `Usage` and `TimeNs` per state, `BudgetCapped`, `LimitCapped`, `PredictorStepDowns` per state, `BMDemotions`; ADR-0002 §5.7) |
 
 ## sysctl (B1)
 
