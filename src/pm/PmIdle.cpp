@@ -123,18 +123,11 @@ RCPU_HOT_INLINE void enterState(const CState &s, const void *monitor) {
 	}
 }
 
-// Single writer (its own CPU); a relaxed store so that the readers' relaxed loads never see a torn value.
-RCPU_HOT_INLINE void counterAdd(uint64_t &counter, uint64_t v) {
-	__atomic_store_n(&counter, __atomic_load_n(&counter, __ATOMIC_RELAXED) + v, __ATOMIC_RELAXED);
-}
-
-// §5.7 PredictorStepDowns: one count for each state step 5 stepped over going from candidate cand to s.
-RCPU_HOT_INLINE void countStepDowns(PmCpuCounters &c, const PmIdleTable &t, uint32_t cand, uint32_t s,
-                                    uint8_t maxType) {
-	for (uint32_t k = s + 1; k <= cand && k < kMaxCStates; k++)
-		if (t.idle[k].acpiType <= maxType)
-			counterAdd(c.stepDowns[k], 1);
-}
+// Step 6's BM_STS read, for chooseIdleState: called only when the choice lands on a type-3 state.
+struct BmStsProbe {
+	const PmIdleTable &table;
+	RCPU_HOT_INLINE bool operator()() const { return busMasterActive(table); }
+};
 
 } // namespace
 
@@ -162,26 +155,14 @@ extern "C" uint64_t rcpu_pm_machine_idle(uint64_t maxIdleDurationNs) {
 	} else {
 		const uint64_t budget = idleBudgetNs(lcpuRtcPop(h->lcpu), start);   // step 1
 		const uint64_t limit = latencyLimitNs(*b.limits);                    // step 2
-		uint32_t cap;
-		cand = candidateState(t->idle, t->count, budget, limit, 3, cap);     // steps 3-4
-		if (cap == kCapBudget)
-			counterAdd(c->budgetCapped, 1);
-		else if (cap == kCapLimit)
-			counterAdd(c->limitCapped, 1);
-		s = predictState(t->idle, cand, c->predictor, 3);                     // step 5
-		countStepDowns(*c, *t, cand, s, 3);
-		if (t->idle[s].acpiType == 3 && busMasterActive(*t)) {                // step 6
-			counterAdd(c->bmDemotions, 1);
-			const uint32_t cand2 = candidateState(t->idle, t->count, budget, limit, 2, cap);
-			s = predictState(t->idle, cand2, c->predictor, 2);
-			countStepDowns(*c, *t, cand2, s, 2);
-		}
+		BmStsProbe bm {*t};
+		s = chooseIdleState(t->idle, t->count, budget, limit, *c, bm, cand);   // steps 3-6
 		enterState(t->states[s], pmMonitorLine(b, cpu));
 	}
 	const uint64_t end = mach_absolute_time();
 	const uint64_t idleNs = end > start ? end - start : 0;
-	counterAdd(c->usage[s], 1);
-	counterAdd(c->timeNs[s], idleNs);
+	idleCounterAdd(c->usage[s], 1);
+	idleCounterAdd(c->timeNs[s], idleNs);
 	if (t != nullptr)
 		recordWake(c->predictor, cand, idleNs, t->idle);
 	return 0;

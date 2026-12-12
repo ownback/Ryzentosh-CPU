@@ -7,6 +7,7 @@
 
 #include "check.h"
 #include "../../src/model/IdleSelect.h"
+#include "../../src/model/PmGate.h"
 
 using namespace RyzentoshCPUModel;
 
@@ -275,31 +276,148 @@ TEST(idle_bm_rerun_never_type3) {
 	CHECK_EQ(picks, 3u * 8u * 6u * 4u);
 }
 
+// ---- One MachineIdle entry: chooseIdleState, the sequence PmIdle.cpp runs (ADR-0002 §5.5 steps 3-6, §5.7) ----------
+
+namespace {
+// Step 6's BM_STS read: `set` as given, and how often it was asked.
+struct FakeBm {
+	bool set;
+	uint32_t reads;
+	bool operator()() {
+		reads++;
+		return set;
+	}
+};
+
+struct Entry {
+	IdleState s[kMaxCStates];
+	uint32_t n;
+	PmCpuCounters c;
+	Entry(const IdleState *states = nullptr, uint32_t count = 0) {
+		std::memset(this, 0, sizeof *this);
+		if (states == nullptr) {
+			n = buildIdleStates(kBench, s);
+		} else {
+			n = count;
+			for (uint32_t i = 0; i < count; i++)
+				s[i] = states[i];
+		}
+	}
+	uint32_t choose(uint64_t budget, uint64_t limit, FakeBm &bm, uint32_t &cand) {
+		return chooseIdleState(s, n, budget, limit, c, bm, cand);
+	}
+	uint64_t stepDownsTotal() const {
+		uint64_t t = 0;
+		for (uint32_t k = 0; k < kMaxCStates; k++)
+			t += c.stepDowns[k];
+		return t;
+	}
+};
+} // namespace
+
+TEST(idle_entry_cap_counters) {
+	// Step 4's cap reason goes to its own counter: budget → BudgetCapped, limit → LimitCapped, none → neither.
+	Entry e;
+	FakeBm bm {false, 0};
+	uint32_t cand = 99;
+	CHECK_EQ(e.choose(kLimitNone, kLimitNone, bm, cand), 2u);
+	CHECK_EQ(cand, 2u);
+	CHECK_EQ(e.c.budgetCapped, 0u);
+	CHECK_EQ(e.c.limitCapped, 0u);
+	CHECK_EQ(e.choose(700 * kUs - 1, kLimitNone, bm, cand), 1u);
+	CHECK_EQ(cand, 1u);
+	CHECK_EQ(e.c.budgetCapped, 1u);
+	CHECK_EQ(e.c.limitCapped, 0u);
+	CHECK_EQ(e.choose(kLimitNone, 20 * kUs, bm, cand), 1u);
+	CHECK_EQ(e.c.budgetCapped, 1u);
+	CHECK_EQ(e.c.limitCapped, 1u);
+	CHECK_EQ(e.choose(40 * kUs, 20 * kUs, bm, cand), 1u);   // both: the limit wins
+	CHECK_EQ(e.c.budgetCapped, 1u);
+	CHECK_EQ(e.c.limitCapped, 2u);
+	CHECK_EQ(e.choose(0, kLimitNone, bm, cand), 0u);
+	CHECK_EQ(cand, 0u);
+	CHECK_EQ(e.c.budgetCapped, 2u);
+	CHECK_EQ(e.c.limitCapped, 2u);
+	// The choice touches no other counter.
+	CHECK_EQ(e.stepDownsTotal(), 0u);
+	CHECK_EQ(e.c.bmDemotions, 0u);
+	CHECK_EQ(e.c.usage[0] + e.c.usage[1] + e.c.usage[2] + e.c.timeNs[0], 0u);
+	CHECK_EQ(bm.reads, 1u);   // BM_STS read only for the one type-3 choice
+}
+
+TEST(idle_entry_step_down_counters) {
+	// Step 5: every state stepped over (candidate down to the state entered, eligible types only) is counted once.
+	Entry e;
+	FakeBm bm {false, 0};
+	uint32_t cand;
+	e.c.predictor.miss[2] = kMissStepDown;
+	CHECK_EQ(e.choose(kLimitNone, kLimitNone, bm, cand), 1u);
+	CHECK_EQ(cand, 2u);   // the first candidate, for recordWake: C3, not the state entered
+	CHECK_EQ(e.c.stepDowns[2], 1u);
+	CHECK_EQ(e.c.stepDowns[1], 0u);
+	e.c.predictor.miss[1] = kMissStepDown;
+	CHECK_EQ(e.choose(kLimitNone, kLimitNone, bm, cand), 0u);
+	CHECK_EQ(e.c.stepDowns[2], 2u);
+	CHECK_EQ(e.c.stepDowns[1], 1u);
+	CHECK_EQ(e.c.stepDowns[0], 0u);   // never stepped over: state 0 is always allowed
+	// A budget-capped candidate: only states up to it are stepped over.
+	CHECK_EQ(e.choose(40 * kUs, kLimitNone, bm, cand), 0u);
+	CHECK_EQ(e.c.stepDowns[2], 2u);
+	CHECK_EQ(e.c.stepDowns[1], 2u);
+	// The mask itself: (s, c], eligible types only.
+	CHECK_EQ(stepDownMask(e.s, 2, 0, 3), 0x6u);
+	CHECK_EQ(stepDownMask(e.s, 2, 0, 2), 0x2u);
+	CHECK_EQ(stepDownMask(e.s, 2, 2, 3), 0u);
+	CHECK_EQ(stepDownMask(e.s, kMaxCStates + 5, 0, 3), 0xFEu);   // a candidate beyond the array stops at its end
+}
+
+TEST(idle_entry_bm_demotion) {
+	// Step 6: a type-3 choice with BM_STS set is counted in BMDemotions and re-chosen over types 1 and 2; BM_STS is
+	// read only for a type-3 choice; cand stays the first candidate.
+	Entry e;
+	FakeBm bm {true, 0};
+	uint32_t cand;
+	CHECK_EQ(e.choose(kLimitNone, kLimitNone, bm, cand), 1u);
+	CHECK_EQ(cand, 2u);
+	CHECK_EQ(bm.reads, 1u);
+	CHECK_EQ(e.c.bmDemotions, 1u);
+	CHECK_EQ(e.stepDownsTotal(), 0u);   // the BM re-choice isn't a predictor step-down
+	// A C2 choice (budget) doesn't read BM_STS.
+	CHECK_EQ(e.choose(40 * kUs, kLimitNone, bm, cand), 1u);
+	CHECK_EQ(bm.reads, 1u);
+	CHECK_EQ(e.c.bmDemotions, 1u);
+	// BM_STS clear: C3, read once, nothing counted.
+	bm.set = false;
+	CHECK_EQ(e.choose(kLimitNone, kLimitNone, bm, cand), 2u);
+	CHECK_EQ(bm.reads, 2u);
+	CHECK_EQ(e.c.bmDemotions, 1u);
+	// The re-choice steps down too: C2 missing, so C1, with C2 counted.
+	bm.set = true;
+	e.c.predictor.miss[1] = kMissStepDown;
+	CHECK_EQ(e.choose(kLimitNone, kLimitNone, bm, cand), 0u);
+	CHECK_EQ(cand, 2u);
+	CHECK_EQ(e.c.bmDemotions, 2u);
+	CHECK_EQ(e.c.stepDowns[1], 1u);
+	CHECK_EQ(e.c.stepDowns[2], 0u);
+}
+
 // ---- The predictor in a closed loop (ADR-0002 §5.5 step 5, §12 item 35) -------------------------------------------
-// Each sleep runs rcpu_pm_machine_idle's sequence (PmIdle.cpp) over the real model functions: choose (steps 3-5), the
-// BM_STS re-choice on a type-3 pick (step 6), "enter" it for d, then update the predictor from d.
+// Each sleep is one MachineIdle entry as PmIdle.cpp runs it: chooseIdleState (steps 3-6, BM_STS reading `bm`), "enter"
+// the state for d, then recordWake with the first candidate.
 
 namespace {
 constexpr uint64_t kMs = 1000 * kUs;
 constexpr uint64_t kS = 1000 * kMs;
 
 struct Loop {
-	IdleState s[kMaxCStates];
-	uint32_t n;
-	Predictor p;
-	Loop() {
-		std::memset(this, 0, sizeof *this);
-		n = buildIdleStates(kBench, s);
-	}
+	Entry e;
 	// One MachineIdle entry that idles for d with that budget and limit; BM_STS reads as set when bm. Returns the
 	// state entered.
 	uint32_t sleep(uint64_t d, uint64_t budget, uint64_t limit = kLimitNone, bool bm = false) {
-		uint32_t cap;
-		const uint32_t cand = candidateState(s, n, budget, limit, 3, cap);
-		uint32_t st = predictState(s, cand, p, 3);
-		if (s[st].acpiType == 3 && bm)
-			st = predictState(s, candidateState(s, n, budget, limit, 2, cap), p, 2);
-		recordWake(p, cand, d, s);
+		FakeBm probe {bm, 0};
+		uint32_t cand;
+		const uint32_t st = e.choose(budget, limit, probe, cand);
+		recordWake(e.c.predictor, cand, d, e.s);
 		return st;
 	}
 	// A timer sleep of d: the timer is armed 3 ms after it.
@@ -357,7 +475,10 @@ TEST(idle_loop_burst_c2_to_c1) {
 	CHECK(inC1 > 0);
 	CHECK(l.sleepsUntil(1, 5 * kS, limit) <= 2);
 	CHECK_EQ(l.timerSleep(5 * kS, limit), 1u);
-	// Without the limit the 5 µs wakes step both C3 and C2 down, to C1; back in C3 within 2 sleeps.
+}
+
+TEST(idle_loop_burst_c3_and_c2_to_c1) {
+	// D4 test 3, unlimited: the 5 µs wakes step both C3 and C2 down, to C1; back in C3 within 2 sleeps.
 	Loop m;
 	for (uint32_t i = 0; i < 500; i++)
 		CHECK_EQ(m.timerSleep(5 * kS), 2u);
@@ -390,5 +511,30 @@ TEST(idle_loop_short_sleeps_then_long) {
 	}
 	CHECK_EQ(c1Tail, 1000u);
 	CHECK(l.sleepsUntil(2, 5 * kS) <= 2);
+	CHECK_EQ(l.timerSleep(5 * kS), 2u);
+}
+
+TEST(idle_loop_wakes_not_time) {
+	// Review S1 (ADR-0002 §12 item 36): the predictor counts wakes, not time. Two 10 µs interrupt wakes, then a 5 s
+	// timer sleep, repeated: each cycle is two misses and one hit for C2 and C3, so their counters saturate and the 5 s
+	// sleeps are spent in state 0. Nearly all idle time is in state 0. With state 0 entered by HLT (revision 5) that is
+	// the kernel's own idle and power-neutral on the bench, so this documents the behaviour; it is not a defect check.
+	Loop l;
+	uint64_t timeIn[3] = {0, 0, 0};
+	uint32_t longInState0 = 0;
+	for (uint32_t i = 0; i < 100; i++) {
+		timeIn[l.sleep(10 * kUs, 5 * kS)] += 10 * kUs;
+		timeIn[l.sleep(10 * kUs, 5 * kS)] += 10 * kUs;
+		const uint32_t st = l.timerSleep(5 * kS);
+		timeIn[st] += 5 * kS;
+		if (i >= 2)
+			CHECK_EQ(st, 0u);   // from the third cycle on
+		longInState0 += st == 0 ? 1u : 0u;
+	}
+	CHECK(longInState0 >= 98);
+	CHECK(timeIn[0] > 0 && timeIn[2] < timeIn[0] / 50);   // under 2% of idle time in C3
+	CHECK_EQ(l.e.c.predictor.miss[2], kMissMax - 1);   // each cycle ends 3 → 2, after its long sleep's hit
+	// Without the short wakes, the next long sleep is still in state 0 (counter 2 → 1), the one after it in C3.
+	CHECK_EQ(l.timerSleep(5 * kS), 0u);
 	CHECK_EQ(l.timerSleep(5 * kS), 2u);
 }

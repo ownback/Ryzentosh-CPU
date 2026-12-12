@@ -123,6 +123,65 @@ RCPU_HOT_INLINE uint32_t selectState(const IdleState *states, uint32_t count, ui
 	return predictState(states, candidateState(states, count, budgetNs, limitNs, maxType, cap), p, maxType);
 }
 
+// ---- One MachineIdle entry (§5.5 steps 4-6, §5.7 counters) ------------------------------------------------------
+
+// A §5.7 counter: single writer (its own CPU), read with relaxed loads elsewhere, so a relaxed store of the sum keeps
+// readers from ever seeing a torn value.
+RCPU_HOT_INLINE void idleCounterAdd(uint64_t &counter, uint64_t v) {
+	__atomic_store_n(&counter, __atomic_load_n(&counter, __ATOMIC_RELAXED) + v, __ATOMIC_RELAXED);
+}
+
+// The states step 5 stepped over going from candidate c down to s: (s, c] with acpiType <= maxType, as a bitmask
+// (bit k = state k; a scalar, not a stack array, §12 item 6).
+RCPU_HOT_INLINE uint32_t stepDownMask(const IdleState *states, uint32_t c, uint32_t s, uint8_t maxType) {
+	uint32_t mask = 0;
+	for (uint32_t k = s + 1; k <= c && k < kMaxCStates; k++)
+		if (states[k].acpiType <= maxType)
+			mask |= 1u << k;
+	return mask;
+}
+
+// §5.7 PredictorStepDowns: one count for each state in mask.
+template <typename Counters>
+RCPU_HOT_INLINE void countStepDowns(Counters &c, uint32_t mask) {
+	for (uint32_t k = 1; k < kMaxCStates; k++)
+		if ((mask & (1u << k)) != 0)
+			idleCounterAdd(c.stepDowns[k], 1);
+}
+
+// §5.7 BudgetCapped / LimitCapped, from step 4's cap reason.
+template <typename Counters>
+RCPU_HOT_INLINE void countCap(Counters &c, uint32_t cap) {
+	if (cap == kCapBudget)
+		idleCounterAdd(c.budgetCapped, 1);
+	else if (cap == kCapLimit)
+		idleCounterAdd(c.limitCapped, 1);
+}
+
+// The choice of one MachineIdle entry, in its order: the step-4 candidate over all types (its cap reason counted),
+// the step-5 predictor step-down, and, where that lands on a type-3 state and bmActive() says BM_STS was set, step 6:
+// bmDemotions counted and the choice re-run over types 1 and 2. Every state stepped over is counted. Returns the state
+// to enter; cand is the first (maxType 3) candidate, which recordWake takes after the wake. `count` >= 1.
+// Counters has stepDowns[kMaxCStates], budgetCapped, limitCapped, bmDemotions and predictor (PmCpuCounters, PmGate.h).
+// BmActive is called at most once, only for a type-3 choice; in the kext it reads and clears BM_STS (PmIdle.cpp), so
+// its operator() must be RCPU_HOT_INLINE too.
+template <typename Counters, typename BmActive>
+RCPU_HOT_INLINE uint32_t chooseIdleState(const IdleState *states, uint32_t count, uint64_t budgetNs, uint64_t limitNs,
+                                         Counters &c, BmActive &bmActive, uint32_t &cand) {
+	uint32_t cap;
+	cand = candidateState(states, count, budgetNs, limitNs, 3, cap);   // steps 3-4
+	countCap(c, cap);
+	uint32_t s = predictState(states, cand, c.predictor, 3);           // step 5
+	countStepDowns(c, stepDownMask(states, cand, s, 3));
+	if (states[s].acpiType == 3 && bmActive()) {                         // step 6
+		idleCounterAdd(c.bmDemotions, 1);
+		const uint32_t cand2 = candidateState(states, count, budgetNs, limitNs, 2, cap);
+		s = predictState(states, cand2, c.predictor, 2);
+		countStepDowns(c, stepDownMask(states, cand2, s, 2));
+	}
+	return s;
+}
+
 // After a wake that idled idleNs, entered with step-4 candidate c (of the first, maxType-3 choice; not the state
 // entered): every state 1..c is judged on idleNs, whether it was entered or not. A miss (idleNs below its target
 // residency) counts up, a hit counts down, saturating at 0 and kMissMax.
