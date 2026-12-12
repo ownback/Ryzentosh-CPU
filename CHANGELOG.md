@@ -30,6 +30,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   report and, when read, the per-CPU usage of each state; `sysctl machdep.ryzentosh.cpu.cstate` shows the totals. The
   PM1 registers are logged once, read-only. Built and link-checked on the bench; not booted yet (the first boot is the
   dry run). 7 new host tests (188 in all).
+- B1's test builds and build audit: `make audit` checks that the idle hook calls only `cpu_number` and
+  `mach_absolute_time`, and that the latency setters call nothing and take no lock, allocation or stack guard.
+  `make c0` builds the dry run that checks everything and registers nothing; `make c7-pmkextregister`,
+  `c7-pmcpucontrol` and `c7-setpop` build one deliberately wrong kernel check each, to prove the PlugIn fails closed.
+  Each test build is marked in the PM PlugIn's short version string (e.g. 0.1.0-c0). 1 new host test (189 in all).
 
 ### Documentation (phase 2 design)
 - ADR-0004 (proposed, revision 4, approved by the Fable review with its fixes applied): Hypervisor.framework on AMD

@@ -127,8 +127,25 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
     from Libkern. ADR-0002 §12 items 15–27 record the choices.
   - Open for C0: v0.1's "os_log lines don't show in `log show --last boot`" may hide the PlugIn's log too;
     `CStatesGate` in ioreg carries the same report.
-- **Part 3, round C** (next): H7 `make audit`, the C0 and C7 build targets, TESTPLAN. Then a Fable code review and
-  the C0 candidate.
+- **Part 3, round C** (done 2026-12-12; implementer claude-opus-5-5): the build audit and the test builds.
+  - Model (tests first): `pinWithFlippedDigest` (`KernelShape.h`) and a gate test over C7's three flipped pins. 189
+    tests in all.
+  - `make audit` (H7, `tools/kext/audit.sh`): `MachineIdle` calls only `_cpu_number` and `_mach_absolute_time`; the
+    setters and getters call nothing; no indirect or out-of-function branch; no lock, allocator, stack-protector or
+    mem* reference. It checks both the disassembly and the external relocations. `--c0` adds exactly one
+    `_pmKextRegister` call site (call or jmp), no `hookRegisterDispatch`, and `hookRegisterCallbacksOnly` present.
+    Seen failing on purpose (narrowed allow-list, crafted object, `--c0` on the registering build).
+  - `make c0` and `make c7-pmkextregister|c7-pmcpucontrol|c7-setpop` build into `build/<name>/` and audit;
+    `make VARIANT=<name> audit kclink` checks one. C7's `RCPU_PM_C7_PIN` is read only in `PmAdapter.cpp` and flips one
+    digest in a constant copy of the pins. The PM PlugIn's `CFBundleShortVersionString` carries `-<name>`;
+    `CFBundleVersion` can't (the kernel rejects a non-numeric kext version), so `kextstat` doesn't show the mark.
+  - Bench (2026-12-12, `/tmp/rcpu-c` on the dev install, removed): `make kext symbols kclink analyze shapes-check
+    audit` pass; each test build passes `audit` (C0 mode for c0) and `kclink` (338/338 PM imports, full and alone).
+    Registering build: 2 `_pmKextRegister` sites; C0: 1.
+  - The C0 build is on the Dell at `build/c0/RyzentoshCPU.kext` (gitignored); its sha256s are in the PR thread.
+  - Docs: TESTPLAN B1 rows (H1–H7, B1, C0–C10); ADR-0002 §12 items 28–30 (the audit, the test builds, the C2 target
+    from 0008: a saving of at least 2.1 W against C1 only); §10 O3 answered, O4 raw; FINDINGS F-0005.
+- **Next:** the tester, the Fable code review, then C0 staging (the Orchestrator boots it).
 
 ## Orchestrator decisions this session (2026-12-08)
 - **ADR-0002 `_CST`: option (a), generic.** Lookup order:
@@ -170,9 +187,9 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
 - `machdep.cpu.signature` 0xA60F12 (19h/61h stepping 2); `machdep.cpu.microcode_version` 186 (AMD_Vanilla constant).
 
 ## Next steps
-1. B1 part 3 round C (above): `make audit`, the C0/C7 targets, TESTPLAN. The Lead reviews.
-2. The Fable code review, then the C0 dry-run candidate to the Orchestrator (artifact path + sha256). The registering
-   candidate follows C0.
+1. The tester and the Fable code review of B1 (round C done).
+2. C0 staging: the dry-run build (`build/c0/`) to the Orchestrator (artifact path + sha256). The registering
+   candidate follows C0, then the C7 builds.
 3. A1 code only after B1 has passed its candidate boot (one EFI change at a time).
 4. Later: B2 (CPPC/EPP), B3 (topology), SMU single owner shared with RyzentoshGPU (iGPU stays in the GPU kext).
 
@@ -183,7 +200,9 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
 - The bench FADT's PM1a status port (0x800 expected; ADR-0002 O9, C0).
 - The bench's microcode patch level (decides mitigation A; bridge 0008 records it, the backend reads MSR 0x8B).
 - ADR-0004 open items O4, O8, O9, O10, O11, O12, O13, O14, O16, O17.
-- From v0.1: the kext's `os_log` lines don't show in `log show --last boot`.
+- From v0.1: the kext's `os_log` lines don't show in `log show --last boot` (C0 and C7 read ioreg's `CStatesGate`
+  as the authority).
+- O4: the C001_0294/0296 decode needs the family 19h model 61h PPR (F-0005).
 - Makefile: `CXX ?= clang++` never applies under GNU make (its built-in `CXX` is g++), so on Linux `make analyze`
   needs `CXX=clang++`. Harmless on macOS, where `make analyze` runs.
 
@@ -208,9 +227,10 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
   AutomaticIBRS 1, SRSO_NO 0.
 
 ## Bench access notes
-- `ssh -o HostKeyAlias=10.0.0.64 -i ~/.ssh/ryzentosh_mac ryzentosh@100.116.172.65` (Tailscale). Since 12-07 the Dell's
-  `ryzentosh-mac` alias points at the same dev install (100.116.172.65, user ryzentosh); the coordinator used it for
-  round B.
+- `ssh -o HostKeyAlias=10.0.0.64 -i ~/.ssh/ryzentosh_mac ryzentosh@100.116.172.65` (Tailscale). The Dell's
+  `ryzentosh-mac` alias reaches **whichever macOS install is booted**. Check before acting:
+  `diskutil info / | grep 'Volume Name'` ("Ryzentosh" is the dev install, "Macintosh HD" the daily one). Rounds B
+  and C ran on the dev install.
 - Build there in a throwaway clone under `/tmp` (rsync of the worktree without `build/` and `.git`), with
   `KDK=$HOME/Developer/KDKs/KDK_26.7.1_25G241.kdk` (not `/Library`). `shapes-check` needs the CLT's llvm tools:
   `PATH=$HOME/Developer/CommandLineTools/usr/bin:$PATH`. Remove the clone afterwards. `/usr/bin/log` (`log` is a zsh function there); zsh does not word-split `$VAR`. The bench clock

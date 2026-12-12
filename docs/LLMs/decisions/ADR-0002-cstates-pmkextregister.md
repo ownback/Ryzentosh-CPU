@@ -643,8 +643,8 @@ changes.
 |---|---|---|
 | O1 | `_CST` contents per processor, and whether `_CST` depends on `_OSC`/`_PDC` bits | **Answered** from the BIOS 4005 AML (§3.7): three states, the same on all CPUs, static, no `_OSC`/`_PDC` |
 | O2 | ARAT present | **Answered: yes** (native CPUID on the bench, §3.6) |
-| O3 | Idle W with all states vs C1 only on Linux (the B1 target) | 0008 Part A step 8, Part B step 1 |
-| O4 | C001_0296/0294: which C-state actions enter CC6 | 0008 Part A step 5 |
+| O3 | Idle W with all states vs C1 only on Linux (the B1 target) | **Answered** by 0008 (2026-12-12): 36.3 W vs 40.4 W median, a 4.1 W saving (§12 item 30, FINDINGS F-0005) |
+| O4 | C001_0296/0294: which C-state actions enter CC6 | Raw values from 0008 recorded (FINDINGS F-0005); decode pending (needs the family 19h model 61h PPR) |
 | O5 | Does BM_STS get set at desktop idle (how often type 3 would be demoted)? | C2/C3 counters on the candidate |
 | O6 | Any `Notify (PRxx, 0x81)` in the AML | **Answered: none** (§3.7; only 0x85 for CPPC) |
 | O7 | Where `_CST` is read from, and whether B1 needs the PblkAddress fix | **Answered** by the Orchestrator on 2026-12-08: option a (§5.2); no dependency on Ryzentosh-ACPI#3 (§5.8) |
@@ -890,3 +890,52 @@ Added 2026-12-12 (CPU#10 part 3, round B), the PlugIn's kernel code (`src/pm/`):
     3 objects each way, none on a no-op rebuild).
 
 Models: implementer claude-opus-5-5 (round B).
+
+Added 2026-12-12 (CPU#10 part 3, round C), the build audit and the test builds:
+
+28. **H7 is `make audit`** (`tools/kext/audit.sh`, run where the kext builds: it needs `nm` and `otool`).
+    - It reads two sources, so neither can hide a call:
+      - the disassembly: every `call`/`jmp`/`j<cc>` of the five functions is either an internal branch (a target
+        inside the function) or a call or jump to an allowed symbol; an indirect branch fails;
+      - the external relocations whose address lies inside one of the five: every import a function uses, data
+        references included, even where otool prints a bare displacement.
+    - A function's range runs from its symbol to the next defined symbol (or the end of `__text`). As a positive
+      control, `MachineIdle`'s `_cpu_number` relocation must fall inside its range.
+    - "A call site" of `_pmKextRegister` means a `call` or a `jmp`: the compiler emits both of the registering
+      build's sites as tail jumps. This makes items 10 and 16 precise: the C0 binary has exactly one such site
+      (the callbacks-only call) and no `hookRegisterDispatch` symbol, while `hookRegisterCallbacksOnly` must be
+      present, so that a stripped symbol table can't pass the absence check. `make c0` runs this check (`--c0`).
+    - Checked negatively on the bench (2026-12-12): with `_mach_absolute_time` removed from the allow-list it names
+      both calls; on a crafted object it names a forbidden import, a tail call, an indirect call and the stack
+      protector in each function; `--c0` on the registering build names its two sites and the hook.
+    - Bench results: the registering build has 2 sites; C0 has 1; all five builds pass the hot-path checks
+      (`MachineIdle` 1024 bytes calling `_cpu_number` once and `_mach_absolute_time` twice; the setters and getters
+      call nothing).
+29. **The test builds** (§8 C0 and C7) are `make c0`, `make c7-pmkextregister`, `make c7-pmcpucontrol` and
+    `make c7-setpop`.
+    - Each builds the whole bundle into `build/<name>/` with its own `PM_DEFS`, then audits it. `VARIANT=<name>`
+      selects the same directory, defines and audit mode for any target, so `make VARIANT=c0 audit kclink` checks
+      the bundle without rebuilding it as another variant. `PM_DEFS` can't be passed together with `VARIANT`.
+    - **C7's switch is a second macro**, `RCPU_PM_C7_PIN` (1 `pmKextRegister`, 2 `pmCPUControl`, 3 `setPop`), read
+      only in `src/pm/PmAdapter.cpp` next to item 16's. It builds a constant copy of the pins in which that one
+      expected digest has the low bit of its first byte flipped (`pinWithFlippedDigest`, `KernelShape.h`). The real
+      pins (`KernelPins25G241.h`, `kPmGatePins25G241`) are never changed. A C7 build registers in every other respect,
+      and a `static_assert` forbids combining it with `RCPU_PM_DRYRUN`. Checked on the bench: each C7 binary holds
+      exactly that one flipped byte, and H5 covers the outcome (no PM call for the first two, one callbacks-only call
+      for `setPop`).
+    - **The build mark is on `CFBundleShortVersionString`** of the PM PlugIn only (0.1.0-c0, 0.1.0-c7-<name>).
+      `CFBundleVersion` stays 0.1.0, because the kernel parses it as a kext version (digits, dots and a d/a/b/fc
+      stage) and rejects the kext otherwise. `kextstat` and `kmutil showloaded` print `CFBundleVersion`, so they don't
+      tell the builds apart. The staged Info.plist and the sha256 do, and so does ioreg (`CStatesPhase`,
+      `CStatesReason`). The bundle IDs are unchanged.
+    - The other two binaries are built from the same sources in every variant and differ only in their LC_UUID (the
+      object paths differ).
+30. **The C2 target, from bridge 0008** (2026-12-12, Linux on the bench; ownback/Ryzentosh#14).
+    - Linux idles at 36.3 W median with all states and 40.4 W with C1 only: a 4.1 W saving. Residency: C3 98.9%,
+      C2 0.78%, C1 0.03%.
+    - Linux sits about 12 W above macOS's 28.3 W in absolute terms, because of other load and amd-pstate-epp. So
+      C2's "within 2 W of Linux's all-states number" is read as a saving: **B1's saving against C1 only must be at
+      least 2.1 W** (Linux's 4.1 W less 2 W). The existing "at least 3 W below 28.3 W" stays the binding bar.
+    - The C3 ≥ 50% bar is consistent with Linux's 98.9%.
+
+Models: implementer claude-opus-5-5 (round C).

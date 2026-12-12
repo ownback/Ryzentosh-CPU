@@ -2,6 +2,36 @@
 
 Measured facts that shape later work. Newest first.
 
+## F-0005: Linux's idle states on the bench save 4.1 W; the C-state MSRs, raw (2026-12-12)
+
+**Question (ADR-0002 O3, O4):** how much do the deep idle states save on Linux on the same machine, and what do
+C001_0296 and C001_0294 hold?
+
+**Source:** bridge 0008's outbox (Linux on the bench, 2026-12-12), relayed in ownback/Ryzentosh#14. Not re-measured
+here.
+
+**O3, answered:**
+
+| Linux idle | Package W (median) | Residency |
+|---|---|---|
+| All states | 36.3 | C3 98.9%, C2 0.78%, C1 0.03% |
+| C1 only | 40.4 | n/a |
+
+- The deep states save **4.1 W** on Linux.
+- Linux's absolute figure is about 12 W above macOS's 28.3 W hlt idle (F-0004), because of other load and
+  amd-pstate-epp. So it can't be compared with macOS directly. ADR-0002 §12 item 30 reads C2's "within 2 W of
+  Linux" as a saving instead: B1 must save at least 2.1 W against C1 only. "At least 3 W below 28.3 W" stays the
+  binding bar.
+- Linux spends nearly all idle time in C3, which is consistent with C2's C3 ≥ 50% bar.
+
+**O4, raw values only** (the same on all 24 CPUs):
+- C001_0296 = 0x0000000000484848
+- C001_0294 = 0x4f45047f00212192
+
+**Decode pending.** The field layout needs the public AMD PPR for family 19h model 61h, cited by document number and
+section, and that wasn't to hand for this note. B1 doesn't depend on it: it enters the states as `_CST` describes
+them (ADR-0002 §3.7).
+
 ## F-0004: macOS "before" numbers for track B: idle 28 W, vector load about 105–112 W at about 4.8 GHz (2026-12-07)
 
 **Question (PHASE2-PLAN B0):** what does the package draw at idle and under a heavy vector load on the current EFI
