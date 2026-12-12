@@ -69,6 +69,15 @@ constexpr bool pinWellFormed(const ShapePin &pin) {
 	return true;
 }
 
+// A copy of pin with the first digest byte's low bit flipped, everything else equal: it never matches the code the
+// pin was made from. Only the C7 fail-closed test builds use it (ADR-0002 §8 C7, §12 item 29); the real pins are
+// never changed.
+constexpr ShapePin pinWithFlippedDigest(const ShapePin &pin) {
+	ShapePin p = pin;
+	p.sha256[0] = static_cast<uint8_t>(p.sha256[0] ^ 0x01u);
+	return p;
+}
+
 // Reads exactly pin.length bytes of code, streamed into the hash a byte at a time (no copy of the function).
 bool shapeMatches(const uint8_t *code, const ShapePin &pin);
 

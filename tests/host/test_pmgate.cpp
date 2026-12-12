@@ -951,6 +951,43 @@ TEST(pmgate_refuse_shape_initcomplete) {
 	expectRefusal(refusedWith(), PmGateReason::ShapeInitComplete);
 }
 
+// C7's three fail-closed builds (§8 C7, §12 item 29): the code is the kernel's, one expected digest is flipped.
+TEST(pmgate_c7_flipped_digest) {
+	reset();
+	const ShapePin flipped = pinWithFlippedDigest(fake.pinRegister);
+	CHECK(pinWellFormed(flipped));
+	CHECK(flipped.sha256[0] != fake.pinRegister.sha256[0]);
+	CHECK(std::memcmp(flipped.sha256 + 1, fake.pinRegister.sha256 + 1, sizeof flipped.sha256 - 1) == 0);
+	CHECK(flipped.length == fake.pinRegister.length && flipped.masks == fake.pinRegister.masks);
+	CHECK(flipped.maskCount == fake.pinRegister.maskCount && flipped.name == fake.pinRegister.name);
+	CHECK(pinWithFlippedDigest(flipped).sha256[0] == fake.pinRegister.sha256[0]);
+
+	// c7-pmkextregister: refused before any PM call.
+	reset();
+	const ShapePin c7Register = pinWithFlippedDigest(fake.pinRegister);
+	fake.pins.pmKextRegister = &c7Register;
+	expectRefusal(refusedWith(), PmGateReason::ShapePmKextRegister);
+	CHECK_EQ(fake.hookCount[HRegisterCallbacks], 0u);
+	CHECK(checkOf(PmGateCheck::ShapePmKextRegister) == PmCheckResult::Failed);
+
+	// c7-pmcpucontrol: refused before any PM call.
+	reset();
+	const ShapePin c7Control = pinWithFlippedDigest(fake.pinControl);
+	fake.pins.pmCPUControl = &c7Control;
+	expectRefusal(refusedWith(), PmGateReason::ShapePmCPUControl);
+	CHECK_EQ(fake.hookCount[HRegisterCallbacks], 0u);
+	CHECK(checkOf(PmGateCheck::ShapePmCPUControl) == PmCheckResult::Failed);
+
+	// c7-setpop: refused after the callbacks-only call, before GetLCPU.
+	reset();
+	const ShapePin c7SetPop = pinWithFlippedDigest(fake.pinSetPop);
+	fake.pins.setPop = &c7SetPop;
+	expectRefusal(refusedWith(), PmGateReason::ShapeSetPop);
+	CHECK_EQ(fake.hookCount[HRegisterCallbacks], 1u);
+	CHECK_EQ(fake.hookCount[HGetLcpu], 0u);
+	CHECK(checkOf(PmGateCheck::ShapeSetPop) == PmCheckResult::Failed);
+}
+
 TEST(pmgate_refuse_initcomplete_targets) {
 	reset();
 	putDisp(fake.codeInit, kMasksInit[0], kAddrInitComplete, kDispatchAddr + 8);   // reads something else
