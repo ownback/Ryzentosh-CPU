@@ -1,6 +1,7 @@
 # ADR-0002: B1, CPU idle states through `pmKextRegister`
 
-- Status: **Proposed; revision 3 (2026-12-08), re-checked by Fable: approve with nits, applied (§11).**
+- Status: **Proposed; revision 3 (2026-12-08), re-checked by Fable: approve with nits, applied (§11). Revisions 4 and 5
+  (2026-12-12) follow the bench runs (§11, §12 items 35 and 36).**
   - The Orchestrator merged it in CPU#9 (689f28e) and the implementation started (CPU#10). §12 records the
     decisions taken while implementing.
   - The kernel side is settled from the 25G241 kernel and KDK.
@@ -1004,7 +1005,7 @@ Added 2026-12-12 (CPU#10 review fix round; the Fable code review at 6c62596, app
     - With state 0 of type 1, `selectState(…, maxType 2)` can only return a state of type ≤ 2, so the BM_STS
       re-choice never enters a type-3 state. The hot path is unchanged.
     - `DropReport` counts it (`haltC1Inserted`, `droppedForC1`). The bench's tables already start with its MWAIT C1,
-      so nothing changes there.
+      so nothing changes there (revision 5 enters that C1 by HLT, item 36).
     - Tests: H1 (`c1_*` in `test_cst.cpp`: no C1, C1 dropped by the parser, full table, empty table, a later HALT
       C1); H2 (`idle_bm_rerun_never_type3`); H5 (`pmgate_c1_inserted_when_cst_has_none`,
       `pmgate_c1_inserted_when_c1_dropped`).

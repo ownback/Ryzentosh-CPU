@@ -51,8 +51,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   board kept the package about 5 W above plain `hlt` idle (the owner's decision after the second bench run; ADR-0002
   revision 5). The deeper states are unchanged. A test build with the same behaviour idled at the `hlt` level (28.4 W
   against 28.2 W, C3 77% of idle time): no saving on this board, but no cost. The idle hook's per-entry choice is now one tested model
-  function, and a state skipped twice in one entry is counted once. The test-only `c1halt` build is removed. 7 new
-  host tests (212 in all).
+  function, and a state skipped twice in one entry is counted once. The test-only `c1halt` build is removed. 6 new
+  host tests and one split in two (212 in all).
 - Two bench tools for B1's checks, both user space (`make pcheck`): `tools/pcheck/timerlat` (timer lateness p50/p99/max
   at 1, 2, 5 and 10 ms, for C8) and `tools/pcheck/wakeload` (wake-heavy throughput, 1 ms timer loops on 24 threads,
   run next to `b0-measure.sh`, for C10).
