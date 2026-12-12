@@ -2,6 +2,36 @@
 
 Measured facts that shape later work. Newest first.
 
+## F-0005: Linux's idle states on the bench save 4.1 W; the C-state MSRs, raw (2026-12-12)
+
+**Question (ADR-0002 O3, O4):** how much do the deep idle states save on Linux on the same machine, and what do
+C001_0296 and C001_0294 hold?
+
+**Source:** bridge 0008's outbox (Linux on the bench, 2026-12-12), relayed in ownback/Ryzentosh#14; every figure
+below was compared with that issue thread. Not re-measured here.
+
+**O3, answered:**
+
+| Linux idle | Package W (median) | Residency |
+|---|---|---|
+| All states | 36.3 | C3 98.9%, C2 0.78%, C1 0.03% |
+| C1 only | 40.4 | C1 99.7% |
+
+- The deep states save **4.1 W** on Linux.
+- Linux's absolute figure is about 12 W above macOS's 28.3 W hlt idle (F-0004), because of other load and
+  amd-pstate-epp. So it can't be compared with macOS directly. ADR-0002 §12 item 30 reads C2's "within 2 W of
+  Linux" as a saving instead: B1 must save at least 2.1 W against C1 only. "At least 3 W below 28.3 W" stays the
+  binding bar.
+- Linux spends nearly all idle time in C3, which is consistent with C2's C3 ≥ 50% bar.
+
+**O4, raw values only** (the same on all 24 CPUs):
+- C001_0296 = 0x0000000000484848
+- C001_0294 = 0x4f45047f00212192
+
+**Decode pending.** The field layout needs the public AMD PPR for family 19h model 61h, cited by document number and
+section, and that wasn't to hand for this note. B1 doesn't depend on it: it enters the states as `_CST` describes
+them (ADR-0002 §3.7).
+
 ## F-0004: macOS "before" numbers for track B: idle 28 W, vector load about 105–112 W at about 4.8 GHz (2026-12-07)
 
 **Question (PHASE2-PLAN B0):** what does the package draw at idle and under a heavy vector load on the current EFI
@@ -53,7 +83,8 @@ Dell's gitignored `temp/`):
 - **XCPM is off on this machine.**
   - `machdep.xcpm.mode` = 0.
   - `xcpm_bootstrap` sets `xcpm_mode = 0` for a CPU family/model it doesn't know. AMD_Vanilla forces
-    `CPUFAMILY_INTEL_PENRYN`.
+    `CPUFAMILY_INTEL_PENRYN`. (2026-12-12: the patch meant to do that, U14 in the B1 note, probably doesn't apply on
+    25G241, because its `Base` has a trailing space. `machdep.xcpm.mode` = 0 is measured independently.)
   - XCPM's own dispatch table (`xcpm_register_dispatch_table`, which writes `pmDispatch`) is therefore expected to stay
     unregistered. **To confirm before anything calls `pmKextRegister`:** read `pmDispatch` through its symbol and
     refuse if it is non-NULL.
@@ -93,6 +124,22 @@ Dell's gitignored `temp/`):
   0xF0, but the repo defines none of the three idle macros. The investigators' wording, "bit 30, not 25" and "idles
   by reading 0xF2", goes further than the code: bit 25 is written too, and the 0xF2 path is one of three variants,
   none enabled in the checked-in build. The table row now says what the code does.
+- **Update (2026-12-12, B1 RE note [re/B1-pm-interfaces.md](re/B1-pm-interfaces.md)).** Confidence is the note's.
+  - **Kernel identity (high):** the KDK kernel's LC_UUID is `1291D44A-C0CD-3AC7-A9E4-CA2749B33959`, the same in its
+    dSYM. It is also the bench's running `kern.uuid`, read in full on 2026-12-12 (earlier records had the prefix only).
+    It is `kPinnedKernelUuid` in `src/model/KernelPins25G241.h`.
+  - **`__DATA,__common` (high):** vmaddr 0xffffff8000c9e000, size 0x1bcda0, file-backed (S_REGULAR).
+    - `_pmDispatch` 0xffffff8000e01ba8 (section +0x163ba8, 8-aligned, `pmDispatch_t *`).
+    - `_pmInitDone` 0xffffff8000e01bb0 (+0x163bb0, `uint32_t`).
+    - Both are 0 in the file. `pmCPUControl`'s only RIP-relative load, and `pmInitComplete`'s first one, resolve to
+      `_pmDispatch`; `pmInitComplete`'s last store is `_pmInitDone`.
+  - **The PM interface (high):** the setters and `getMaxIntDelay` are callable as soon as `pmKextRegister` stores the
+    table, before `initComplete`, and concurrently (a CPU at IF=0 replaying early limits, an IOService thread at IF=1).
+    Values are 32-bit ns, zero-extended; 0xFFFFFFFF means none. `MachineIdle` must return with IF=0. A NULL callbacks
+    pointer panics (with the version-mismatch message).
+  - **OpenCore overlap (high for the KDK, medium for the KC):** no applicable AMD_Vanilla patch or kernel quirk lands
+    in any of the five pinned extents, `machine_idle`, `_cpu_number`, `_mach_absolute_time` or
+    `__rtc_nanotime_read`. Not established: the KC layout, the runtime values (C0 measures them).
 
 **Clean-room boundary (written before any study of non-copyable code):**
 - Apple binaries (kernel, KDK kexts, frameworks): interface facts only (exported symbols, struct offsets, short

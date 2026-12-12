@@ -11,5 +11,7 @@ int main() {
 		std::printf("%s %s\n", check::failures == before ? "ok  " : "FAIL", r.names[i]);
 	}
 	std::printf("%d tests, %d checks passed, %d failed\n", r.count, check::passes, check::failures);
-	return check::failures == 0 ? 0 : 1;
+	if (r.dropped > 0)
+		std::printf("FAIL: %d tests not registered (raise check::Registry::kMax)\n", r.dropped);
+	return check::failures == 0 && r.dropped == 0 ? 0 : 1;
 }

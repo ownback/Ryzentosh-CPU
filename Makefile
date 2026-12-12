@@ -1,17 +1,58 @@
 # SPDX-License-Identifier: MIT
 # RyzentoshCPU build. `make test` runs anywhere with a C++17 compiler (host unit tests of the pure model code).
 # Everything else needs macOS with the Command Line Tools (kernel headers) and, for `symbols`, the pinned KDK.
-# Nothing here loads a kext or writes outside build/.
+# Nothing here loads a kext or writes outside build/, except `pins`, which rewrites src/model/KernelPins25G241.h.
+# `pins` regenerates the build check's shape pins and PM layout facts from the pinned KDK kernel and its DWARF
+# (tools/kshape/gen_pins.py, needs llvm-objdump, llvm-dwarfdump and llvm-nm); `shapes-check` regenerates them into
+# build/ and diffs against the committed header. SHAPES_KERNEL and SHAPES_DWARF override the KDK paths. Neither is
+# part of `make test` or CI.
 
 CXX      ?= clang++
 BUILD    := build
 VERSION  := 0.1.0
 
+# The PM PlugIn's test-only builds (ADR-0002 §8 C0 and C7, §12 items 16 and 29). VARIANT=<name> builds into
+# build/<name>/ with that variant's PM_DEFS and a "-<name>" suffix on the PM PlugIn's CFBundleShortVersionString,
+# and makes `audit` check that build (C0 mode for c0). Every target honours it, so `make VARIANT=c0 audit kclink`
+# checks the C0 bundle without rebuilding it as another variant. `make c0` / `make c7-<name>` build and audit one.
+# c0: the dry run (RCPU_PM_DRYRUN). c7-*: one expected shape digest flipped (RCPU_PM_C7_PIN), so that check fails.
+VARIANTS := c0 c7-pmkextregister c7-pmcpucontrol c7-setpop
+VARIANT_DEFS_c0                := -DRCPU_PM_DRYRUN=1
+VARIANT_DEFS_c7-pmkextregister := -DRCPU_PM_C7_PIN=1
+VARIANT_DEFS_c7-pmcpucontrol   := -DRCPU_PM_C7_PIN=2
+VARIANT_DEFS_c7-setpop         := -DRCPU_PM_C7_PIN=3
+VARIANT  ?=
+PM_SUFFIX :=
+AUDIT_FLAGS :=
+ifneq ($(VARIANT),)
+ifeq ($(filter $(VARIANT),$(VARIANTS)),)
+$(error VARIANT=$(VARIANT) is not one of: $(VARIANTS))
+endif
+ifeq ($(origin PM_DEFS),command line)
+$(error VARIANT sets PM_DEFS; don't pass both)
+endif
+BUILD     := $(BUILD)/$(VARIANT)
+PM_DEFS   := $(VARIANT_DEFS_$(VARIANT))
+PM_SUFFIX := -$(VARIANT)
+ifeq ($(VARIANT),c0)
+AUDIT_FLAGS := --c0
+endif
+endif
+
 MODEL_SRCS := $(wildcard src/model/*.cpp)
 MODEL_HDRS := $(wildcard src/model/*.h)
 KEXT_SRCS  := src/kext/RyzentoshCPU.cpp src/kext/SensorKeys.cpp
 MCE_SRCS   := src/mceblock/RyzentoshCPUMCEBlock.cpp
-KEXT_HDRS  := $(wildcard src/kext/*.h) $(wildcard src/mceblock/*.h) $(wildcard third_party/VirtualSMCSDK/*) \
+PM_SRCS    := $(wildcard src/pm/*.cpp)
+# The model code the sensor kext links: decoders, the power meter, the refresh policy and the SMC encoding; nothing
+# of B1.
+KEXT_MODEL := src/model/CpuIdentity.cpp src/model/ZenThermal.cpp src/model/PackagePower.cpp \
+              src/model/RefreshPolicy.cpp src/model/SmcEncoding.cpp
+# The model code the PM PlugIn links (ADR-0002 §5.2-§5.3): the gate and what it calls, nothing of the sensors.
+PM_MODEL   := src/model/PmGate.cpp src/model/CStateTable.cpp src/model/CpuJoin.cpp src/model/Fadt.cpp \
+              src/model/KernelShape.cpp src/model/Sha256.cpp
+KEXT_HDRS  := $(wildcard src/kext/*.h) $(wildcard src/mceblock/*.h) $(wildcard src/pm/*.h) \
+              $(wildcard third_party/VirtualSMCSDK/*) \
               $(wildcard third_party/Lilu/Headers/*)
 TESTS      := $(wildcard tests/host/*.cpp)
 TEST_HDRS  := $(wildcard tests/host/*.h)
@@ -20,7 +61,7 @@ WARN   := -Wall -Wextra -Werror -Wshadow
 STRICT := $(WARN) -Wconversion -Wsign-conversion -fno-exceptions -fno-rtti -Wframe-larger-than=1024
 STD    := -std=gnu++17
 
-.PHONY: all test kext symbols kclink analyze pcheck package clean
+.PHONY: all test kext symbols kclink analyze pcheck package clean pins shapes-check audit $(VARIANTS)
 all: test kext
 
 $(BUILD):
@@ -46,13 +87,26 @@ TP_FLAGS := --system-header-prefix=Headers/ --system-header-prefix=VirtualSMCSDK
 
 KEXT     := $(BUILD)/RyzentoshCPU.kext
 PLUGIN   := $(KEXT)/Contents/PlugIns/RyzentoshCPUMCEBlock.kext
-# The sensor service: model code, the kext sources, VirtualSMC. The MCE block PlugIn: its own class plus the CPU
-# identity decoder, kernel KPIs only.
-KOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(MODEL_SRCS) $(KEXT_SRCS)) $(BUILD)/kobj/kmod_cpu.o
+PMPLUGIN := $(KEXT)/Contents/PlugIns/RyzentoshCPUPM.kext
+# The sensor service: its model code, the kext sources, VirtualSMC. The MCE block PlugIn: its own class plus the CPU
+# identity decoder, kernel KPIs only. The PM PlugIn (B1): its sources and the gate's model code, kernel KPIs only.
+KOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(KEXT_MODEL) $(KEXT_SRCS)) $(BUILD)/kobj/kmod_cpu.o
 POBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(MCE_SRCS) src/model/CpuIdentity.cpp) $(BUILD)/kobj/kmod_mceblock.o
+MOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(PM_SRCS) $(PM_MODEL)) $(BUILD)/kobj/kmod_pm.o
+# Extra defines for the PM PlugIn's own sources only; VARIANT (above) sets them for the C0 and C7 builds, each into
+# its own BUILD directory (RCPU_PM_DRYRUN and RCPU_PM_C7_PIN are read only in src/pm/PmAdapter.cpp).
+PM_DEFS  ?=
 KLINK    := ZERO_AR_DATE=1 $(CXX) -arch x86_64 -Xlinker -kext -Xlinker -oso_prefix -Xlinker $(CURDIR)/ -nostdlib \
             -lkmodc++ -lkmod -lcc_kext -isysroot $(SDK)
 
+# The PM sources rebuild when PM_DEFS changes, so a C0 build can't reuse the registering objects (and vice versa).
+# The stamp is rewritten (at parse time) only when its content differs.
+PM_DEFS_STAMP := $(BUILD)/kobj/pm/pm_defs
+$(shell mkdir -p $(BUILD)/kobj/pm && { echo '$(PM_DEFS)' | cmp -s - $(PM_DEFS_STAMP) || echo '$(PM_DEFS)' > $(PM_DEFS_STAMP); })
+# Before the generic rule: make 3.81 (macOS) takes the first matching pattern.
+$(BUILD)/kobj/pm/%.o: src/pm/%.cpp $(MODEL_HDRS) $(KEXT_HDRS) Makefile $(PM_DEFS_STAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(STD) -fapple-kext $(STRICT) $(KFLAGS) $(TP_FLAGS) $(PM_DEFS) -c $< -o $@
 $(BUILD)/kobj/%.o: src/%.cpp $(MODEL_HDRS) $(KEXT_HDRS) Makefile
 	@mkdir -p $(dir $@)
 	$(CXX) $(STD) -fapple-kext $(STRICT) $(KFLAGS) $(TP_FLAGS) -c $< -o $@
@@ -62,6 +116,10 @@ $(BUILD)/kobj/kmod_cpu.o: src/kext/kmod_info.c Makefile
 $(BUILD)/kobj/kmod_mceblock.o: src/kext/kmod_info.c Makefile
 	@mkdir -p $(dir $@)
 	clang $(WARN) $(KFLAGS) -DRCPU_BUNDLE_ID=com.ryzentosh.cpu.mceblock -DRCPU_REFUSE_UNLOAD=0 -c $< -o $@
+# The PM PlugIn never unloads (ADR-0002 §7 Lifecycle): a registered table can't be withdrawn.
+$(BUILD)/kobj/kmod_pm.o: src/kext/kmod_info.c Makefile
+	@mkdir -p $(dir $@)
+	clang $(WARN) $(KFLAGS) -DRCPU_BUNDLE_ID=com.ryzentosh.cpu.pm -DRCPU_REFUSE_UNLOAD=1 -c $< -o $@
 
 # finish-binary <bundle> <name>: dSYM, strip, and the checks every shipped binary must pass.
 define finish-binary
@@ -71,37 +129,50 @@ define finish-binary
 	@! strings -a $(1)/Contents/MacOS/$(2) | grep -q '/Users/' || { echo "kext: a home path in $(2)"; exit 1; }
 endef
 
-# check-plist <plist> <bundle id>: valid, the expected bundle id, and the Makefile's VERSION (which kmod_info takes).
+# check-plist <plist> <bundle id> [suffix]: valid, the expected bundle id, and the Makefile's VERSION (which kmod_info
+# takes); CFBundleShortVersionString is VERSION plus the suffix. CFBundleVersion never carries one: xnu's kext version
+# grammar (OSKextParseVersionString: numbers, dots, an optional d/a/b/fc stage) has no '-' (ADR-0002 §12 item 29).
 define check-plist
 	plutil -lint -s $(1)
-	@for k in CFBundleShortVersionString CFBundleVersion OSBundleCompatibleVersion; do \
+	@for k in CFBundleVersion OSBundleCompatibleVersion; do \
 	  v=$$(/usr/libexec/PlistBuddy -c "Print :$$k" $(1)); \
 	  [ "$$v" = "$(VERSION)" ] || { echo "kext: $(1) $$k is $$v, Makefile VERSION is $(VERSION)"; exit 1; }; \
 	done
+	@v=$$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" $(1)); \
+	  [ "$$v" = "$(VERSION)$(3)" ] || { echo "kext: $(1) CFBundleShortVersionString is $$v, want $(VERSION)$(3)"; exit 1; }
 	@[ "$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' $(1))" = "$(2)" ] || { echo "kext: $(1) bundle id"; exit 1; }
 endef
 
 kext: $(KEXT)
-$(KEXT): $(KOBJS) $(POBJS) src/kext/Info.plist src/mceblock/Info.plist
-	@rm -rf $@ && mkdir -p $@/Contents/MacOS $(PLUGIN)/Contents/MacOS
+$(KEXT): $(KOBJS) $(POBJS) $(MOBJS) src/kext/Info.plist src/mceblock/Info.plist src/pm/Info.plist
+	@rm -rf $@ && mkdir -p $@/Contents/MacOS $(PLUGIN)/Contents/MacOS $(PMPLUGIN)/Contents/MacOS
 	$(KLINK) $(KOBJS) -o $@/Contents/MacOS/RyzentoshCPU
 	$(KLINK) $(POBJS) -o $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock
+	$(KLINK) $(MOBJS) -o $(PMPLUGIN)/Contents/MacOS/RyzentoshCPUPM
 	@# The IOKit classes' metaclass constructors are static initializers by design (libkmodc++ runs them); the model
 	@# code must have none.
-	@! nm $(filter $(BUILD)/kobj/model/%,$(KOBJS)) | grep -E '__GLOBAL__sub_I|__cxx_global' || { echo "kext: static initializer in model code"; exit 1; }
-	@# The PlugIn must not depend on VirtualSMC or Lilu: it works without them (ADR-0001 §5).
+	@! nm $(sort $(filter $(BUILD)/kobj/model/%,$(KOBJS) $(POBJS) $(MOBJS))) | grep -E '__GLOBAL__sub_I|__cxx_global' || { echo "kext: static initializer in model code"; exit 1; }
+	@# The PM PlugIn's own code has none either: its globals are constant-initialized (the hot path reads them).
+	@! nm $(filter $(BUILD)/kobj/pm/Pm%,$(MOBJS)) | grep -E '__GLOBAL__sub_I|__cxx_global' || { echo "kext: static initializer in the PM PlugIn"; exit 1; }
+	@# The PlugIns must not depend on VirtualSMC or Lilu: they work without them (ADR-0001 §5, ADR-0002 §5.1).
 	@! nm -u $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock | grep -iE 'vsmc|virtualsmc|lilu' || { echo "kext: the MCE block imports VirtualSMC/Lilu"; exit 1; }
+	@! nm -u $(PMPLUGIN)/Contents/MacOS/RyzentoshCPUPM | grep -iE 'vsmc|virtualsmc|lilu' || { echo "kext: the PM PlugIn imports VirtualSMC/Lilu"; exit 1; }
 	@# kmod_info names: each binary carries its own bundle id, never the unexpanded macro name.
 	@strings -a $@/Contents/MacOS/RyzentoshCPU | grep -qx 'com.ryzentosh.cpu' || { echo "kext: kmod name of RyzentoshCPU"; exit 1; }
 	@strings -a $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock | grep -qx 'com.ryzentosh.cpu.mceblock' || { echo "kext: kmod name of the PlugIn"; exit 1; }
-	@! strings -a $@/Contents/MacOS/RyzentoshCPU $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock | grep -q RCPU_BUNDLE_ID || { echo "kext: unexpanded kmod name"; exit 1; }
+	@strings -a $(PMPLUGIN)/Contents/MacOS/RyzentoshCPUPM | grep -qx 'com.ryzentosh.cpu.pm' || { echo "kext: kmod name of the PM PlugIn"; exit 1; }
+	@! strings -a $@/Contents/MacOS/RyzentoshCPU $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock $(PMPLUGIN)/Contents/MacOS/RyzentoshCPUPM | grep -q RCPU_BUNDLE_ID || { echo "kext: unexpanded kmod name"; exit 1; }
 	$(call finish-binary,$@,RyzentoshCPU)
 	$(call finish-binary,$(PLUGIN),RyzentoshCPUMCEBlock)
+	$(call finish-binary,$(PMPLUGIN),RyzentoshCPUPM)
 	cp src/kext/Info.plist $@/Contents/Info.plist
 	cp src/mceblock/Info.plist $(PLUGIN)/Contents/Info.plist
+	cp src/pm/Info.plist $(PMPLUGIN)/Contents/Info.plist
+	$(if $(PM_SUFFIX),/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(VERSION)$(PM_SUFFIX)" $(PMPLUGIN)/Contents/Info.plist)
 	$(call check-plist,$@/Contents/Info.plist,com.ryzentosh.cpu)
 	$(call check-plist,$(PLUGIN)/Contents/Info.plist,com.ryzentosh.cpu.mceblock)
-	@echo "kext: $@ with PlugIns/RyzentoshCPUMCEBlock.kext (not signed; OpenCore injection doesn't need a signature)"
+	$(call check-plist,$(PMPLUGIN)/Contents/Info.plist,com.ryzentosh.cpu.pm,$(PM_SUFFIX))
+	@echo "kext: $@ with PlugIns/RyzentoshCPUMCEBlock.kext and PlugIns/RyzentoshCPUPM.kext (not signed; OpenCore injection doesn't need a signature)"
 
 # Every undefined symbol is exported by a library the Info.plist declares: Apple's from the pinned KDK, Lilu's and
 # VirtualSMC's from the pinned release binaries (tools/kext/fetch-deps.sh, sha256-checked).
@@ -110,21 +181,47 @@ symbols: $(KEXT)
 	tools/kext/fetch-deps.sh $(BUILD)/deps
 	tools/kext/check_symbols.sh $(KEXT) "$(KDK)" $(BUILD)/deps
 	tools/kext/check_symbols.sh $(PLUGIN) "$(KDK)" $(BUILD)/deps
+	tools/kext/check_symbols.sh $(PMPLUGIN) "$(KDK)" $(BUILD)/deps
 
-# OpenCore's own linker on a copy of the boot KC: Lilu, VirtualSMC, RyzentoshCPU and the PlugIn; then the PlugIn alone
-# (local only).
+# The build check's pins (ADR-0002 §5.3): from the KDK kernel's code and DWARF; offsets, lengths, digests and layout
+# numbers only. The same input gives byte-identical output.
+PYTHON        ?= python3
+SHAPES_KERNEL ?= $(KDK)/System/Library/Kernels/kernel
+SHAPES_DWARF  ?= $(SHAPES_KERNEL).dSYM/Contents/Resources/DWARF/kernel
+PINS_HDR      := src/model/KernelPins25G241.h
+GEN_PINS       = $(PYTHON) -I tools/kshape/gen_pins.py --kernel "$(SHAPES_KERNEL)" --dwarf "$(SHAPES_DWARF)"
+pins:
+	$(GEN_PINS) --out $(PINS_HDR)
+shapes-check: | $(BUILD)
+	$(GEN_PINS) --out $(BUILD)/KernelPins25G241.h
+	diff -u $(PINS_HDR) $(BUILD)/KernelPins25G241.h
+	@echo "shapes-check: $(PINS_HDR) matches the kernel"
+
+# H7 (ADR-0002 §8, §12 item 28): MachineIdle calls only cpu_number and mach_absolute_time, the setters and getters
+# nothing, none touches a lock, allocator, stack protector or mem*; for c0 also exactly one pmKextRegister call site
+# and no full-registration hook.
+audit: $(KEXT)
+	tools/kext/audit.sh $(KEXT) $(AUDIT_FLAGS)
+
+# The test-only builds: build/<name>/RyzentoshCPU.kext, audited. Check one further with `make VARIANT=<name> kclink`.
+$(VARIANTS):
+	$(MAKE) VARIANT=$@ kext audit
+
+# OpenCore's own linker on a copy of the boot KC: Lilu, VirtualSMC, RyzentoshCPU and both PlugIns; then each PlugIn
+# alone (local only).
 kclink: $(KEXT)
 	tools/kext/fetch-deps.sh $(BUILD)/deps
 	tools/kext/kclink.sh $(KEXT) $(BUILD)/deps
 
 # The bench check tools (tools/pcheck/, user space, x86_64): built here so CI catches a break before a bench run.
 CC ?= clang
-PCHECK_BINS := $(BUILD)/pcheck/smckey $(BUILD)/pcheck/cpufreq $(BUILD)/pcheck/vecload $(BUILD)/pcheck/cpuidump
+PCHECK_BINS := $(BUILD)/pcheck/smckey $(BUILD)/pcheck/cpufreq $(BUILD)/pcheck/vecload $(BUILD)/pcheck/cpuidump \
+               $(BUILD)/pcheck/timerlat $(BUILD)/pcheck/wakeload
 pcheck: $(PCHECK_BINS)
 $(BUILD)/pcheck/smckey: tools/pcheck/smckey.c
 	@mkdir -p $(@D)
 	$(CC) -arch x86_64 -O1 $(WARN) -o $@ $< -framework IOKit -framework CoreFoundation
-$(BUILD)/pcheck/cpufreq $(BUILD)/pcheck/vecload $(BUILD)/pcheck/cpuidump: $(BUILD)/pcheck/%: tools/pcheck/%.c
+$(BUILD)/pcheck/cpufreq $(BUILD)/pcheck/vecload $(BUILD)/pcheck/cpuidump $(BUILD)/pcheck/timerlat $(BUILD)/pcheck/wakeload: $(BUILD)/pcheck/%: tools/pcheck/%.c
 	@mkdir -p $(@D)
 	$(CC) -arch x86_64 -O2 $(WARN) -o $@ $<
 
@@ -132,8 +229,8 @@ analyze:
 	for f in $(MODEL_SRCS); do \
 	  $(CXX) $(STD) --analyze -Xclang -analyzer-werror -Xclang -analyzer-output=text $$f -o /dev/null || exit 1; \
 	done
-	for f in $(KEXT_SRCS) $(MCE_SRCS); do \
-	  $(CXX) $(STD) -fapple-kext $(KFLAGS) $(TP_FLAGS) --analyze -Xclang -analyzer-werror -Xclang -analyzer-output=text $$f -o /dev/null || exit 1; \
+	for f in $(KEXT_SRCS) $(MCE_SRCS) $(PM_SRCS); do \
+	  $(CXX) $(STD) -fapple-kext $(KFLAGS) $(TP_FLAGS) $(PM_DEFS) --analyze -Xclang -analyzer-werror -Xclang -analyzer-output=text $$f -o /dev/null || exit 1; \
 	done
 
 PKG_TIME := $(shell TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M.%S 2>/dev/null || echo 202601010000.00)
@@ -148,7 +245,8 @@ package: $(KEXT)
 	@# Reproducible: fixed modes, every mtime = the commit time (UTC), entries in sorted order, no extra attributes.
 	cd $(BUILD)/pkg && find . -type d -exec chmod 755 {} + && find . -type f -exec chmod 644 {} + && \
 	  chmod 755 RyzentoshCPU.kext/Contents/MacOS/RyzentoshCPU \
-	    RyzentoshCPU.kext/Contents/PlugIns/RyzentoshCPUMCEBlock.kext/Contents/MacOS/RyzentoshCPUMCEBlock && \
+	    RyzentoshCPU.kext/Contents/PlugIns/RyzentoshCPUMCEBlock.kext/Contents/MacOS/RyzentoshCPUMCEBlock \
+	    RyzentoshCPU.kext/Contents/PlugIns/RyzentoshCPUPM.kext/Contents/MacOS/RyzentoshCPUPM && \
 	  find . -exec env TZ=UTC touch -h -t $(PKG_TIME) {} + && \
 	  find . -mindepth 1 | LC_ALL=C sort | TZ=UTC zip -qX -D ../RyzentoshCPU-$(VERSION).zip -@
 	cd $(BUILD) && shasum -a 256 RyzentoshCPU-$(VERSION).zip | tee RyzentoshCPU-$(VERSION).zip.sha256

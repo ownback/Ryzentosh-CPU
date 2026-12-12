@@ -19,6 +19,8 @@ for id in $libs; do
     com.apple.kpi.mach) f="$EXT/System.kext/PlugIns/Mach.kext/Mach";;
     com.apple.kpi.bsd) f="$EXT/System.kext/PlugIns/BSDKernel.kext/BSDKernel";;
     com.apple.kpi.unsupported) f="$EXT/System.kext/PlugIns/Unsupported.kext/Unsupported";;
+    com.apple.kpi.private) f="$EXT/System.kext/PlugIns/Private.kext/Private";;
+    com.apple.iokit.IOACPIFamily) f="$EXT/IOACPIFamily.kext/Contents/MacOS/IOACPIFamily";;
     com.apple.iokit.IOPCIFamily) f="$EXT/IOPCIFamily.kext/Contents/MacOS/IOPCIFamily";;
     as.vit9696.Lilu) f="$DEPS/Lilu/Lilu.kext/Contents/MacOS/Lilu";;
     as.vit9696.VirtualSMC) f="$DEPS/VirtualSMC/Kexts/VirtualSMC.kext/Contents/MacOS/VirtualSMC";;

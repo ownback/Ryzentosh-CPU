@@ -3,7 +3,61 @@
 Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: research → alpha → beta → stable.
 
 ## [Unreleased]
-### Documentation (phase 2 design, no code yet)
+### Added (phase 2: B1 idle states, in progress; not in any release yet)
+- The host-tested core of B1 (ADR-0002):
+  - a reader for the firmware's `_CST` idle-state list that keeps only the states this CPU can enter (no ARAT: C1
+    only; MWAIT unusable: C1 by HLT);
+  - a FADT reader for the bus-master check of C3, which refuses firmware that expects an SMI handshake (CST_CNT);
+  - the choice of idle state on each idle entry, from the time to the next timer, the drivers' latency limits and a
+    small per-CPU predictor of early wake-ups.
+  - 49 new host tests (86 in all).
+- The fail-closed build check for B1: the five kernel functions B1 relies on are matched against SHA-256 digests of
+  their shapes (relocatable fields masked), generated from the 25G241 KDK kernel by `tools/kshape/gen_pins.py`. The
+  repository holds digests and offsets only, no Apple code. `make shapes-check` re-derives them. The same helper
+  checks the section bounds for ADR-0004.
+- The kernel's PM table layouts, checked at compile time against the KDK's debug information, and the join of the
+  CPUs to the firmware's processor devices by `_UID`. 37 new host tests (123 in all).
+- The host-tested registration gate for B1: every check of ADR-0002 §5.2–§5.3 in order over an abstract platform, so
+  that any failure leaves the kernel's `hlt` idle with exactly one stated reason; a compile-time dry-run variant for
+  the first test boot that never registers; the per-CPU idle data laid out one cache line apart; and the drivers'
+  latency limits stored as one atomic value each. A reverse-engineering note on the kernel's PM interface confirms
+  the design. 58 new host tests (181 in all).
+- The idle-state PlugIn itself, `RyzentoshCPU.kext/Contents/PlugIns/RyzentoshCPUPM.kext` (bundle
+  `com.ryzentosh.cpu.pm`, kernel interfaces only, no Lilu or VirtualSMC): it waits on its own thread for the CPU and
+  ACPI devices, runs the gate, and registers the kernel's idle hook, or refuses with one logged reason and leaves the
+  kernel's `hlt` idle. The idle hook enters C1 by MWAIT or HLT and the deeper states by the firmware's I/O ports,
+  holds back from C3 while bus masters are active, and honours the drivers' latency limits. ioreg shows the gate's
+  report and, when read, the per-CPU usage of each state; `sysctl machdep.ryzentosh.cpu.cstate` shows the totals. The
+  PM1 registers are logged once, read-only. Built and link-checked on the bench; not booted yet (the first boot is the
+  dry run). 7 new host tests (188 in all).
+- B1's test builds and build audit: `make audit` checks that the idle hook calls only `cpu_number` and
+  `mach_absolute_time`, and that the latency setters call nothing and take no lock, allocation or stack guard.
+  `make c0` builds the dry run that checks everything and registers nothing; `make c7-pmkextregister`,
+  `c7-pmcpucontrol` and `c7-setpop` build one deliberately wrong kernel check each, to prove the PlugIn fails closed.
+  Each test build is marked in the PM PlugIn's short version string (e.g. 0.1.0-c0). 1 new host test (189 in all).
+- B1 review fixes: a CPU whose firmware lists no usable C1 now gets the kernel's own HLT as its shallowest state, so
+  the idle hook never falls back to C2 or C3 when a driver's latency limit or active bus masters rule them out; the
+  idle data is published at one tested point before the kernel can reach the latency setters; a machine without CPU
+  devices is refused with the right reason; `make audit` also rejects vector registers and any `sti` not followed by
+  `hlt; cli` in the idle hook; the sensor kext links only the code it uses. 10 new host tests (199 in all).
+- `make audit` also rejects MMX, x87, AVX-512 mask and flags-restoring instructions in the idle hook, with a hand-run
+  self-test of crafted objects (`tools/kext/audit-selftest.sh`); 2 more host tests for the C1 rule (201 in all).
+- B1's predictor of early wake-ups is replaced: each CPU now keeps a small miss counter per idle state and judges
+  every state it could have entered on each wake, so one early wake-up no longer keeps a CPU out of C3 for minutes
+  (the bench's idle-power check failed on this). ioreg shows per CPU why idle entries went shallower (the timer
+  budget, a driver's latency limit, the predictor, active bus masters), and the gate report records when the worker
+  started and when registration completed. 4 new host tests (205 in all).
+- B1 enters its shallowest idle state with the kernel's own `hlt` instead of the firmware's MWAIT C1, which on this
+  board kept the package about 5 W above plain `hlt` idle (the owner's decision after the second bench run; ADR-0002
+  revision 5). The deeper states are unchanged. A test build with the same behaviour idled at the `hlt` level (28.4 W
+  against 28.2 W, C3 77% of idle time): no saving on this board, but no cost. The idle hook's per-entry choice is now one tested model
+  function, and a state skipped twice in one entry is counted once. The test-only `c1halt` build is removed. 6 new
+  host tests and one split in two (212 in all).
+- Two bench tools for B1's checks, both user space (`make pcheck`): `tools/pcheck/timerlat` (timer lateness p50/p99/max
+  at 1, 2, 5 and 10 ms, for C8) and `tools/pcheck/wakeload` (wake-heavy throughput, 1 ms timer loops on 24 threads,
+  run next to `b0-measure.sh`, for C10).
+
+### Documentation (phase 2 design)
 - ADR-0004 (proposed, revision 4, approved by the Fable review with its fixes applied): Hypervisor.framework on AMD
   SVM, a `RyzentoshCPUHV` PlugIn on Apple's `hv_set_traps`/`hv_set_callbacks` path that holds AppleHV's match category
   and, from its own `start()`, publishes `kern.hv_support` at the address Apple's exported `hv_get_support()` reads
@@ -33,6 +87,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   - New tests: gate refusals, the FADT reader, a build audit of the idle path, a dry-run candidate (C0), a panic in
     C3, audio and wake-heavy load, and numeric pass marks for idle power and residency.
   - PHASE2-PLAN's B1 bullet now matches the ADR.
+- ADR-0002 §12 records the implementation decisions (hashed shapes, two extra decode checks, the H4 device name).
 - ADR-0004 adds a speed test (T15, against Linux KVM on the same machine) and user reports from r/Ryzentosh. On AMD,
   Parallels needs AMFI off, which breaks DRM, and the native path avoids that.
 - FINDINGS F-0003 corrected: what trulyspinach's power-management kext writes (HWCR bit 30 at start, bit 25 only from
