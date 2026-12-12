@@ -401,6 +401,23 @@ TEST(idle_entry_bm_demotion) {
 	CHECK_EQ(e.c.stepDowns[2], 0u);
 }
 
+TEST(idle_entry_step_down_counted_once) {
+	// Review N1: a state stepped over in both the first choice and the BM_STS re-choice is counted once per entry. A
+	// table whose type-3 state is faster than its type-2 one: C2 (index 2) missing, so the first choice steps from C2
+	// to C3 (index 1); BM_STS is set, so the re-choice (types 1 and 2) steps from C2 again, to C1.
+	const IdleState states[3] = {{1, 1 * kUs, 2 * kUs}, {3, 10 * kUs, 20 * kUs}, {2, 20 * kUs, 40 * kUs}};
+	Entry e(states, 3);
+	FakeBm bm {true, 0};
+	uint32_t cand;
+	e.c.predictor.miss[2] = kMissStepDown;
+	CHECK_EQ(e.choose(kLimitNone, kLimitNone, bm, cand), 0u);
+	CHECK_EQ(cand, 2u);
+	CHECK_EQ(e.c.bmDemotions, 1u);
+	CHECK_EQ(e.c.stepDowns[2], 1u);
+	CHECK_EQ(e.c.stepDowns[1], 0u);
+	CHECK_EQ(e.stepDownsTotal(), 1u);
+}
+
 // ---- The predictor in a closed loop (ADR-0002 §5.5 step 5, §12 item 35) -------------------------------------------
 // Each sleep is one MachineIdle entry as PmIdle.cpp runs it: chooseIdleState (steps 3-6, BM_STS reading `bm`), "enter"
 // the state for d, then recordWake with the first candidate.

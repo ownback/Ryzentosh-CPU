@@ -610,14 +610,19 @@ TEST(c1_inserted_when_c1_dropped_by_parser) {
 }
 
 TEST(c1_kept_when_present) {
-	// The bench: MWAIT C1 at index 0, nothing changes.
+	// The bench: its C1 (FFH MWAIT hint 0) stays state 0, entered by HLT (revision 5, the owner's decision; ADR-0002
+	// §12 item 36) with its parsed latency; nothing is inserted.
 	CStateTable t;
 	DropReport d;
 	benchCst();
 	parseDropAndFix(t, d);
 	CHECK_EQ(t.count, 3u);
-	CHECK(t.states[0].method == CStateMethod::Mwait);
+	CHECK_EQ(t.states[0].acpiType, 1);
+	CHECK(t.states[0].method == CStateMethod::Halt);
+	CHECK_EQ(t.states[0].address, 0u);
 	CHECK_EQ(t.states[0].latencyUs, 1u);
+	CHECK(t.states[1].method == CStateMethod::Port && t.states[1].address == 0x414);
+	CHECK(t.states[2].method == CStateMethod::Port && t.states[2].address == 0x415);
 	CHECK_EQ(d.haltC1Inserted, 0u);
 	CHECK_EQ(d.droppedForC1, 0u);
 	// MWAIT unusable: the HALT fallback is the type-1 state 0, nothing is inserted.
@@ -716,4 +721,39 @@ TEST(c1_later_non_halt_c1_stays_after_the_inserted_one) {
 	CHECK_EQ(d.haltC1Inserted, 1u);
 	CHECK_EQ(d.duplicates, 0u);
 	CHECK_EQ(d.droppedForC1, 0u);
+}
+
+TEST(c1_mwait_state0_entered_by_halt) {
+	// Revision 5 (ADR-0002 §12 item 36): a type-1 state 0 by FFH MWAIT is entered by HLT, latency and power as parsed.
+	// MWAIT stays for deeper states, and a later HALT C1 from _CST is now its duplicate and goes.
+	fxReset();
+	addC1Ffh(0x00);                       // MWAIT C1, 1 µs
+	fxAdd(kFfh, 2, 1, 0, 0x00, 1, 2);     // FFH class 1, type 1: HALT, 2 µs
+	fxAdd(kFfh, 2, 2, 0, 0x10, 2, 18);    // MWAIT C2
+	addC3Port();
+	CpuIdleCaps caps = kBenchCaps;
+	caps.leaf5Edx = 0x111;                // C1 and C2 sub-states: both hints usable
+	CStateTable t;
+	DropReport d;
+	parseDropAndFix(t, d, caps);
+	CHECK_EQ(t.count, 3u);
+	CHECK_EQ(t.states[0].acpiType, 1);
+	CHECK(t.states[0].method == CStateMethod::Halt);
+	CHECK_EQ(t.states[0].address, 0u);
+	CHECK_EQ(t.states[0].latencyUs, 1u);
+	CHECK_EQ(t.states[1].acpiType, 2);
+	CHECK(t.states[1].method == CStateMethod::Mwait);
+	CHECK_EQ(t.states[1].address, 0x10u);
+	CHECK_EQ(t.states[2].acpiType, 3);
+	CHECK_EQ(d.duplicates, 1u);
+	CHECK_EQ(d.haltC1Inserted, 0u);
+	CHECK_EQ(d.mwaitToHalt, 0u);   // that counter stays "MWAIT unusable"
+	// A SystemIO C1 is not MWAIT: it stays a port read.
+	fxReset();
+	fxAdd(kSysIo, 8, 0, 1, 0x413, 1, 1);
+	addC3Port();
+	parseDropAndFix(t, d);
+	CHECK_EQ(t.count, 2u);
+	CHECK(t.states[0].method == CStateMethod::Port);
+	CHECK_EQ(t.states[0].address, 0x413u);
 }

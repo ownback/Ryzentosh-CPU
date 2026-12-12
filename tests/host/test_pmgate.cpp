@@ -659,7 +659,8 @@ TEST(pmgate_blocks_layout) {
 	// The shared table.
 	const PmIdleTable &t = b.tables[0];
 	CHECK_EQ(t.count, 3u);
-	CHECK(t.states[0].method == CStateMethod::Mwait && t.states[0].address == 0);
+	CHECK(t.states[0].method == CStateMethod::Halt && t.states[0].address == 0);   // revision 5: C1 by HLT
+	CHECK(t.idle[0].exitLatencyNs == 1000 && t.idle[0].residencyNs == 2000);        // as parsed
 	CHECK(t.states[1].method == CStateMethod::Port && t.states[1].address == 0x414);
 	CHECK(t.states[2].method == CStateMethod::Port && t.states[2].address == 0x415);
 	CHECK(t.idle[1].exitLatencyNs == 18000 && t.idle[1].residencyNs == 36000);
@@ -810,7 +811,8 @@ TEST(pmgate_c1_inserted_when_c1_dropped) {
 	CHECK_EQ(work.drops[nub5].haltC1Inserted, 1u);
 	CHECK_EQ(work.report.uniqueTables, 2u);
 	const PmIdleTable *bench = pmCpuHeader(arena.blocks, 0)->table;
-	CHECK(bench != nullptr && bench->states[0].method == CStateMethod::Mwait);
+	CHECK(bench != nullptr && bench->states[0].method == CStateMethod::Halt);   // the bench C1, by HLT (rev 5)
+	CHECK(bench != nullptr && bench->idle[0].exitLatencyNs == 1000);
 	CHECK_EQ(work.drops[0].haltC1Inserted, 0u);
 	// With the FADT's type-3 drop too: HALT C1 and C2.
 	reset();
