@@ -4,17 +4,23 @@
 // timerlat: timer lateness at idle, for the C-state check C8 (ADR-0002 §8). For each interval, N times: take a
 // deadline INTERVAL after now, sleep to it with mach_wait_until, and record how far past the deadline the thread
 // woke. A deep idle state shows up as a longer tail (p99, max) than C1 alone. One thread, no pinning, default QoS;
-// run it with the machine otherwise idle.
+// run it with the machine otherwise idle. On macOS a default-QoS timer gets coalescing leeway (about 40% of the
+// interval on the dev install), which hides the idle-exit latency; --rt puts the thread under the real-time
+// THREAD_TIME_CONSTRAINT_POLICY (period = constraint = the interval, 50 us of computation, preemptible), which gets
+// no leeway, so the exit latency shows directly. If the kernel refuses the policy, timerlat exits 1.
 //
-// Usage: timerlat [--csv] [-n SAMPLES] [INTERVAL_MS ...]
+// Usage: timerlat [--csv] [--rt] [-n SAMPLES] [INTERVAL_MS ...]
 //   SAMPLES defaults to 10000 (1..10000000). Intervals are whole milliseconds (1..1000), default 1 2 5 10.
 //   Default output, one line per interval:
 //     "interval_ms=<ms> n=<n> p50_us=<> p99_us=<> max_us=<> mean_us=<> early=<wakes before the deadline, counted as 0>"
+//     (with --rt each line ends in " rt=1")
 //   --csv prints the same as a header line and comma separated rows. Percentiles are nearest-rank.
 
 #include <errno.h>
 #include <limits.h>
+#include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <mach/thread_policy.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +29,7 @@
 enum { kMaxIntervals = 16, kDefaultSamples = 10000, kMaxSamples = 10000000 };
 
 static int usage(void) {
-	fprintf(stderr, "usage: timerlat [--csv] [-n SAMPLES] [INTERVAL_MS ...]\n");
+	fprintf(stderr, "usage: timerlat [--csv] [--rt] [-n SAMPLES] [INTERVAL_MS ...]\n");
 	return 2;
 }
 
@@ -35,6 +41,20 @@ static long parseNumber(const char *s, long lo, long hi) {
 	if (errno != 0 || end == s || *end != '\0' || v < lo || v > hi)
 		return -1;
 	return v;
+}
+
+// Real-time class for this thread, sized for one interval (absolute-time ticks). Computation 50 us.
+static int setRealtime(uint64_t intervalTicks, uint64_t computeTicks) {
+	thread_time_constraint_policy_data_t p;
+	p.period = (uint32_t)intervalTicks;
+	p.computation = (uint32_t)computeTicks;
+	p.constraint = (uint32_t)intervalTicks;
+	p.preemptible = 1;
+	kern_return_t kr = thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&p,
+	                                     THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+	if (kr != KERN_SUCCESS)
+		fprintf(stderr, "timerlat: thread_policy_set(THREAD_TIME_CONSTRAINT_POLICY) refused (%d)\n", (int)kr);
+	return kr == KERN_SUCCESS ? 0 : -1;
 }
 
 static int cmpU64(const void *a, const void *b) {
@@ -51,13 +71,15 @@ static uint64_t percentile(const uint64_t *sorted, long n, int pct) {
 }
 
 int main(int argc, char **argv) {
-	int csv = 0;
+	int csv = 0, rt = 0;
 	long samples = kDefaultSamples;
 	long intervals[kMaxIntervals];
 	int nIntervals = 0;
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--csv") == 0) {
 			csv = 1;
+		} else if (strcmp(argv[i], "--rt") == 0) {
+			rt = 1;
 		} else if (strcmp(argv[i], "-n") == 0) {
 			if (i + 1 >= argc || (samples = parseNumber(argv[++i], 1, kMaxSamples)) < 0)
 				return usage();
@@ -91,6 +113,10 @@ int main(int argc, char **argv) {
 		// Interval in absolute-time ticks: ns * denom / numer (ns <= 1e9, so this cannot overflow).
 		uint64_t ticks = (uint64_t)intervals[k] * 1000000ULL * tb.denom / tb.numer;
 		long early = 0;
+		if (rt && setRealtime(ticks, 50000ULL * tb.denom / tb.numer) != 0) {
+			free(lateNs);
+			return 1;
+		}
 		for (long i = 0; i < samples; i++) {
 			uint64_t deadline = mach_absolute_time() + ticks;
 			kern_return_t kr = mach_wait_until(deadline);
@@ -118,8 +144,8 @@ int main(int argc, char **argv) {
 		if (csv)
 			printf("%ld,%ld,%.1f,%.1f,%.1f,%.1f,%ld\n", intervals[k], samples, p50, p99, max, mean, early);
 		else
-			printf("interval_ms=%ld n=%ld p50_us=%.1f p99_us=%.1f max_us=%.1f mean_us=%.1f early=%ld\n", intervals[k],
-			       samples, p50, p99, max, mean, early);
+			printf("interval_ms=%ld n=%ld p50_us=%.1f p99_us=%.1f max_us=%.1f mean_us=%.1f early=%ld%s\n", intervals[k],
+			       samples, p50, p99, max, mean, early, rt ? " rt=1" : "");
 		fflush(stdout);
 	}
 	free(lateNs);

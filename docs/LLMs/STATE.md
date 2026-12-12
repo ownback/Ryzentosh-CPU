@@ -29,6 +29,7 @@ Updated: 2026-12-12 (B1 review fix round, by the implementer claude-opus-5-5; ro
   the kext trees above are unchanged). Built and smoke-run on the dev install. Note: even without B1, default-QoS
   timers there run about 40% of the interval late (about 400 µs at 1 ms); compare builds with the same tool, don't
   read the absolute figures against the 400 µs margin.
+  `timerlat --rt` (real-time thread policy) removes that leeway: dev-install p50 about 2 µs at 1 and 2 ms, but 24 and 192 µs at 5 and 10 ms (200 samples).
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
 
 ## Merged
