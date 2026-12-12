@@ -35,6 +35,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Release stages: researc
   `make c0` builds the dry run that checks everything and registers nothing; `make c7-pmkextregister`,
   `c7-pmcpucontrol` and `c7-setpop` build one deliberately wrong kernel check each, to prove the PlugIn fails closed.
   Each test build is marked in the PM PlugIn's short version string (e.g. 0.1.0-c0). 1 new host test (189 in all).
+- B1 review fixes: a CPU whose firmware lists no usable C1 now gets the kernel's own HLT as its shallowest state, so
+  the idle hook never falls back to C2 or C3 when a driver's latency limit or active bus masters rule them out; the
+  idle data is published at one tested point before the kernel can reach the latency setters; a machine without CPU
+  devices is refused with the right reason; `make audit` also rejects vector registers and any `sti` not followed by
+  `hlt; cli` in the idle hook; the sensor kext links only the code it uses. 10 new host tests (199 in all).
 
 ### Documentation (phase 2 design)
 - ADR-0004 (proposed, revision 4, approved by the Fable review with its fixes applied): Hypervisor.framework on AMD

@@ -1,7 +1,7 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-12 (B1 part 3 round B, by the implementer); round A earlier that day; before that 2026-12-08 by the Ryzentosh-CPU Lead (top-level thread, claude-opus-5-5; max while designing, the
-implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14).
+Updated: 2026-12-12 (B1 review fix round, by the implementer claude-opus-5-5; rounds A–C earlier that day), branch
+`feature/14-b1-cstates` (issue ownback/Ryzentosh#14, draft PR #10).
 
 ## 2026-12-09 — Workflow policy sync
 
@@ -22,8 +22,9 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
   latency setters (H3). 181 host tests.
 - Part 3 round B is committed: the `RyzentoshCPUPM` PlugIn's kernel code (`src/pm/`), built and checked on the bench
   (`make kext symbols kclink analyze shapes-check` all pass). 188 host tests.
-- Next: part 3 round C (H7 `make audit`, the C0 and C7 build targets, TESTPLAN), a Fable code review, and the C0
-  dry-run candidate to the Orchestrator. Draft PR: CPU#10.
+- Part 3 round C is committed (a9d50ea, docs 04c92cf): `make audit` (H7), `make c0`, `make c7-*`. 189 host tests.
+- Tester and Fable code review at 6c62596: approve with nits. The C0 build (tree e15c3948…) is being staged.
+- The review fix round is committed (S1, S2, S3, N2–N5; N1 goes to A1). 199 host tests. Draft PR: CPU#10.
 - Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
 
 ## Merged
@@ -150,6 +151,30 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
   - Docs: TESTPLAN B1 rows (H1–H7, B1, C0–C10); ADR-0002 §12 items 28–30 (the audit, the test builds, the C2 target
     from 0008: a saving of at least 2.1 W against C1 only); §10 O3 answered, O4 raw; FINDINGS F-0005.
 - **Next:** the tester, the Fable code review, then C0 staging (the Orchestrator boots it).
+- **Review** (2026-12-12, at 6c62596). Tester (sonnet): `make test` 189/13213 with g++ and clang++; the Mac builds,
+  audits and kclinks all pass; all five tree hashes reproduce. Fable (claude-fable-5-2/xhigh): **approve with nits**,
+  nothing blocking C0 or C1. C0 is staged with e15c3948 (S4: the staging tester audits the staged copy with `--c0`
+  and compares its sha256 with this file).
+- **Review fix round** (2026-12-12; implementer claude-opus-5-5). ADR-0002 §12 items 31–33.
+  - S1: after the drops, state 0 is a C1. `ensureHaltC1` (`CStateTable.*`) inserts a HALT C1 (latency 0, power 0)
+    at index 0 of a non-empty table that lacks one. A later HALT C1 goes as its duplicate; otherwise a full table
+    drops its deepest state; an empty table stays empty (kernel `hlt`). So the BM_STS re-choice never picks type 3.
+    The hot path is unchanged.
+  - S2: `PmPlatform.publishBlocks`. `runPmGate` calls it once, right after step 10 builds the blocks, before
+    step 11 and `registerDispatch`, and at the same point in the dry run. The adapter sets `gPmBlocks` only there.
+    Pinned by `pmgate_hook_order`; the bench test checks that `registerDispatch` sees the blocks published.
+  - S3: the PM PlugIn is in ARCHITECTURE.md and INTERFACES.md (bundle, thread, gate, hot path, properties, sysctls,
+    log, VARIANT builds); this header is current.
+  - N2: thread-start and worker-memory fault lines carry `kPmNoCheck`, printed without "(check …)". N3: zero CPU
+    nubs is `cpu-set-count` before the FADT read; `CStatesGate` omits FADT/PM1 then. N4: `make audit` rejects
+    `%xmm`/`%ymm`/`%zmm` operands and an `sti` not immediately followed by `hlt; cli`, with MachineIdle's
+    `sti; hlt; cli` as a positive control; each new rule was seen failing on crafted Mach-O objects (Dell,
+    `llvm-nm`/`llvm-otool`). N5: the sensor kext links only `KEXT_MODEL`; the static-initializer check covers the
+    model objects of all three binaries.
+  - `make test`: 199 tests, 14526 checks, with g++ and clang++ (10 new: 6 H1, 1 H2, 3 H5).
+  - Mac pass (kext, symbols, kclink, analyze, shapes-check, audit; c0; c7-*): pending the Orchestrator's go (the bench
+    is busy with C0). The C0 build staged for the C0 boot stays tree e15c3948… (from a9d50ea's sources); the fix round
+    changes the PM PlugIn, so its own C0 and registering builds get new hashes.
 
 ## Orchestrator decisions this session (2026-12-08)
 - **ADR-0002 `_CST`: option (a), generic.** Lookup order:
@@ -191,9 +216,9 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
 - `machdep.cpu.signature` 0xA60F12 (19h/61h stepping 2); `machdep.cpu.microcode_version` 186 (AMD_Vanilla constant).
 
 ## Next steps
-1. The tester and the Fable code review of B1 (round C done).
-2. C0 staging: the dry-run build (`build/c0/`) to the Orchestrator (artifact path + sha256). The registering
-   candidate follows C0, then the C7 builds.
+1. The C0 boot with the staged e15c3948 build (Orchestrator).
+2. The Mac pass of the review fix round (builds, audit, kclink, new hashes), then the registering C1 candidate from
+   these sources, then the C7 builds.
 3. A1 code only after B1 has passed its candidate boot (one EFI change at a time).
 4. Later: B2 (CPPC/EPP), B3 (topology), SMU single owner shared with RyzentoshGPU (iGPU stays in the GPU kext).
 

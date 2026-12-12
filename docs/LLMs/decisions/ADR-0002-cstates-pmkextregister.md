@@ -940,3 +940,48 @@ Added 2026-12-12 (CPU#10 part 3, round C), the build audit and the test builds:
     - The C3 ≥ 50% bar is consistent with Linux's 98.9%.
 
 Models: implementer claude-opus-5-5 (round C).
+
+Added 2026-12-12 (CPU#10 review fix round; the Fable code review at 6c62596, approve with nits):
+
+31. **State 0 is a C1** (review S1). §5.5 always allows state 0 because "C1 is what the kernel does without us", but
+    nothing made state 0 a C1. A firmware whose `_CST` has no C1, or whose C1 the parser drops (a SystemIO C1 at port
+    0, an unknown address space), would enter C2 under any latency limit and could enter C3 in the BM_STS re-choice.
+    - The rule (`ensureHaltC1`, `CStateTable.h`): after the FADT, ARAT and MWAIT drops and before gate 9, a non-empty
+      table whose state 0 isn't type 1 gets a **HALT C1 at index 0**: type 1, `sti; hlt; cli`, latency 0, power 0.
+      That is the kernel's own default. Latency 0 keeps the table latency-sorted.
+    - A later HALT C1 (a state faster than the firmware's C1) equals the inserted one and is dropped as a duplicate
+      (item 4's rule). Otherwise a table already holding 8 states loses its deepest state (the last by latency).
+    - An empty table stays empty: that CPU keeps the NULL table and the kernel's `hlt` (item 12).
+    - With state 0 of type 1, `selectState(…, maxType 2)` can only return a state of type ≤ 2, so the BM_STS
+      re-choice never enters a type-3 state. The hot path is unchanged.
+    - `DropReport` counts it (`haltC1Inserted`, `droppedForC1`). The bench's tables already start with its MWAIT C1,
+      so nothing changes there.
+    - Tests: H1 (`c1_*` in `test_cst.cpp`: no C1, C1 dropped by the parser, full table, empty table, a later HALT
+      C1); H2 (`idle_bm_rerun_never_type3`); H5 (`pmgate_c1_inserted_when_cst_has_none`,
+      `pmgate_c1_inserted_when_c1_dropped`).
+32. **The blocks are published by a gate hook** (review S2). The setters dereference `gPmBlocks.limits`, which used
+    to be set inside the adapter's `registerDispatch` hook, a line no test pinned.
+    - `PmPlatform.publishBlocks(ctx, &arena.blocks)` is a required hook. `runPmGate` calls it once, right after step
+      10 has built the blocks and before step 11, in both modes. So it comes before `registerDispatch` in the
+      registering gate, and at the same point in the dry run.
+    - The adapter sets `gPmBlocks` only in that hook (`hookPublishBlocks` → `publishPmBlocks`). The worker's late
+      publish and the publish inside `hookRegisterDispatch` are gone.
+    - Because it runs before step 11, a step-11 refusal still shows the tables in ioreg (`CStates`), as before.
+    - Tests: `pmgate_hook_order` pins the position (after the three CPUID reads, before step 11's `isInactive`); the
+      bench test checks that `registerDispatch` finds the blocks already published, with the same limits line; the dry
+      run publishes once; a `block-buffer` refusal publishes nothing.
+33. **The review's nits** (N1, moving the `machdep.ryzentosh` parents to the main kext, goes to the A1 follow-up):
+    - N2: thread-start and worker-memory come before any check. Their fault line carries `kPmNoCheck` and the adapter
+      prints it without a "(check …)" suffix.
+    - N3: with zero `AppleACPICPU` nubs the gate refuses with `cpu-set-count` right after §5.2 step 2, before the
+      ACPI0007 collection and the FADT read (which needs CPU 0's provider). `CStatesGate` then has no FADT or PM1
+      entry.
+    - N4: `make audit` also fails on an `%xmm`, `%ymm` or `%zmm` operand in the five functions, and on an `sti` that
+      isn't immediately followed by `hlt` and `cli`. As a positive control, `MachineIdle` must hold at least one
+      `sti; hlt; cli`. Checked negatively on crafted Mach-O objects (the Dell, with `llvm-nm` and `llvm-otool` in
+      place of `nm` and `otool`): an `%xmm`, `%ymm` and `%zmm` operand in a setter, `sti; nop`, `sti; hlt; nop`, an
+      `sti` before `ret`, an `sti` as a function's last instruction, and no `sti` at all each fail.
+    - N5: the sensor kext links only its own model sources (`KEXT_MODEL`: CpuIdentity, ZenThermal, PackagePower,
+      RefreshPolicy, SmcEncoding). The static-initializer check covers the model objects of all three binaries.
+
+Models: implementer claude-opus-5-5 (review fix round).
