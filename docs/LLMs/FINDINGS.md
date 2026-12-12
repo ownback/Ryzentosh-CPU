@@ -7,15 +7,15 @@ Measured facts that shape later work. Newest first.
 **Question (ADR-0002 O3, O4):** how much do the deep idle states save on Linux on the same machine, and what do
 C001_0296 and C001_0294 hold?
 
-**Source:** bridge 0008's outbox (Linux on the bench, 2026-12-12), relayed in ownback/Ryzentosh#14. Not re-measured
-here.
+**Source:** bridge 0008's outbox (Linux on the bench, 2026-12-12), relayed in ownback/Ryzentosh#14; every figure
+below was compared with that issue thread. Not re-measured here.
 
 **O3, answered:**
 
 | Linux idle | Package W (median) | Residency |
 |---|---|---|
 | All states | 36.3 | C3 98.9%, C2 0.78%, C1 0.03% |
-| C1 only | 40.4 | n/a |
+| C1 only | 40.4 | C1 99.7% |
 
 - The deep states save **4.1 W** on Linux.
 - Linux's absolute figure is about 12 W above macOS's 28.3 W hlt idle (F-0004), because of other load and

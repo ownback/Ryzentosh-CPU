@@ -126,8 +126,8 @@ define finish-binary
 endef
 
 # check-plist <plist> <bundle id> [suffix]: valid, the expected bundle id, and the Makefile's VERSION (which kmod_info
-# takes); CFBundleShortVersionString is VERSION plus the suffix. CFBundleVersion never carries one: the kernel parses
-# it as a kext version (digits, dots and a d/a/b/fc stage) and rejects the kext otherwise.
+# takes); CFBundleShortVersionString is VERSION plus the suffix. CFBundleVersion never carries one: xnu's kext version
+# grammar (OSKextParseVersionString: numbers, dots, an optional d/a/b/fc stage) has no '-' (ADR-0002 §12 item 29).
 define check-plist
 	plutil -lint -s $(1)
 	@for k in CFBundleVersion OSBundleCompatibleVersion; do \

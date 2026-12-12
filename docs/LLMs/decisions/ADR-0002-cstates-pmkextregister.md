@@ -924,8 +924,9 @@ Added 2026-12-12 (CPU#10 part 3, round C), the build audit and the test builds:
       exactly that one flipped byte, and H5 covers the outcome (no PM call for the first two, one callbacks-only call
       for `setPop`).
     - **The build mark is on `CFBundleShortVersionString`** of the PM PlugIn only (0.1.0-c0, 0.1.0-c7-<name>).
-      `CFBundleVersion` stays 0.1.0, because the kernel parses it as a kext version (digits, dots and a d/a/b/fc
-      stage) and rejects the kext otherwise. `kextstat` and `kmutil showloaded` print `CFBundleVersion`, so they don't
+      `CFBundleVersion` stays 0.1.0: xnu parses it with its kext version grammar (`OSKextParseVersionString`:
+      numbers and dots with an optional d/a/b/fc stage, no `-`) and refuses a kext whose version doesn't parse. That
+      is recalled from public xnu, not tested here; the short version string carries no such risk. `kextstat` and `kmutil showloaded` print `CFBundleVersion`, so they don't
       tell the builds apart. The staged Info.plist and the sha256 do, and so does ioreg (`CStatesPhase`,
       `CStatesReason`). The bundle IDs are unchanged.
     - The other two binaries are built from the same sources in every variant and differ only in their LC_UUID (the

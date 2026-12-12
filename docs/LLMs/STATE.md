@@ -138,7 +138,8 @@ implementer at high), branch `feature/14-b1-cstates` (issue ownback/Ryzentosh#14
   - `make c0` and `make c7-pmkextregister|c7-pmcpucontrol|c7-setpop` build into `build/<name>/` and audit;
     `make VARIANT=<name> audit kclink` checks one. C7's `RCPU_PM_C7_PIN` is read only in `PmAdapter.cpp` and flips one
     digest in a constant copy of the pins. The PM PlugIn's `CFBundleShortVersionString` carries `-<name>`;
-    `CFBundleVersion` can't (the kernel rejects a non-numeric kext version), so `kextstat` doesn't show the mark.
+    `CFBundleVersion` stays 0.1.0 (xnu's kext version grammar has no `-`; recalled, not tested), so `kextstat` doesn't
+    show the mark.
   - Bench (2026-12-12, `/tmp/rcpu-c` on the dev install, removed): `make kext symbols kclink analyze shapes-check
     audit` pass; each test build passes `audit` (C0 mode for c0) and `kclink` (338/338 PM imports, full and alone).
     Registering build: 2 `_pmKextRegister` sites; C0: 1.
