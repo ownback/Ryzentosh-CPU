@@ -804,3 +804,28 @@ Added 2026-12-12 (CPU#10 part 3), from the B1 RE note ([re/B1-pm-interfaces.md](
    36 characters. §3.1 records only the prefix; the full value is the KDK kernel's LC_UUID and the bench's running
    `kern.uuid` (2026-12-12). It is a C0-reported check only. The registering build's gate stays the shapes of §5.3,
    which also hold on a kernel with another UUID but the same functions.
+
+Added 2026-12-12 (CPU#10 part 3, round A), the gate runner (`src/model/PmGate.*`, `PmLatency.h`):
+
+10. **The gate is model code over a platform of hooks.** `PmPlatform` is a struct of function pointers with a
+    context, one per external call of §5.2–§5.3. The pins are injected (`PmGatePins`; `kPmGatePins25G241` in the
+    build), so the host tests use synthetic functions and C7 can build a wrong pin. The C0 dry run is the template
+    argument `PmGateMode::DryRun`: steps 11–12 are compiled only for `PmGateMode::Register`, so a dry-run build holds
+    no call of the full `pmKextRegister`. Like the registering gate, the dry run stops at the first failure (a step-1
+    mismatch must never reach step 4's call, which panics on another build's version check); later checks report
+    "not run". Its `kern.uuid` comparison (item 9) runs after the checks, whatever their result.
+11. **Refusal reasons beyond H5's list,** each with its own stable string (`pmGateReasonString`): `common-section`
+    (`__DATA,__common` not found, or its slide fails), `block-buffer` (the injected buffer can't hold step 10's
+    layout), and separate reasons for each of the five shapes, the two `initComplete` targets, `pmDispatch` at step 2
+    and at step 11, and `isInactive()` before step 4 and before step 11.
+12. **A CPU without a usable `_CST`** (source HLT, a failed evaluation, a refused package, or no state kept) gets a
+    NULL table pointer: §5.5's default, `sti; hlt; cli`. Only gate 9 refuses. Tables are compared field by field
+    (`CState` has padding), and CPUs with equal tables share one. The FADT's type-3 drop is applied before the ARAT and
+    MWAIT drops. Each shared table carries the BM_STS ports, 0 when type 3 was dropped.
+13. **The block layout** (step 10) lives in a wired buffer the caller allocates and never frees: from a base aligned to
+    the line size, one line for the two limits, the shared tables rounded up to a line, then one block per CPU
+    (MONITOR line, header line, counter lines). The line size is CPUID 5 EBX[15:0], at least 64, rounded up to a power
+    of two; a buffer too small for the result is `block-buffer`. The MONITOR lines are never written, not even
+    initialised. On the bench the layout is 8192 bytes.
+14. **The FADT hook takes no CPU argument.** §5.2 step 5 reads it from CPU 0's provider, but the CPU set is checked
+    only in §5.3 step 3, so the adapter picks the provider.
