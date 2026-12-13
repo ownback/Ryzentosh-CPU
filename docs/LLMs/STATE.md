@@ -132,6 +132,11 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-
     thread trap 7's argument for an MSR cache miss, what prepare_run does with pending bit 0x4, and the RO store-list
     page with the ro+0x58 positions (assignment, and compaction on trap 4). Needs an RE pass on AppleHV 3D8ED9BA and
     the framework E6A1094A before 2e's MSR part; VZ needs trap 10.
+  - **TSC: blocked on RE.** Slot 92 (TSC offset) is published from the kernel's offset, which stays 0. Not recorded:
+    what prepare_run does with pending 0x100 and the TSC-relative value at rw+0xc78 (VZ creates its vCPUs
+    TSC-relative, so this comes first), what it writes to rw+0xc68/+0xc70, `tsc_sync_callback`'s offset rule for
+    vm_sync_tsc (task trap 7, `mp_rendezvous_no_intrs`; its KPI set unchecked), and the resume side of vm+0x2a0 /
+    vcpu+0x188 (A0 open item 3, O10). Needs the same RE pass.
   - **Remaining:** slice e: the MSR traps (after the RE above; MSRPM via `hvMsrpmApply`, managed values into the
     VMCB save fields and the manual swap list); TSC (vm_sync_tsc task trap
     7, TSC-relative, suspend/resume). Then items 3-8: client policy and limits, mitigation sysctls and vm_create flag
