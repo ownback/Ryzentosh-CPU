@@ -71,4 +71,14 @@ bool hvPioSendFailed(HvPioSend send, uint32_t flags) {
 	return true;
 }
 
+HvSvmIo hvSvmIoDecode(uint64_t exitInfo1) {
+	HvSvmIo io = {};
+	io.port = static_cast<uint16_t>(exitInfo1 >> 16);
+	io.size = (exitInfo1 & 0x10) != 0 ? 1 : (exitInfo1 & 0x20) != 0 ? 2 : (exitInfo1 & 0x40) != 0 ? 4 : 0;
+	io.in = (exitInfo1 & 1) != 0;
+	io.string = (exitInfo1 & 4) != 0;
+	io.rep = (exitInfo1 & 8) != 0;
+	return io;
+}
+
 } // namespace RyzentoshCPUModel

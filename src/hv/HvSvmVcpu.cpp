@@ -51,6 +51,7 @@
 #include "../model/HvMitigations.h"
 #include "../model/HvMsr.h"
 #include "../model/HvNpt.h"
+#include "../model/HvPio.h"
 #include "../model/HvSvmControls.h"
 #include "../model/HvTpr.h"
 #include "../model/HvTraps.h"
@@ -432,7 +433,19 @@ Step handleExit(RunCtx &c, const vmcb::Control &ctl, HvVmxExit &x, uint64_t now)
 		     : d.action == HvExitAction::ToUser ? Step::ToUser
 		                                         : Step::Error;
 	}
-	return Step::ToUser;   // the exit as translated (I/O, MSR, CPUID, HLT, ...; 2e resolves PIO notifiers)
+	if (code == kSvmExitIoio) {
+		// RE 2 item 3: a plain OUT goes to the VM's notifiers with the full RAX; xnu answers KERN_SUCCESS when one matched
+		// and none failed (EXIT_FULL on a full queue): RIP advances. Anything else is exit 30 with RIP unchanged. No APIC
+		// VM before A2, so no port is withheld.
+		const HvSvmIo io = hvSvmIoDecode(ctl.exitInfo1);
+		if (io.size != 0 && hvPioNotifierEligible(io.in, io.string, io.rep) &&
+		    hv_io_notifier_grp_fire(vm->ion, io.port, io.size, hvPioNotifierValue(c.s->rax)) == KERN_SUCCESS) {
+			vmcs[kRip] = ctl.exitInfo2;   // the next RIP (APM vol. 2 §15.10.2)
+			return Step::Resume;
+		}
+		return Step::ToUser;
+	}
+	return Step::ToUser;   // the exit as translated (I/O, MSR, CPUID, HLT, ...)
 }
 
 // The register file and the FP image from the RW slot (step 1). False: HV_ERROR.

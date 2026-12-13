@@ -154,3 +154,22 @@ TEST(hvpio_re2_fire_outcome) {
 	CHECK(!hvPioFireResolves(0, 0));   // no match: exit 30, RIP unchanged
 	CHECK(!hvPioFireResolves(2, 1));
 }
+
+TEST(hvpio_svm_ioio_decode) {
+	// OUT DX, AL to 0x3F8; IN EAX, DX from 0xCF8; REP OUTSW to 0x1F0 (APM vol. 2 §15.10.2).
+	HvSvmIo io = hvSvmIoDecode(0x3F8ull << 16 | 0x10);
+	CHECK_EQ(io.port, 0x3F8u);
+	CHECK_EQ(io.size, 1u);
+	CHECK(!io.in && !io.string && !io.rep);
+	CHECK(hvPioNotifierEligible(io.in, io.string, io.rep));
+	io = hvSvmIoDecode(0xCF8ull << 16 | 0x40 | 1);
+	CHECK_EQ(io.port, 0xCF8u);
+	CHECK_EQ(io.size, 4u);
+	CHECK(io.in);
+	CHECK(!hvPioNotifierEligible(io.in, io.string, io.rep));
+	io = hvSvmIoDecode(0x1F0ull << 16 | 0x20 | 8 | 4);
+	CHECK_EQ(io.size, 2u);
+	CHECK(io.string && io.rep && !io.in);
+	CHECK(!hvPioNotifierEligible(io.in, io.string, io.rep));
+	CHECK_EQ(hvSvmIoDecode(0).size, 0u);
+}

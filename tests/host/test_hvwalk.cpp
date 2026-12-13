@@ -2,7 +2,6 @@
 // Copyright (c) 2026 ownback and the Ryzentosh contributors.
 //
 // M2b item 2d4: the guest's page walk for the bytes at RIP (VMCALL decoded from #UD, ruling 3; src/model/HvGuestWalk.h).
-// Written before the code.
 
 #include "check.h"
 #include "../../src/model/HvGuestWalk.h"

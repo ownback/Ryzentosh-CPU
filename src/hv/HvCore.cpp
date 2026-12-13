@@ -7,7 +7,8 @@
 // M2b items 2b and 2c: VM and vCPU creation and destruction, the regions and the info block, the address spaces and
 // guest memory (HvMem.cpp), the slot cache traps (7, 11, 12), set_apic_address, invalidate_tlb, the kick mask, and the
 // callbacks. 2d: thread traps 0 and 1 run the vCPU (HvSvmVcpu.cpp, whose objects are built before the vCPU is
-// published and freed with it). The MSR, PIO and TSC traps (2e) answer HV_ERROR until their slice lands.
+// published and freed with it). 2e: the PIO notifier traps (task 8/9) on a per-VM xnu notifier group, which the run
+// loop fires on a plain OUT. The MSR traps (thread 3/4/10) and vm_sync_tsc (task 7) still answer HV_ERROR.
 //
 // Lifetime (§4.4, §4.5): a VM is the task's target. gTargetLock guards every VM's refs, inFlight and dying. A task
 // trap pins the VM it re-resolves from hv_get_task_target() (the target xnu passed may be stale); vm_destroy or
@@ -40,6 +41,7 @@
 #include "../model/HvMap.h"
 #include "../model/HvMsr.h"
 #include "../model/HvMitigations.h"
+#include "../model/HvPio.h"
 #include "../model/HvVcpuIf.h"
 #include "../model/HvXcr0.h"
 #include "HvMem.h"
@@ -126,6 +128,7 @@ void vmTeardown(HvVm *vm) {
 			memDestroy(space);
 		space = nullptr;
 	}
+	hv_io_notifier_grp_free(&vm->ion);
 	IOMemoryMap *maps[3] = {vm->commMap, vm->roMap, vm->rwMap};
 	for (IOMemoryMap *m : maps)
 		if (m != nullptr)
@@ -239,8 +242,13 @@ HvVm *vmBuild(uint32_t id, const HvVmCreateArgs &args, uint32_t mitigations) {
 		vm->roMap = vm->roMd->createMappingInTask(task, 0, kIOMapAnywhere | kIOMapReadOnly);
 		vm->commMap = comm->createMappingInTask(task, 0, kIOMapAnywhere | kIOMapReadOnly);
 		vm->spaces[0] = memCreate(task, &vm->guestCpus);
+		if (hv_io_notifier_grp_alloc(&vm->ion) != KERN_SUCCESS)
+			vm->ion = nullptr;
 	}
-	if (vm->rwMap == nullptr || vm->roMap == nullptr || vm->commMap == nullptr || vm->spaces[0] == nullptr) {
+	if (vm->rwMap == nullptr || vm->roMap == nullptr || vm->commMap == nullptr || vm->spaces[0] == nullptr ||
+	    vm->ion == nullptr) {
+		if (vm->ion != nullptr)
+			hv_io_notifier_grp_free(&vm->ion);
 		if (vm->spaces[0] != nullptr)
 			memDestroy(vm->spaces[0]);
 		IOMemoryMap *maps[3] = {vm->commMap, vm->roMap, vm->rwMap};
@@ -435,6 +443,22 @@ uint32_t tMemOp(HvVm *vm, uint32_t index, uint64_t arg) {
 	return r;
 }
 
+// ---- PIO notifiers (task traps 8, 9; RE 2 item 3) ------------------------------------------------------------------
+// The 0x24-byte block, checked (HvPio.h), goes to xnu's group as hv_ion_t; nothing is copied out. xnu's answer other
+// than KERN_SUCCESS (no such entry, no memory) is HV_ERROR (design: AppleHV's mapping isn't recorded).
+uint32_t tPioNotifier(HvVm *vm, bool add, uint64_t arg) {
+	uint8_t block[kHvPioBlockBytes];
+	if (copyin(static_cast<user_addr_t>(arg), block, sizeof block) != 0)
+		return kHvError;
+	HvPioNotifier n = {};
+	const uint32_t r = hvDecodePioBlock(block, sizeof block, &n);
+	if (r != kHvSuccess)
+		return r;
+	const hv_ion_t ion = {n.addr, n.size, n.value, n.port, n.flags};
+	const kern_return_t kr = add ? hv_io_notifier_grp_add(vm->ion, &ion) : hv_io_notifier_grp_remove(vm->ion, &ion);
+	return kr == KERN_SUCCESS ? kHvSuccess : kHvError;
+}
+
 // ---- vcpu_create (task trap 12) and vcpu_interrupt (13) -------------------------------------------------------------
 
 void vcpuInitSlices(HvVm *vm, HvVcpu *v) {
@@ -626,8 +650,12 @@ uint32_t taskTrap(uint32_t index, uint64_t arg) {
 		case 13:
 			r = tVcpuInterrupt(vm, arg);
 			break;
+		case 8:
+		case 9:
+			r = tPioNotifier(vm, index == 8, arg);
+			break;
 		default:
-			r = kHvError;   // 7-9: TSC and PIO notifiers (2e)
+			r = kHvError;   // 7: vm_sync_tsc (2e)
 			break;
 		}
 	}

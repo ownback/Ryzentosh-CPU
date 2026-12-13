@@ -54,4 +54,15 @@ bool hvPioSendFailed(HvPioSend send, uint32_t flags);
 // After the matching entries were sent: resume with RIP advanced (true) or exit 30 to user space.
 bool hvPioFireResolves(uint32_t matched, uint32_t failed);
 
+// An SVM IOIO exit's EXITINFO1 (AMD APM vol. 2 §15.10.2): TYPE bit 0 (1 IN), STR bit 2, REP bit 3, SZ8/16/32 bits
+// 4-6, the port in bits 31:16. size is 1, 2 or 4 (0 if no size bit is set).
+struct HvSvmIo {
+	uint16_t port;
+	uint8_t size;
+	bool in;
+	bool string;
+	bool rep;
+};
+HvSvmIo hvSvmIoDecode(uint64_t exitInfo1);
+
 } // namespace RyzentoshCPUModel

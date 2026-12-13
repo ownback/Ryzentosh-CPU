@@ -13,6 +13,25 @@
 #include "../model/HvVcpuIf.h"
 #include "HvMem.h"
 
+// xnu's PIO notifier groups (osfmk/kern/hv_io_notifier.c; com.apple.kpi.private, KDK symbol sets 25G241), no public
+// header: prototypes and hv_ion_t (0x20 bytes: addr, size, value, port_name +0x18, flags +0x1c) from the KDK's DWARF.
+extern "C" {
+typedef struct hv_ion_grp hv_ion_grp_t;
+typedef struct {
+	uint64_t addr;
+	uint64_t size;
+	uint64_t value;
+	uint32_t port_name;
+	uint32_t flags;
+} hv_ion_t;
+kern_return_t hv_io_notifier_grp_alloc(hv_ion_grp_t **grp_p);
+void hv_io_notifier_grp_free(hv_ion_grp_t **grp_p);
+kern_return_t hv_io_notifier_grp_add(hv_ion_grp_t *grp, const hv_ion_t *notifier);
+kern_return_t hv_io_notifier_grp_remove(hv_ion_grp_t *grp, const hv_ion_t *notifier);
+kern_return_t hv_io_notifier_grp_fire(hv_ion_grp_t *grp, uint64_t addr, size_t size, uint64_t value);
+}
+static_assert(sizeof(hv_ion_t) == 0x20, "hv_ion_t as in the KDK's DWARF");
+
 namespace RcpuHv {
 
 struct HvSvmState;   // HvSvmVcpu.h
@@ -64,6 +83,8 @@ struct HvVm {
 	uint64_t spaceFree;
 	uint64_t spaceReserved;   // ids a space_create holds until its copyout is done (hvSpaceReserve)
 	HvSpaceMem *spaces[RyzentoshCPUModel::kHvMaxSpaces];   // [0] from creation; the others with their id
+	// Set at creation, freed at teardown; the group has its own lock (task traps 8/9 and the run loop's fire).
+	hv_ion_grp_t *ion;
 	// Atomics.
 	volatile uint64_t guestCpus;   // CPUs that may be in guest mode for this VM (2d's run loop; HvMem.h)
 	uint64_t kickMask;   // task trap 13 (vm+0x28 on AppleHV): the run loop takes its bit (2d)

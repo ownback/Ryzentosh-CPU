@@ -107,8 +107,8 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-
     (private); `thread_call_*`, `mach_absolute_time` (mach); `ml_set_interrupts_enabled` (libkern); `cpu_number`
     (unsupported); `IOMallocAligned`/`IOFreeAligned` (iokit). `make test` 451 tests; bench kext/analyze/symbols/kclink
     green, HV 351 imports, none at 0.
-  - **EFI candidate:** f6ab791 is the first commit where a vCPU can run (traps 0/1 enter the guest); a publishing
-    variant from here is a candidate. Not hardware-tested.
+  - **EFI candidate:** a vCPU can run from f6ab791 (traps 0/1 enter the guest), but the first candidate is aa78be0
+    (f6ab791 lacks the DR7 disarm before the guest DR0-3 load and injects #UD for VMCALL). Not hardware-tested.
   - **2d decisions for the Architect:** a dirty control outside the advertised caps, or an invalid FP image, makes
     the run answer HV_ERROR; MISC no longer advertises HLT activity, so activity != 0 is entry failure 0x80000021; a
     kick, AST or passed deadline before VMRUN synthesizes exit 1/52 without entering; NMI-window exiting is an
@@ -116,12 +116,22 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-
     are required (`vm_create` answers HV_ERROR without them); an FP image change is detected by comparison with the
     kernel copy, not by pending flag 0x80; DRs, TPR and XCR0 are always taken from the register file; host NMI exits
     are handled like INTR; the timer is armed from the run trap; all MSRs are intercepted until 2e (VZ needs trap 10).
-  - **Remaining:** slice e: MSR traps 3/4/10 by framework index (MSRPM via `hvMsrpmApply`, the managed MSR values
-    into VMCB fields and TSC_AUX); PIO notifiers (task traps 8/9 with copyout before publish,
-    `hv_io_notifier_grp_fire` on IOIO OUT, full RAX, EXIT_FULL); the TPR threshold -> exit 43 (V_TPR/CR8); TSC
-    (vm_sync_tsc task trap 7, TSC-relative, suspend/resume). Then items 3-8: client policy and limits, mitigation
-    sysctls and vm_create flag bits, production publishing `kern.hv_support`, HV os_log, `tools/hvcheck`, docs (ADR,
-    INTERFACES.md, PROVENANCE.md). The production build still publishes nothing.
+  - **Item 2, slice e, PIO** (this commit): task traps 8/9 copy in the 0x24-byte block (`hvDecodePioBlock`) and add
+    or remove it in a per-VM xnu notifier group (allocated with the VM before it is published, freed at teardown); the
+    run loop fires a plain OUT (`hvSvmIoDecode`, `hvPioNotifierEligible`) with the full RAX, KERN_SUCCESS advances
+    RIP, anything else is exit 30. Prototypes and `hv_ion_t` (0x20 bytes) from the KDK's DWARF; xnu's add/remove
+    failure answers HV_ERROR (design). New imports: `hv_io_notifier_grp_{alloc,free,add,remove,fire}`
+    (com.apple.kpi.private). `make test` 452 tests; bench green, HV 356 imports, none at 0, 14 hv_* all nonzero.
+  - **MSR traps 3/4/10: blocked on RE.** The model (`HvMsr`) and the MSRPM rule are done, but the user<->kernel value
+    protocol is not recorded: how the framework's read_msr/write_msr use rw+0x7d0 and the valid bitmap at +0xc50,
+    thread trap 7's argument for an MSR cache miss, what prepare_run does with pending bit 0x4, and the RO store-list
+    page with the ro+0x58 positions (assignment, and compaction on trap 4). Needs an RE pass on AppleHV 3D8ED9BA and
+    the framework E6A1094A before 2e's MSR part; VZ needs trap 10.
+  - **Remaining:** slice e: the MSR traps (after the RE above; MSRPM via `hvMsrpmApply`, managed values into the
+    VMCB save fields and the manual swap list); the TPR threshold -> exit 43 (V_TPR/CR8); TSC (vm_sync_tsc task trap
+    7, TSC-relative, suspend/resume). Then items 3-8: client policy and limits, mitigation sysctls and vm_create flag
+    bits, production publishing `kern.hv_support`, HV os_log, `tools/hvcheck`, docs (ADR, INTERFACES.md,
+    PROVENANCE.md). The production build still publishes nothing.
 - **M2a: the M1 review's findings and the M2 core's tests, written first.**
   - **F1-F7** (ADR-0004 §12 "M2a"): thread trap 13 with no vCPU answers HV_NO_DEVICE; the Makefile refuses a
     publishing HV PlugIn under the production version and `package` with `VARIANT`, and `tools/ci.sh` builds the
