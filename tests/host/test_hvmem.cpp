@@ -6,9 +6,11 @@
 // unmap, protect and destroy, under a cap. The cap's value and the pin unit (4 KiB or 2 MiB) are open, so every test
 // runs with both units and checks only what holds for either: a pin never covers a GPA outside its binding, the
 // pinned bytes never exceed the cap and are counted exactly, an unmapped GPA is exit 48 with nothing pinned. M2a:
-// written before the code (tests first); they fail against the stubs until M2b.
+// written before the code (tests first); they fail against the stubs until M2b. The binding table follows ruling 4 on
+// the M2b checkpoint (dynamic, merging, HV_NO_RESOURCES when it can't grow).
 
 #include <cstring>
+#include <vector>
 
 #include "check.h"
 #include "../../src/model/HvGuestMem.h"
@@ -36,7 +38,14 @@ struct Fake {
 };
 
 Fake gF;
-HvBinding gBindings[8];
+
+// The binding table's allocator: the host heap, with a switch to fail. fresh() frees what a test left allocated.
+struct Alloc {
+	bool fail;
+	uint32_t largest;
+	std::vector<HvBinding *> live;
+};
+Alloc gA;
 
 Fake *fk(void *c) { return static_cast<Fake *>(c); }
 
@@ -90,13 +99,35 @@ uint64_t fUnpin(void *c, uint64_t gpa, uint64_t size) {
 	return n;
 }
 
-const HvMemPlatform kPlatform = {&gF, fBind, fUnbind, fPin, fUnpin};
+HvBinding *fAlloc(void *, uint32_t count) {
+	if (gA.fail)
+		return nullptr;
+	if (count > gA.largest)
+		gA.largest = count;
+	HvBinding *b = new HvBinding[count]();
+	gA.live.push_back(b);
+	return b;
+}
+void fFree(void *, HvBinding *b, uint32_t) {
+	for (auto it = gA.live.begin(); it != gA.live.end(); ++it)
+		if (*it == b) {
+			gA.live.erase(it);
+			break;
+		}
+	delete[] b;
+}
 
-HvGuestMem fresh(uint64_t unit, uint64_t cap = kWindow) {
+const HvMemPlatform kPlatform = {&gF, fBind, fUnbind, fPin, fUnpin, fAlloc, fFree};
+
+HvGuestMem fresh(uint64_t unit, uint64_t cap = kWindow, uint32_t maxBindings = kHvMaxBindings) {
+	for (HvBinding *b : gA.live)
+		delete[] b;
+	gA.live.clear();
+	gA.fail = false;
+	gA.largest = 0;
 	std::memset(&gF, 0, sizeof gF);
 	gF.bindResult = HvBindResult::Ok;
-	std::memset(gBindings, 0, sizeof gBindings);
-	return {gBindings, 8, 0, cap, unit};
+	return {nullptr, 0, 0, maxBindings, 0, cap, unit};
 }
 
 HvMapPlan planOf(uint64_t gpa, uint64_t size, uint64_t uva, uint64_t prot = kRwx) {
@@ -269,10 +300,9 @@ TEST(hvmem_destroy_releases_everything) {
 		CHECK(pinnedTotal() == 0);
 		CHECK(m.pinnedBytes == 0);
 		CHECK_EQ(gF.unbinds, 2);
-		bool anyUsed = false;
-		for (const HvBinding &b : gBindings)
-			anyUsed = anyUsed || b.used;
-		CHECK(!anyUsed);
+		CHECK_EQ(m.count, 0u);
+		CHECK(m.bindings == nullptr);
+		CHECK(gA.live.empty());   // the table was freed
 	}
 }
 
@@ -296,11 +326,58 @@ TEST(hvmem_map_steps_f_and_g) {
 	}
 }
 
-TEST(hvmem_no_free_binding_is_hv_error) {
+TEST(hvmem_ruling4_table_grows_and_its_bound_is_no_resources) {
+	// No small fixed capacity: 64 disjoint maps fit (the table grows); the DoS bound and an allocation failure answer
+	// HV_NO_RESOURCES with nothing changed (ruling 4 on the M2b checkpoint).
 	HvGuestMem m = fresh(k4K);
-	for (uint64_t i = 0; i < 8; i++)
-		CHECK(mapRange(m, i * k2M, k2M) == kHvSuccess);
-	CHECK(mapRange(m, 9 * k2M, k2M) == kHvError);
+	bool ok = true;
+	for (uint64_t i = 0; i < 64; i++)
+		ok = ok && mapRange(m, i * 2 * k4K, k4K, kRwx, 0x100000000ull + i * 0x100000ull) == kHvSuccess;
+	CHECK(ok);
+	CHECK_EQ(m.count, 64u);
+	CHECK(m.capacity >= 64u);
+	HvGuestMem b = fresh(k4K, kWindow, 2);
+	CHECK(mapRange(b, 0, k4K, kRwx, 0x100000000ull) == kHvSuccess);
+	CHECK(mapRange(b, 4 * k4K, k4K, kRwx, 0x200000000ull) == kHvSuccess);
+	CHECK(mapRange(b, 8 * k4K, k4K, kRwx, 0x300000000ull) == kHvNoResources);
+	CHECK_EQ(gF.binds, 2);   // the third bind never ran
+	CHECK_EQ(b.count, 2u);
+	HvGuestMem f = fresh(k4K);
+	gA.fail = true;
+	CHECK(mapRange(f, 0, k4K) == kHvNoResources);
+	CHECK_EQ(gF.binds, 0);
+	CHECK_EQ(f.count, 0u);
+}
+
+TEST(hvmem_ruling4_a_cut_without_room_changes_nothing) {
+	HvGuestMem m = fresh(k4K, kWindow, 1);
+	CHECK(mapRange(m, 0, k2M) == kHvSuccess);
+	CHECK(hvMemFault(m, kPlatform, 0x3000, kW) == HvNpfResult::Resolved);
+	// A hole in the middle needs a second entry: the bound says no.
+	CHECK(hvMemUnmap(m, kPlatform, 0x1000, k4K) == kHvNoResources);
+	CHECK(hvMemProtect(m, kPlatform, 0x1000, k4K, kHvMemRead) == kHvNoResources);
+	CHECK_EQ(m.count, 1u);
+	CHECK(isPinned(0x3000));   // nothing was unpinned either
+	CHECK(hvMemFault(m, kPlatform, 0x1000, kW) == HvNpfResult::Resolved);
+	// An unmap at the binding's edge needs no cut.
+	CHECK(hvMemUnmap(m, kPlatform, 0, k4K) == kHvSuccess);
+	CHECK(hvMemFault(m, kPlatform, 0, kR) == HvNpfResult::NotMapped);
+	CHECK(consistent(m));
+}
+
+TEST(hvmem_ruling4_adjacent_maps_merge_only_when_compatible) {
+	HvGuestMem m = fresh(k4K);
+	// Contiguous in GPA and task VA, same protection: one entry.
+	CHECK(mapRange(m, 0, k2M) == kHvSuccess);
+	CHECK(mapRange(m, k2M, k2M) == kHvSuccess);
+	CHECK_EQ(m.count, 1u);
+	// Not contiguous in task VA, or another protection: separate entries.
+	CHECK(mapRange(m, 2 * k2M, k2M, kRwx, 0x900000000ull) == kHvSuccess);
+	CHECK(mapRange(m, 3 * k2M, k2M, kHvMemRead) == kHvSuccess);
+	CHECK_EQ(m.count, 3u);
+	CHECK(hvMemFind(m, 2 * k2M)->uva == 0x900000000ull + 2 * k2M);   // mapRange adds the gpa to the uva base
+	CHECK(hvMemFind(m, k2M + 0x1000)->uva == 0x100000000ull);          // the merged entry starts at gpa 0
+	CHECK(consistent(m));
 }
 
 // ---- PR-stage RE 2 item 2 (added in M2b) ---------------------------------------------------------------------------
@@ -334,20 +411,28 @@ TEST(hvmem_re2_unmap_ignores_holes_protect_does_not) {
 }
 
 TEST(hvmem_re2_protect_merges_back) {
-	// Per-page protect (a dirty-tracking client) cuts bindings; protecting back merges them, so slots aren't used up.
+	// Per-page protect (a dirty-tracking client) cuts bindings; protecting back merges them (ruling 4).
 	HvGuestMem m = fresh(k4K);
 	CHECK(mapRange(m, 0, k2M) == kHvSuccess);
-	// Every other page read-only: each cut takes two slots, so the 8-slot table holds four; the fifth is HV_ERROR.
-	bool asExpected = true;
-	for (uint64_t page = 0; page < 8; page++)
-		asExpected = asExpected &&
-		             hvMemProtect(m, kPlatform, page * k4K * 2, k4K, kHvMemRead) == (page < 4 ? kHvSuccess : kHvError);
-	CHECK(asExpected);
+	// Every other page read-only: 512 pages, 256 cuts, all accepted.
+	bool ok = true;
+	for (uint64_t page = 0; page < 256; page++)
+		ok = ok && hvMemProtect(m, kPlatform, page * k4K * 2, k4K, kHvMemRead) == kHvSuccess;
+	CHECK(ok);
+	CHECK_EQ(m.count, 512u);
+	CHECK(hvMemFault(m, kPlatform, 0x0000, kW) == HvNpfResult::Protection);
+	CHECK(hvMemFault(m, kPlatform, 0x1000, kW) == HvNpfResult::Resolved);
+	// The same protection page by page merges as it goes (the first 256 pages become one entry, the other 256 stay
+	// alternating), then the whole range at once.
+	for (uint64_t page = 0; page < 128; page++)
+		ok = ok && hvMemProtect(m, kPlatform, page * k4K * 2, k4K, kRwx) == kHvSuccess;
+	CHECK(ok);
+	CHECK_EQ(m.count, 257u);
 	CHECK(hvMemProtect(m, kPlatform, 0, k2M, kRwx) == kHvSuccess);
-	uint32_t used = 0;
-	for (const HvBinding &b : gBindings)
-		used += b.used ? 1u : 0u;
-	CHECK_EQ(used, 1u);
+	CHECK_EQ(m.count, 1u);
 	CHECK(hvMemFault(m, kPlatform, 0x1000, kW) == HvNpfResult::Resolved);
 	CHECK(consistent(m));
+	hvMemDestroy(m, kPlatform);
+	CHECK(m.bindings == nullptr);
+	CHECK(gA.live.empty());
 }

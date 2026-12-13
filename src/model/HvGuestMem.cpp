@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 ownback and the Ryzentosh contributors.
 //
-// Guest memory: bind, pin on the first NPT fault, unpin (HvGuestMem.h).
+// Guest memory: bind, pin on the first NPT fault, unpin (HvGuestMem.h). The binding table is a sorted array of
+// disjoint intervals that grows by doubling (ruling 4 on the M2b checkpoint).
 
 #include "HvGuestMem.h"
 #include "HvTraps.h"
@@ -10,87 +11,106 @@ namespace RyzentoshCPUModel {
 
 namespace {
 
+constexpr uint32_t kMinCapacity = 16;
+
 uint64_t endOf(const HvBinding &b) { return b.gpa + b.size; }
 uint64_t maxU(uint64_t a, uint64_t b) { return a > b ? a : b; }
 uint64_t minU(uint64_t a, uint64_t b) { return a < b ? a : b; }
 
-bool overlaps(const HvBinding &b, uint64_t gpa, uint64_t size) {
-	return b.used && b.gpa < gpa + size && gpa < endOf(b);
-}
-
-uint32_t freeSlots(const HvGuestMem &mem) {
-	uint32_t n = 0;
-	for (uint32_t i = 0; i < mem.capacity; i++)
-		if (!mem.bindings[i].used)
-			n++;
-	return n;
-}
-
-HvBinding *freeSlot(HvGuestMem &mem) {
-	for (uint32_t i = 0; i < mem.capacity; i++)
-		if (!mem.bindings[i].used)
-			return &mem.bindings[i];
-	return nullptr;
-}
-
-// The slots a sub-range change needs: one per binding cut at both ends by [gpa, gpa + size) (it becomes two pieces
-// outside the range, plus the piece inside for protect).
-uint32_t slotsNeeded(const HvGuestMem &mem, uint64_t gpa, uint64_t size, bool keepMiddle) {
-	uint32_t n = 0;
-	for (uint32_t i = 0; i < mem.capacity; i++) {
-		const HvBinding &b = mem.bindings[i];
-		if (!overlaps(b, gpa, size))
-			continue;
-		const bool head = b.gpa < gpa, tail = endOf(b) > gpa + size;
-		uint32_t pieces = (head ? 1u : 0u) + (tail ? 1u : 0u) + (keepMiddle ? 1u : 0u);
-		if (pieces > 1)
-			n += pieces - 1;
+// The first binding that ends after gpa (count if none): the one holding gpa, or the next one.
+uint32_t firstEndingAfter(const HvGuestMem &mem, uint64_t gpa) {
+	uint32_t lo = 0, hi = mem.count;
+	while (lo < hi) {
+		const uint32_t mid = lo + (hi - lo) / 2;
+		if (endOf(mem.bindings[mid]) <= gpa)
+			lo = mid + 1;
+		else
+			hi = mid;
 	}
-	return n;
+	return lo;
 }
 
-// Cuts every binding overlapping [gpa, gpa + size) so that none straddles the range's edges. The caller made sure
-// slotsNeeded(…, true) slots are free.
-void cutAt(HvGuestMem &mem, uint64_t gpa, uint64_t size) {
+// Room for `extra` more bindings: kHvSuccess, or HV_NO_RESOURCES (the bound, or the allocation failed).
+uint32_t reserve(HvGuestMem &mem, const HvMemPlatform &platform, uint32_t extra) {
+	if (extra > mem.maxBindings || mem.count > mem.maxBindings - extra)
+		return kHvNoResources;
+	const uint32_t need = mem.count + extra;
+	if (need <= mem.capacity)
+		return kHvSuccess;
+	uint64_t want = mem.capacity < kMinCapacity ? kMinCapacity : static_cast<uint64_t>(mem.capacity) * 2;
+	if (want < need)
+		want = need;
+	if (want > mem.maxBindings)
+		want = mem.maxBindings;
+	HvBinding *fresh = platform.allocBindings(platform.ctx, static_cast<uint32_t>(want));
+	if (fresh == nullptr)
+		return kHvNoResources;
+	if (mem.count != 0)
+		__builtin_memcpy(fresh, mem.bindings, mem.count * sizeof(HvBinding));
+	if (mem.bindings != nullptr)
+		platform.freeBindings(platform.ctx, mem.bindings, mem.capacity);
+	mem.bindings = fresh;
+	mem.capacity = static_cast<uint32_t>(want);
+	return kHvSuccess;
+}
+
+// Room was reserved.
+void insertAt(HvGuestMem &mem, uint32_t at, const HvBinding &b) {
+	if (at < mem.count)
+		__builtin_memmove(&mem.bindings[at + 1], &mem.bindings[at], (mem.count - at) * sizeof(HvBinding));
+	mem.bindings[at] = b;
+	mem.count++;
+}
+
+void eraseRange(HvGuestMem &mem, uint32_t from, uint32_t to) {
+	if (to < mem.count)
+		__builtin_memmove(&mem.bindings[from], &mem.bindings[to], (mem.count - to) * sizeof(HvBinding));
+	mem.count -= to - from;
+}
+
+// How many cuts [gpa, gpa + size)'s edges need: one per edge that lies strictly inside a binding.
+uint32_t cutsNeeded(const HvGuestMem &mem, uint64_t gpa, uint64_t size) {
+	uint32_t n = 0;
 	const uint64_t edges[2] = {gpa, gpa + size};
 	for (uint64_t edge : edges) {
-		for (uint32_t i = 0; i < mem.capacity; i++) {
-			HvBinding &b = mem.bindings[i];
-			if (!b.used || !(b.gpa < edge && edge < endOf(b)))
-				continue;
-			HvBinding *t = freeSlot(mem);
-			if (t == nullptr)
-				return;
-			const uint64_t headSize = edge - b.gpa;
-			*t = b;
-			t->gpa = edge;
-			t->uva = b.uva + headSize;
-			t->size = b.size - headSize;
-			b.size = headSize;
-			break;
-		}
+		const uint32_t i = firstEndingAfter(mem, edge);
+		if (i < mem.count && mem.bindings[i].gpa < edge)
+			n++;
 	}
+	return n;
 }
 
-// Merges neighbours that name contiguous task memory with the same protection, so protect's cuts don't use up slots.
-void mergeAll(HvGuestMem &mem) {
-	bool merged = true;
-	while (merged) {
-		merged = false;
-		for (uint32_t i = 0; i < mem.capacity && !merged; i++) {
-			HvBinding &a = mem.bindings[i];
-			if (!a.used)
-				continue;
-			for (uint32_t j = 0; j < mem.capacity; j++) {
-				HvBinding &b = mem.bindings[j];
-				if (i == j || !b.used || endOf(a) != b.gpa || a.uva + a.size != b.uva || a.prot != b.prot ||
-				    a.maxProt != b.maxProt)
-					continue;
-				a.size += b.size;
-				b.used = false;
-				merged = true;
-				break;
-			}
+// Splits the binding that straddles `edge`, if any (room was reserved).
+void cutAt(HvGuestMem &mem, uint64_t edge) {
+	const uint32_t i = firstEndingAfter(mem, edge);
+	if (i >= mem.count || mem.bindings[i].gpa >= edge)
+		return;
+	HvBinding tail = mem.bindings[i];
+	const uint64_t headSize = edge - tail.gpa;
+	mem.bindings[i].size = headSize;
+	tail.gpa = edge;
+	tail.uva += headSize;
+	tail.size -= headSize;
+	insertAt(mem, i + 1, tail);
+}
+
+bool mergeable(const HvBinding &a, const HvBinding &b) {
+	return endOf(a) == b.gpa && a.uva + a.size == b.uva && a.prot == b.prot && a.maxProt == b.maxProt &&
+	       a.backing == b.backing;
+}
+
+// Merges neighbours in [from, to] (indices, clamped) into their left neighbour where they may.
+void mergeAround(HvGuestMem &mem, uint32_t from, uint32_t to) {
+	uint32_t i = from == 0 ? 1 : from;
+	uint32_t last = to + 1 < mem.count ? to + 1 : (mem.count == 0 ? 0 : mem.count - 1);
+	while (i <= last && i < mem.count) {
+		if (mergeable(mem.bindings[i - 1], mem.bindings[i])) {
+			mem.bindings[i - 1].size += mem.bindings[i].size;
+			eraseRange(mem, i, i + 1);
+			if (last > 0)
+				last--;
+		} else {
+			i++;
 		}
 	}
 }
@@ -99,18 +119,12 @@ void mergeAll(HvGuestMem &mem) {
 bool covered(const HvGuestMem &mem, uint64_t gpa, uint64_t size) {
 	uint64_t at = gpa;
 	const uint64_t end = gpa + size;
+	uint32_t i = firstEndingAfter(mem, gpa);
 	while (at < end) {
-		bool found = false;
-		for (uint32_t i = 0; i < mem.capacity; i++) {
-			const HvBinding &b = mem.bindings[i];
-			if (b.used && b.gpa <= at && at < endOf(b)) {
-				at = endOf(b);
-				found = true;
-				break;
-			}
-		}
-		if (!found)
+		if (i >= mem.count || mem.bindings[i].gpa > at)
 			return false;
+		at = endOf(mem.bindings[i]);
+		i++;
 	}
 	return true;
 }
@@ -135,14 +149,13 @@ bool accessAllowed(uint64_t prot, uint8_t access) {
 uint32_t hvMemMapMax(HvGuestMem &mem, const HvMemPlatform &platform, const HvMapPlan &plan, const HvMaxProt &max) {
 	if (plan.size == 0)
 		return kHvError;
-	for (uint32_t i = 0; i < mem.capacity; i++)
-		if (overlaps(mem.bindings[i], plan.gpa, plan.size))
-			return kHvError;
-	HvBinding *slot = freeSlot(mem);
-	if (slot == nullptr)
-		return kHvError;
+	const uint32_t at = firstEndingAfter(mem, plan.gpa);
+	if (at < mem.count && mem.bindings[at].gpa < plan.gpa + plan.size)
+		return kHvError;   // a gpa already mapped (M)
+	const uint32_t room = reserve(mem, platform, 1);
+	if (room != kHvSuccess)
+		return room;
 	HvBinding b = {};
-	b.used = true;
 	b.gpa = plan.gpa;
 	b.uva = plan.uva;
 	b.size = plan.size;
@@ -152,7 +165,8 @@ uint32_t hvMemMapMax(HvGuestMem &mem, const HvMemPlatform &platform, const HvMap
 	const HvBindResult r = platform.bind(platform.ctx, b);
 	if (r == HvBindResult::RemapFailed)
 		return kHvError;
-	*slot = b;
+	insertAt(mem, at, b);
+	mergeAround(mem, at, at);
 	return r == HvBindResult::Ok && protOk ? kHvSuccess : kHvError;
 }
 
@@ -163,17 +177,45 @@ uint32_t hvMemMap(HvGuestMem &mem, const HvMemPlatform &platform, const HvMapPla
 uint32_t hvMemUnmap(HvGuestMem &mem, const HvMemPlatform &platform, uint64_t gpa, uint64_t size) {
 	if (size == 0)
 		return kHvSuccess;
-	if (slotsNeeded(mem, gpa, size, false) > freeSlots(mem))
-		return kHvError;   // a hole in a binding needs a slot for its tail (design: the table's capacity)
-	cutAt(mem, gpa, size);
-	for (uint32_t i = 0; i < mem.capacity; i++) {
-		HvBinding &b = mem.bindings[i];
-		if (!overlaps(b, gpa, size))
-			continue;
-		unpinRange(mem, platform, b.gpa, b.size);
-		platform.unbind(platform.ctx, b.gpa, b.size);
-		b.used = false;
+	const uint64_t end = gpa + size;
+	uint32_t i = firstEndingAfter(mem, gpa);
+	if (i < mem.count && mem.bindings[i].gpa < gpa && endOf(mem.bindings[i]) > end) {
+		// A hole inside one binding: its tail becomes a new entry.
+		const uint32_t room = reserve(mem, platform, 1);
+		if (room != kHvSuccess)
+			return room;   // nothing changed
+		unpinRange(mem, platform, gpa, size);
+		platform.unbind(platform.ctx, gpa, size);
+		HvBinding tail = mem.bindings[i];
+		const uint64_t skip = end - tail.gpa;
+		tail.gpa = end;
+		tail.uva += skip;
+		tail.size -= skip;
+		mem.bindings[i].size = gpa - mem.bindings[i].gpa;
+		insertAt(mem, i + 1, tail);
+		return kHvSuccess;
 	}
+	uint32_t keepFrom = i;   // entries [keepFrom, removeTo) are removed whole
+	uint32_t removeTo = i;
+	for (; i < mem.count && mem.bindings[i].gpa < end; i++) {
+		HvBinding &b = mem.bindings[i];
+		const uint64_t lo = maxU(b.gpa, gpa), hi = minU(endOf(b), end);
+		unpinRange(mem, platform, lo, hi - lo);
+		platform.unbind(platform.ctx, lo, hi - lo);
+		if (b.gpa < gpa) {
+			b.size = gpa - b.gpa;   // the head stays
+			keepFrom = i + 1;
+		} else if (endOf(b) > end) {
+			const uint64_t skip = end - b.gpa;   // the tail stays
+			b.gpa = end;
+			b.uva += skip;
+			b.size -= skip;
+			break;
+		}
+		removeTo = i + 1;
+	}
+	if (removeTo > keepFrom)
+		eraseRange(mem, keepFrom, removeTo);
 	return kHvSuccess;
 }
 
@@ -184,27 +226,28 @@ uint32_t hvMemProtectMax(HvGuestMem &mem, const HvMemPlatform &platform, uint64_
 	if (!covered(mem, gpa, size))
 		return kHvError;   // vm_protect over a hole fails (M)
 	const uint64_t newProt = prot & kHvMemProtMask;
-	for (uint32_t i = 0; i < mem.capacity; i++) {
+	for (uint32_t i = firstEndingAfter(mem, gpa); i < mem.count && mem.bindings[i].gpa < gpa + size; i++) {
 		const HvBinding &b = mem.bindings[i];
-		if (!overlaps(b, gpa, size))
-			continue;
 		const uint64_t maxNow = max.set ? (max.prot & kHvMemProtMask) : b.maxProt;
 		if ((maxNow & ~b.maxProt) != 0 || (newProt & ~maxNow) != 0)
 			return kHvError;   // the max can only be lowered, and the current protection can't exceed it
 	}
-	if (slotsNeeded(mem, gpa, size, true) > freeSlots(mem))
-		return kHvError;
-	cutAt(mem, gpa, size);
-	for (uint32_t i = 0; i < mem.capacity; i++) {
-		HvBinding &b = mem.bindings[i];
-		if (!overlaps(b, gpa, size))
-			continue;
+	const uint32_t room = reserve(mem, platform, cutsNeeded(mem, gpa, size));
+	if (room != kHvSuccess)
+		return room;   // nothing changed
+	cutAt(mem, gpa);
+	cutAt(mem, gpa + size);
+	const uint32_t from = firstEndingAfter(mem, gpa);
+	uint32_t to = from;
+	for (; to < mem.count && mem.bindings[to].gpa < gpa + size; to++) {
+		HvBinding &b = mem.bindings[to];
 		unpinRange(mem, platform, b.gpa, b.size);
 		if (max.set)
 			b.maxProt = max.prot & kHvMemProtMask;
 		b.prot = newProt;
 	}
-	mergeAll(mem);
+	if (to > from)
+		mergeAround(mem, from, to - 1);
 	return kHvSuccess;
 }
 
@@ -213,23 +256,23 @@ uint32_t hvMemProtect(HvGuestMem &mem, const HvMemPlatform &platform, uint64_t g
 }
 
 void hvMemDestroy(HvGuestMem &mem, const HvMemPlatform &platform) {
-	for (uint32_t i = 0; i < mem.capacity; i++) {
-		HvBinding &b = mem.bindings[i];
-		if (!b.used)
-			continue;
+	for (uint32_t i = 0; i < mem.count; i++) {
+		const HvBinding &b = mem.bindings[i];
 		unpinRange(mem, platform, b.gpa, b.size);
 		platform.unbind(platform.ctx, b.gpa, b.size);
-		b.used = false;
 	}
+	if (mem.bindings != nullptr)
+		platform.freeBindings(platform.ctx, mem.bindings, mem.capacity);
+	mem.bindings = nullptr;
+	mem.count = 0;
+	mem.capacity = 0;
 	mem.pinnedBytes = 0;
 }
 
 const HvBinding *hvMemFind(const HvGuestMem &mem, uint64_t gpa) {
-	for (uint32_t i = 0; i < mem.capacity; i++) {
-		const HvBinding &b = mem.bindings[i];
-		if (b.used && b.gpa <= gpa && gpa < endOf(b))
-			return &b;
-	}
+	const uint32_t i = firstEndingAfter(mem, gpa);
+	if (i < mem.count && mem.bindings[i].gpa <= gpa)
+		return &mem.bindings[i];
 	return nullptr;
 }
 

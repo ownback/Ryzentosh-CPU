@@ -22,9 +22,12 @@
 //
 // The translation (AMD APM vol. 2 appendix C exit codes and §15.7 EXITINFO; Intel SDM vol. 3 appendix C basic exit
 // reasons and table 28-x qualifications). Design, not RE (ruling 4 on PR CPU#14): VMRUN refused the state, and any SVM
-// code without a VMX twin, -> 0x80000000 | 33; VINTR -> 7 (interrupt window); IRET -> 8 (NMI window); the SVM-only
-// instructions (VMRUN 20, VMLOAD 21, VMSAVE 22, STGI/CLGI/SKINIT/INVLPGA 18) -> the nearest VMX instruction exit, which
-// clients answer with #UD.
+// code without a VMX twin, -> 0x80000000 | 33; VINTR -> 7 (interrupt window); IRET -> 8 (NMI window).
+// Instructions behave as on an Intel Mac with the same guest (ruling 3 on the M2b checkpoint, PR CPU#14): the AMD-only
+// ones (VMRUN, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, INVLPGA, RDPRU) are intercepted and raise #UD, which goes to
+// user space as exit 0 with vector 6 only when the client's exception bitmap intercepts #UD and is injected otherwise;
+// no exit 20, 21 or 22 is invented. VMCALL (0F 01 C1) is #UD on AMD: #UD is always intercepted, and the backend decodes
+// the bytes at the guest's RIP and reports exit 18 (VMCALL exits unconditionally on Intel).
 
 #pragma once
 
@@ -92,5 +95,20 @@ bool hvIrqResume(bool astPending, bool kickPending, bool pmuExposed, bool guestP
 
 // Before VMRUN: an AST or kick pending makes the guest exit at once (exit 1).
 bool hvEnterForcesExit(bool astPending, bool kickPending);
+
+// ---- #UD and the AMD-only instructions (ruling 3) ----------------------------------------------------------------
+constexpr uint32_t kHvVmcallLength = 3;   // 0F 01 C1
+
+// VMRUN 0x80, VMMCALL 0x81, VMLOAD 0x82, VMSAVE 0x83, STGI 0x84, CLGI 0x85, SKINIT 0x86, INVLPGA 0x7a, RDPRU 0x8e.
+bool hvSvmExitIsAmdOnly(uint64_t code);
+
+enum class HvUdAction : uint8_t {
+	Vmcall,          // exit 18 to user space (RIP unchanged; the instruction length is kHvVmcallLength)
+	ExceptionExit,   // exit 0 to user space with vector 6 (the client's exception bitmap has bit 6)
+	InjectUd,        // inject #UD into the guest and resume
+};
+// A #UD intercept (amdOnly false; `fetched` holds the `length` instruction bytes readable at the guest's RIP) or an
+// AMD-only instruction's intercept (amdOnly true; the bytes aren't looked at).
+HvUdAction hvUdAction(bool amdOnly, const uint8_t *fetched, uint32_t length, bool clientInterceptsUd);
 
 } // namespace RyzentoshCPUModel

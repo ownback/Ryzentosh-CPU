@@ -156,7 +156,7 @@ TEST(hvexit_translate_simple_reasons) {
 		uint32_t reason;
 	} kRows[] = {
 		{kSvmExitCpuid, kVmxCpuid},         {kSvmExitHlt, kVmxHlt},           {kSvmExitIntr, kVmxExternalInterrupt},
-		{kSvmExitVintr, kVmxInterruptWindow}, {kSvmExitShutdown, kVmxTripleFault}, {kSvmExitVmmcall, kVmxVmcall},
+		{kSvmExitVintr, kVmxInterruptWindow}, {kSvmExitShutdown, kVmxTripleFault}, {kSvmExitVmmcall, kVmxExceptionNmi},
 		{kSvmExitRdtsc, kVmxRdtsc},         {kSvmExitRdtscp, kVmxRdtscp},     {kSvmExitRdpmc, kVmxRdpmc},
 		{kSvmExitPause, kVmxPause},         {kSvmExitInvlpg, kVmxInvlpg},     {kSvmExitInvd, kVmxInvd},
 		{kSvmExitWbinvd, kVmxWbinvd},       {kSvmExitXsetbv, kVmxXsetbv},
@@ -214,4 +214,44 @@ TEST(hvexit_translate_cr_access) {
 	e = tr(kSvmExitCrRead + 3, (1ull << 63) | 5);              // MOV RBP, CR3
 	CHECK_EQ(e.reason, kVmxCrAccess);
 	CHECK((e.qualification & 0xfff) == (3u | 1u << 4 | 5u << 8));
+}
+
+// ---- Ruling 3 on the M2b checkpoint: instructions behave as on an Intel Mac with the same guest --------------------
+
+TEST(hvexit_amd_only_instructions_raise_ud) {
+	// VMRUN, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, INVLPGA and RDPRU raise #UD on Intel: never exits 18-22.
+	static const uint64_t kAmdOnly[] = {0x80, kSvmExitVmmcall, 0x82, 0x83, 0x84, 0x85, 0x86, 0x7a, 0x8e};
+	bool all = true;
+	for (uint64_t code : kAmdOnly) {
+		all = all && hvSvmExitIsAmdOnly(code);
+		const HvVmxExit e = tr(code);
+		all = all && e.reason == kVmxExceptionNmi && e.reason != kVmxVmcall;
+		// #UD reaches user space as exit 0 vector 6 only when the client's exception bitmap intercepts #UD.
+		all = all && hvUdAction(true, nullptr, 0, true) == HvUdAction::ExceptionExit;
+		all = all && hvUdAction(true, nullptr, 0, false) == HvUdAction::InjectUd;
+	}
+	CHECK(all);
+	CHECK(!hvSvmExitIsAmdOnly(kSvmExitCpuid));
+	CHECK(!hvSvmExitIsAmdOnly(kSvmExitHlt));
+	CHECK(!hvSvmExitIsAmdOnly(kSvmExitException + 6));
+	CHECK(!hvSvmExitIsAmdOnly(kSvmExitNpf));
+}
+
+TEST(hvexit_vmcall_is_exit_18_through_ud) {
+	// VMCALL (0F 01 C1) is #UD on AMD; the #UD intercept decodes it and reports exit 18, whatever the bitmap says.
+	const uint8_t vmcall[] = {0x0f, 0x01, 0xc1, 0x90};
+	CHECK(hvUdAction(false, vmcall, 4, false) == HvUdAction::Vmcall);
+	CHECK(hvUdAction(false, vmcall, 3, true) == HvUdAction::Vmcall);
+	CHECK_EQ(kHvVmcallLength, 3u);
+	// Fewer bytes than the instruction (the fetch stopped at an unmapped page) is not a VMCALL.
+	CHECK(hvUdAction(false, vmcall, 2, false) == HvUdAction::InjectUd);
+	CHECK(hvUdAction(false, nullptr, 0, true) == HvUdAction::ExceptionExit);
+	// VMMCALL's bytes (0F 01 D9) and UD2 (0F 0B) are a plain #UD.
+	const uint8_t vmmcall[] = {0x0f, 0x01, 0xd9};
+	const uint8_t ud2[] = {0x0f, 0x0b, 0x90};
+	CHECK(hvUdAction(false, vmmcall, 3, false) == HvUdAction::InjectUd);
+	CHECK(hvUdAction(false, vmmcall, 3, true) == HvUdAction::ExceptionExit);
+	CHECK(hvUdAction(false, ud2, 3, true) == HvUdAction::ExceptionExit);
+	// An AMD-only instruction's exit is never decoded as a VMCALL.
+	CHECK(hvUdAction(true, vmcall, 3, false) == HvUdAction::InjectUd);
 }

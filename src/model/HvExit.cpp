@@ -11,7 +11,7 @@ namespace RyzentoshCPUModel {
 namespace {
 
 constexpr uint32_t kVmxInit = 3, kVmxSmi = 6, kVmxNmiWindow = 8, kVmxTaskSwitch = 9, kVmxRsm = 17;
-constexpr uint32_t kVmxVmlaunch = 20, kVmxVmptrld = 21, kVmxVmptrst = 22, kVmxMwait = 36, kVmxMonitor = 39;
+constexpr uint32_t kVmxMwait = 36, kVmxMonitor = 39;
 constexpr uint32_t kVmxGdtrIdtr = 46, kVmxLdtrTr = 47, kVmxInvpcid = 58;
 constexpr uint32_t kVmxEntryInvalidState = kVmxEntryFailure | 33;
 
@@ -21,7 +21,7 @@ constexpr uint64_t kSvmExitIdtrRead = 0x66, kSvmExitTrWrite = 0x6d, kSvmExitIret
 constexpr uint64_t kSvmExitTaskSwitch = 0x7d, kSvmExitVmrun = 0x80, kSvmExitVmload = 0x82, kSvmExitVmsave = 0x83;
 constexpr uint64_t kSvmExitStgi = 0x84, kSvmExitClgi = 0x85, kSvmExitSkinit = 0x86, kSvmExitIcebp = 0x88;
 constexpr uint64_t kSvmExitInvlpga = 0x7a, kSvmExitMonitor = 0x8a, kSvmExitMwait = 0x8b, kSvmExitMwaitCond = 0x8c;
-constexpr uint64_t kSvmExitInvpcid = 0xa2;
+constexpr uint64_t kSvmExitRdpru = 0x8e, kSvmExitInvpcid = 0xa2;
 
 HvVmxExit simple(uint32_t reason) { return {reason, 0, 0}; }
 
@@ -132,18 +132,15 @@ HvVmxExit hvTranslateExit(const HvSvmExit &e) {
 	case kSvmExitShutdown:
 		return simple(kVmxTripleFault);
 	case kSvmExitVmrun:
-		return simple(kVmxVmlaunch);
 	case kSvmExitVmmcall:
-		return simple(kVmxVmcall);
 	case kSvmExitVmload:
-		return simple(kVmxVmptrld);
 	case kSvmExitVmsave:
-		return simple(kVmxVmptrst);
 	case kSvmExitStgi:
 	case kSvmExitClgi:
 	case kSvmExitSkinit:
 	case kSvmExitInvlpga:
-		return simple(kVmxVmcall);   // SVM-only instructions: the nearest VMX instruction exit (design)
+	case kSvmExitRdpru:
+		return simple(kVmxExceptionNmi);   // #UD, as on Intel (ruling 3): hvUdAction decides inject or exit 0
 	case kSvmExitIcebp:
 		return simple(kVmxExceptionNmi);
 	case kSvmExitRdtscp:
@@ -173,6 +170,30 @@ bool hvIrqResume(bool astPending, bool kickPending, bool pmuExposed, bool guestP
 }
 
 bool hvEnterForcesExit(bool astPending, bool kickPending) { return astPending || kickPending; }
+
+bool hvSvmExitIsAmdOnly(uint64_t c) {
+	switch (c) {
+	case kSvmExitVmrun:
+	case kSvmExitVmmcall:
+	case kSvmExitVmload:
+	case kSvmExitVmsave:
+	case kSvmExitStgi:
+	case kSvmExitClgi:
+	case kSvmExitSkinit:
+	case kSvmExitInvlpga:
+	case kSvmExitRdpru:
+		return true;
+	default:
+		return false;
+	}
+}
+
+HvUdAction hvUdAction(bool amdOnly, const uint8_t *fetched, uint32_t length, bool clientInterceptsUd) {
+	if (!amdOnly && fetched != nullptr && length >= kHvVmcallLength && fetched[0] == 0x0f && fetched[1] == 0x01 &&
+	    fetched[2] == 0xc1)
+		return HvUdAction::Vmcall;
+	return clientInterceptsUd ? HvUdAction::ExceptionExit : HvUdAction::InjectUd;
+}
 
 HvExitDecision hvDecideExit(uint32_t vmxReason, const HvExitContext &c) {
 	const HvExitDecision resume = {HvExitAction::Resume, kHvSuccess, false};

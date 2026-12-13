@@ -18,11 +18,15 @@
 //    again with the new protection).
 //  - A fault on a unit that is already (partly) pinned releases those pages first and pins the unit again, so the
 //    count stays exact whatever the unit (the kernel's NPT never faults on a present page but for a vCPU race).
-//  - Bindings: map makes one; unmap and protect of a sub-range cut it (design); protect merges neighbours that name
-//    contiguous task memory with the same protection. A cut that needs a slot the table doesn't have -> HV_ERROR
-//    (design: the table's capacity). Protect over a hole -> HV_ERROR (vm_protect's rule, M); unmap ignores holes
-//    (RE 2: the deallocation's result is ignored). MAXPROT (RE 2 item 2): the max can only be lowered and the
-//    current protection never exceeds it, else HV_ERROR (vm_protect's rule, M).
+//  - Bindings (ruling 4 on the M2b checkpoint, PR CPU#14): a dynamic interval table, sorted by GPA, with no small
+//    fixed capacity. Map makes one; unmap and protect of a sub-range cut it (design); map and protect merge
+//    neighbours whose GPAs and task VAs are contiguous and whose protection, max protection and backing token agree,
+//    so a client's per-page protect calls coalesce again. The table grows through the platform's allocator; an
+//    allocation that fails, or a table that would pass maxBindings, answers HV_NO_RESOURCES (design: that bound
+//    exists only against a DoS, kHvMaxBindings by default, and is far above what T4's QEMU guest needs). Protect over a
+//    hole -> HV_ERROR (vm_protect's rule, M); unmap ignores holes (RE 2: the deallocation's result is ignored).
+//    MAXPROT (RE 2 item 2): the max can only be lowered and the current protection never exceeds it, else HV_ERROR
+//    (vm_protect's rule, M).
 // The pin unit is 4 KiB in the kernel (ruling 5 on PR CPU#14; any unit works here). The cap (D5, decided after RE 2
 // item 5): the kernel sets capBytes to UINT64_MAX and its pin hook checks each pin with XNU's
 // mach_vm_wire_level_monitor(pages) first; a refusal makes the pin fail (Failed: the run returns HV_ERROR). Pins are
@@ -43,13 +47,16 @@ enum class HvNpfResult : uint8_t { Resolved, NotMapped, Protection, OverCap, Fai
 constexpr uint8_t kHvAccessRead = 1, kHvAccessWrite = 2, kHvAccessExec = 4;
 
 struct HvBinding {
-	bool used;
 	uint64_t gpa;
 	uint64_t uva;    // the task VA at map time
 	uint64_t size;
 	uint64_t prot;   // kHvMemRead/Write/Exec/Uexec
 	uint64_t maxProt;   // the max protection (HV_MEMORY_MAXPROT), kHvMemProtMask unless lowered
+	uint64_t backing;   // the platform's token for what was bound (0: the task's own range); merges need it equal
 };
+
+// The DoS bound on one VM's binding table (design, ruling 4): 2^18 entries of 48 bytes (12 MiB of kernel memory).
+constexpr uint32_t kHvMaxBindings = 1u << 18;
 
 enum class HvBindResult : uint8_t { Ok, RemapFailed, ProtectFailed };
 
@@ -62,32 +69,39 @@ struct HvMemPlatform {
 	bool (*pin)(void *ctx, const HvBinding &binding, uint64_t gpa, uint64_t bytes);
 	// Remove the NPT leaves in [gpa, gpa + size) and unwire them; returns the bytes that were pinned there.
 	uint64_t (*unpin)(void *ctx, uint64_t gpa, uint64_t size);
+	// The binding table's storage: `count` entries, or NULL; and its release.
+	HvBinding *(*allocBindings)(void *ctx, uint32_t count);
+	void (*freeBindings)(void *ctx, HvBinding *bindings, uint32_t count);
 };
 
-// One VM's guest memory (one address space). Zero pinnedBytes and unused bindings at VM creation.
+// One VM's guest memory (one address space). At creation: no table (NULL, count and capacity 0), maxBindings set.
 struct HvGuestMem {
-	HvBinding *bindings;
+	HvBinding *bindings;   // sorted by gpa, disjoint; [0, count) in use, `capacity` allocated
+	uint32_t count;
 	uint32_t capacity;
+	uint32_t maxBindings;  // kHvMaxBindings in the kernel
 	uint64_t pinnedBytes;
 	uint64_t capBytes;   // UINT64_MAX in the kernel (D5: XNU's wire limit, checked in the pin hook)
 	uint64_t pinUnit;    // 4 KiB in the kernel
 };
 
-// Step f-g of hv_vm_map for a plan that passed hvPlanMap: overlap with a binding -> HV_ERROR; RemapFailed -> HV_ERROR;
-// ProtectFailed -> HV_ERROR with the binding kept; no free binding -> HV_ERROR.
+// Step f-g of hv_vm_map for a plan that passed hvPlanMap: overlap with a binding -> HV_ERROR; no room for the binding
+// (allocation failure or maxBindings) -> HV_NO_RESOURCES; RemapFailed -> HV_ERROR; ProtectFailed -> HV_ERROR with the
+// binding kept.
 uint32_t hvMemMap(HvGuestMem &mem, const HvMemPlatform &platform, const HvMapPlan &plan);
 // The same with HV_MEMORY_MAXPROT (HvMap.h hvMaxProtOf): a current protection above the new max -> HV_ERROR, the
 // binding kept with the protection clipped to the max.
 uint32_t hvMemMapMax(HvGuestMem &mem, const HvMemPlatform &platform, const HvMapPlan &plan, const HvMaxProt &max);
-// Task trap 5 (gpa and size rounded as hv_vm_map's). Any sub-range of a binding.
+// Task trap 5 (gpa and size rounded as hv_vm_map's). Any sub-range of a binding; a cut that finds no room ->
+// HV_NO_RESOURCES, nothing changed.
 uint32_t hvMemUnmap(HvGuestMem &mem, const HvMemPlatform &platform, uint64_t gpa, uint64_t size);
-// Task trap 6.
+// Task trap 6. A cut that finds no room -> HV_NO_RESOURCES, nothing changed.
 uint32_t hvMemProtect(HvGuestMem &mem, const HvMemPlatform &platform, uint64_t gpa, uint64_t size, uint64_t prot);
 uint32_t hvMemProtectMax(HvGuestMem &mem, const HvMemPlatform &platform, uint64_t gpa, uint64_t size, uint64_t prot,
                          const HvMaxProt &max);
 // The binding that holds gpa, or NULL.
 const HvBinding *hvMemFind(const HvGuestMem &mem, uint64_t gpa);
-// VM destroy and task_destroy.
+// VM destroy and task_destroy: unpins and unbinds everything and frees the table.
 void hvMemDestroy(HvGuestMem &mem, const HvMemPlatform &platform);
 // An NPT fault at gpa with `access` (kHvAccess* bits).
 HvNpfResult hvMemFault(HvGuestMem &mem, const HvMemPlatform &platform, uint64_t gpa, uint8_t access);
