@@ -109,6 +109,9 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-
     green, HV 351 imports, none at 0.
   - **EFI candidate:** a vCPU can run from f6ab791 (traps 0/1 enter the guest), but the first candidate is aa78be0
     (f6ab791 lacks the DR7 disarm before the guest DR0-3 load and injects #UD for VMCALL). Not hardware-tested.
+    **Smoke tests only, not a VZ boot:** every MSR is intercepted and the MSR value transport is missing, so LSTAR,
+    STAR, CSTAR, SFMASK and KERNEL_GS_BASE never reach the VMCB (no 64-bit guest using SYSCALL works under VZ or
+    QEMU), and the TSC-relative option is ignored.
   - **2d decisions for the Architect:** a dirty control outside the advertised caps, or an invalid FP image, makes
     the run answer HV_ERROR; MISC no longer advertises HLT activity, so activity != 0 is entry failure 0x80000021; a
     kick, AST or passed deadline before VMRUN synthesizes exit 1/52 without entering; NMI-window exiting is an
@@ -127,16 +130,26 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-
     (`hvTprBelowThreshold`, `hvTprFromCr8`); the same check right after entry synthesizes exit 43 without entering,
     except with an event to inject (approximation: the guest enters first). `make test` 453 tests; bench green, HV 356
     imports, none at 0.
-  - **MSR traps 3/4/10: blocked on RE.** The model (`HvMsr`) and the MSRPM rule are done, but the user<->kernel value
-    protocol is not recorded: how the framework's read_msr/write_msr use rw+0x7d0 and the valid bitmap at +0xc50,
+  - **MSR traps 3/4/10 and their value transport: not done.** Traps 3/4/10's codes and MSRPM effect are recorded
+    (RE 2 items 1-2) and modelled (`hvMsrManage`, `hvMsrSetAccess`, `hvMsrpmApply`); wiring them needs
+    `hvMsrManualSwapList` in enterGuest in the same commit. The value transport is not recorded from AppleHV: how the framework's read_msr/write_msr use rw+0x7d0 and the valid bitmap at +0xc50,
     thread trap 7's argument for an MSR cache miss, what prepare_run does with pending bit 0x4, and the RO store-list
     page with the ro+0x58 positions (assignment, and compaction on trap 4). Needs an RE pass on AppleHV 3D8ED9BA and
-    the framework E6A1094A before 2e's MSR part; VZ needs trap 10.
+    the framework E6A1094A before 2e's MSR part; VZ needs trap 10. **But amdhv 627b9f1 implements it**
+    (`kext/Source/core/Frontend.cpp`: `kRwMsrVal` 0x7d0, `kRwMsrValid` 0xc50; its checklist reports managed/native MSR
+    round-trips working on hardware), so the next session can derive it with a PROVENANCE row, marking what AppleHV
+    doesn't confirm as M, instead of waiting for RE (Architect's call).
   - **TSC: blocked on RE.** Slot 92 (TSC offset) is published from the kernel's offset, which stays 0. Not recorded:
     what prepare_run does with pending 0x100 and the TSC-relative value at rw+0xc78 (VZ creates its vCPUs
     TSC-relative, so this comes first), what it writes to rw+0xc68/+0xc70, `tsc_sync_callback`'s offset rule for
     vm_sync_tsc (task trap 7, `mp_rendezvous_no_intrs`; its KPI set unchecked), and the resume side of vm+0x2a0 /
-    vcpu+0x188 (A0 open item 3, O10). Needs the same RE pass.
+    vcpu+0x188 (A0 open item 3, O10). amdhv 627b9f1 implements all three (`Frontend.cpp` `kRwTscRelative`,
+    `tVmSyncTsc`; `svm/TscOffset.hpp`: guest TSC = hv_tsc_clock() + relative; `VmShared::syncTsc`;
+    `tests/tsc_offset_test.cpp`): derivable the same way.
+  - **TPR decision for the Architect:** per Intel SDM §26.2.1.1, with the TPR shadow on and neither "virtualize APIC
+    accesses" nor "virtual-interrupt delivery", threshold bits 31:4 must be 0 and threshold[3:0] > VTPR[7:4] is a
+    VM-entry check failure, not exit 43 after entry (§26.7.7 needs APIC-access virtualization). b0af40a synthesizes
+    exit 43 at entry and ignores bits 31:4. VZ uses threshold 0, so nothing it does is affected.
   - **Remaining:** slice e: the MSR traps (after the RE above; MSRPM via `hvMsrpmApply`, managed values into the
     VMCB save fields and the manual swap list); TSC (vm_sync_tsc task trap
     7, TSC-relative, suspend/resume). Then items 3-8: client policy and limits, mitigation sysctls and vm_create flag
