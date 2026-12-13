@@ -93,26 +93,35 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-
   - **Item 2, slice d1** (model only): `src/model/HvSvmControls`, the default-deny VMCB intercepts (§4.9) from the
     client's VMX controls, with a randomized test that no client input removes the always-on set.
     `make test` 415 tests; bench kext/analyze/symbols/kclink green, HV 339 imports, none at 0.
-  - **No commit is an EFI candidate before 2d:** from 3b443bd a publishing variant can create a VM, but no vCPU can
-    run (traps 0/1 answer HV_ERROR). The first candidate is the first commit with the run loop.
-  - **Remaining:** item 2 slice d, in sub-slices that each build: d1 rest (the XRSTOR-image validator from amdhv
-    `FpuState.hpp`, the preemption-timer/deadline -> exit 52 conversion, the VMCS guest-state slots <-> VMCB with
-    EFER.SVME hidden, the exit-info writeback into slots 81-92); d2 per-vCPU kernel objects (guest and host VMCB,
-    MSRPM, a global all-ones IOPM, the thread_call, FPU area, PKRU), allocated before publish and freed on every path;
-    d3 the run loop and traps 0/1 (the first EFI candidate; XCR0 and PKRU folded in; `cpu_number() >= 64` answers
-    HV_ERROR; check `hv_ast_pending` and the thread_call/IPI KPIs in the KDK sets first); d4 the #UD/VMCALL decode (a
-    guest linear->GPA walker, model-tested). Then slice e (MSR/PIO/TPR), items 3-8.
-    KPIs for d3/e (KDK symbol sets, 25G241): `hv_ast_pending`, `hv_get_volatile_state`, `mp_cpus_kick`,
-    `thread_call_cancel_wait`, `hv_io_notifier_grp_alloc/add/remove/fire/free` in com.apple.kpi.private;
-    `thread_call_allocate_with_options`, `thread_call_enter_delayed`, `thread_call_free` in com.apple.kpi.mach;
-    `ml_set_interrupts_enabled` in libkern; `thread_call_enter_delayed_with_leeway` is in no set. Check
-    `mp_cpus_kick`'s prototype and that it doesn't wait (KDK disassembly) before use.
-    d3 notes: VINTR (exit 7) fires only with a pending V_IRQ: with interrupt-window exiting set V_IRQ, V_IGN_TPR and
-    V_INTR_PRIO 0xF before VMRUN and clear them after; dispatch/preempt touch only HvVcpu atomics (the vCPU outlives
-    its VM's regions; no lock at splsched); the host XSAVE area is per vCPU, 64-byte aligned, never on the stack;
-    SVM exit 0xA2 (INVPCID, intercepted by 2d1 unless enabled and INVLPG exiting is clear) is #UD without "enable
-    INVPCID" and VMX exit 58 with it. `HvSvmRun.S` names a
-    `HvSvmVcpu.cpp` for its GPR offsets that d2/d3 must create. The production build still publishes nothing.
+  - **Item 2, slice d** (3d1092a, f6ab791, and the 2d4 commit): d1 rest in the model (`HvVmcsState`: the
+    guest-state slots <-> VMCB with EFER.SVME/CR4.VMXE hidden, event injection, exit info into slots 81-91;
+    `HvFpu`: the XRSTOR-image validator; `HvDeadline`: preemption timer/deadline -> exit 52; `hvTranslateExit` fills
+    instruction length, interruption info, error code, #PF linear). d2 `src/hv/HvObjects.h`, `src/hv/HvSvmVcpu`:
+    per-vCPU VMCB, host save area, MSRPM, FP areas, thread_call, allocated before publish. d3 the run loop behind
+    thread traps 0/1 (prepare -> VMCB -> interrupts-off VMRUN window with XCR0/PKRU/DR/TSC_AUX/SPEC_CTRL swaps,
+    FLUSH_CMD under mitigation 0x01, RSB fill -> exit handling -> publish of every slot, the register file and the FP
+    image). d4 `src/model/HvGuestWalk` (the guest's linear -> GPA walk, all paging modes, `test_hvwalk`) and
+    `memRead` (pinned memory only): a #UD outside event delivery fetches the bytes at RIP, VMCALL is exit 18 (length
+    3, RIP unchanged) before the client's bitmap, anything else exit 0 vector 6 or injected. New imports (KDK sets,
+    25G241): `hv_ast_pending`, `mp_cpus_kick` (KDK disassembly: KICK IPI, no wait), `hv_get_volatile_state`
+    (private); `thread_call_*`, `mach_absolute_time` (mach); `ml_set_interrupts_enabled` (libkern); `cpu_number`
+    (unsupported); `IOMallocAligned`/`IOFreeAligned` (iokit). `make test` 451 tests; bench kext/analyze/symbols/kclink
+    green, HV 351 imports, none at 0.
+  - **EFI candidate:** f6ab791 is the first commit where a vCPU can run (traps 0/1 enter the guest); a publishing
+    variant from here is a candidate. Not hardware-tested.
+  - **2d decisions for the Architect:** a dirty control outside the advertised caps, or an invalid FP image, makes
+    the run answer HV_ERROR; MISC no longer advertises HLT activity, so activity != 0 is entry failure 0x80000021; a
+    kick, AST or passed deadline before VMRUN synthesizes exit 1/52 without entering; NMI-window exiting is an
+    approximation (exit 8 at entry when not blocked; the ADR §4.8 single-step steps 3-4 remain); NPT, NRIP and XSAVE
+    are required (`vm_create` answers HV_ERROR without them); an FP image change is detected by comparison with the
+    kernel copy, not by pending flag 0x80; DRs, TPR and XCR0 are always taken from the register file; host NMI exits
+    are handled like INTR; the timer is armed from the run trap; all MSRs are intercepted until 2e (VZ needs trap 10).
+  - **Remaining:** slice e: MSR traps 3/4/10 by framework index (MSRPM via `hvMsrpmApply`, the managed MSR values
+    into VMCB fields and TSC_AUX); PIO notifiers (task traps 8/9 with copyout before publish,
+    `hv_io_notifier_grp_fire` on IOIO OUT, full RAX, EXIT_FULL); the TPR threshold -> exit 43 (V_TPR/CR8); TSC
+    (vm_sync_tsc task trap 7, TSC-relative, suspend/resume). Then items 3-8: client policy and limits, mitigation
+    sysctls and vm_create flag bits, production publishing `kern.hv_support`, HV os_log, `tools/hvcheck`, docs (ADR,
+    INTERFACES.md, PROVENANCE.md). The production build still publishes nothing.
 - **M2a: the M1 review's findings and the M2 core's tests, written first.**
   - **F1-F7** (ADR-0004 §12 "M2a"): thread trap 13 with no vCPU answers HV_NO_DEVICE; the Makefile refuses a
     publishing HV PlugIn under the production version and `package` with `VARIANT`, and `tools/ci.sh` builds the

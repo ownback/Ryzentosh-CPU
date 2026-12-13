@@ -47,6 +47,7 @@
 #include "../model/HvDeadline.h"
 #include "../model/HvExit.h"
 #include "../model/HvFpu.h"
+#include "../model/HvGuestWalk.h"
 #include "../model/HvMitigations.h"
 #include "../model/HvMsr.h"
 #include "../model/HvNpt.h"
@@ -289,6 +290,34 @@ Step undefinedOpcode(RunCtx &c, HvVmxExit &x) {
 	return Step::Resume;
 }
 
+bool readGuest64(void *space, uint64_t gpa, uint64_t *out) {
+	return memRead(static_cast<HvSpaceMem *>(space), gpa, out, sizeof *out);
+}
+
+// A #UD intercept outside event delivery (2d4, ruling 3): VMCALL (0F 01 C1, #UD on AMD) is exit 18 whatever the
+// client's exception bitmap says; anything else is undefinedOpcode's. The bytes at RIP go through the guest's own
+// tables (HvGuestWalk.h) to pinned memory, one byte at a time (they may straddle a page); what can't be read ends the
+// fetch, and a short fetch isn't VMCALL.
+Step udIntercept(RunCtx &c, HvVmxExit &x) {
+	const uint64_t *vmcs = c.v->vmcs;
+	const HvWalkRegs regs = {vmcs[kCr0], vmcs[kCr3], vmcs[kCr4], vmcs[kEfer]};
+	const bool code64 = (vmcs[kEfer] & kEferLma) != 0 && (vmcs[kAccessRights + 1] & (1u << 13)) != 0;
+	const uint64_t linear = hvInstructionLinear(vmcs[kBase + 1], vmcs[kRip], code64);
+	uint8_t bytes[kHvVmcallLength] = {};
+	uint32_t n = 0;
+	for (; n < kHvVmcallLength; n++) {
+		uint64_t gpa = 0;
+		if (!hvGuestLinearToGpa(regs, linear + n, c.space, readGuest64, &gpa) || !memRead(c.space, gpa, &bytes[n], 1))
+			break;
+	}
+	const bool client = ((vmcs[kExceptionBitmap] >> kExcUd) & 1) != 0;
+	if (hvUdAction(false, bytes, n, client) == HvUdAction::Vmcall) {
+		x = {kVmxVmcall, 0, 0, 0, 0, kHvVmcallLength, 0};
+		return Step::ToUser;
+	}
+	return undefinedOpcode(c, x);
+}
+
 // MOV to CR0/CR4 under a guest/host mask: VMX exits only when an owned bit would change (Intel SDM vol. 3 §26.1.3).
 Step crWrite(RunCtx &c, const vmcb::Control &ctl, uint32_t cr, HvVmxExit &x) {
 	if ((gSvmFeatures & vmcb::kSvmFeatDecodeAssists) == 0 || (ctl.exitInfo1 >> 63) == 0)
@@ -376,10 +405,11 @@ Step handleExit(RunCtx &c, const vmcb::Control &ctl, HvVmxExit &x, uint64_t now)
 	if (code >= kSvmExitException && code <= kSvmExitException + 31) {
 		const uint32_t vector = static_cast<uint32_t>(code - kSvmExitException);
 		const bool client = ((vmcs[kExceptionBitmap] >> vector) & 1) != 0;
-		if (client || (ctl.exitIntInfo & kVmxIntrValid) != 0)
+		const bool delivering = (ctl.exitIntInfo & kVmxIntrValid) != 0;
+		if (vector == kExcUd && !delivering)
+			return udIntercept(c, x);   // VMCALL before the client's bitmap
+		if (client || delivering)
 			return Step::ToUser;   // exit 0 (or an interrupted delivery the client must see)
-		if (vector == kExcUd)
-			return undefinedOpcode(c, x);   // 2d4 decodes VMCALL here
 		if (vector == kExcDb || vector == kExcAc) {
 			injectException(vmcs, vector, vector == kExcAc, vector == kExcAc ? static_cast<uint32_t>(ctl.exitInfo1) : 0);
 			return Step::Resume;
@@ -606,6 +636,7 @@ uint32_t enterGuest(RunCtx &c, Window &w) {
 	                      __atomic_load_n(&v->debugState, __ATOMIC_ACQUIRE) == 0;
 	uint64_t hostDr[4] = {0, 0, 0, 0};
 	if (guestDrs) {
+		writeDr7(0x400);   // no host breakpoint armed on the guest's addresses before VMRUN loads the guest's DR7
 		hostDr[0] = readDr0();
 		hostDr[1] = readDr1();
 		hostDr[2] = readDr2();

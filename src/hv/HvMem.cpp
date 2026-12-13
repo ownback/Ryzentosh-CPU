@@ -338,4 +338,22 @@ HvNpfResult memFault(HvSpaceMem *m, uint64_t gpa, uint8_t access) {
 	return r;
 }
 
+bool memRead(HvSpaceMem *m, uint64_t gpa, void *buf, uint32_t len) {
+	uint8_t *out = static_cast<uint8_t *>(buf);
+	bool ok = true;
+	IOLockLock(m->lock);
+	while (ok && len != 0) {
+		const uint32_t inPage = static_cast<uint32_t>(PAGE_SIZE - (gpa & (PAGE_SIZE - 1)));
+		const uint32_t n = len < inPage ? len : inPage;
+		NptNode *pt = walk(m, gpa, false);
+		PinChunk *chunk = pt != nullptr ? static_cast<PinChunk *>(pt->aux[hvNptIndex(gpa, 1)]) : nullptr;
+		ok = chunk != nullptr && chunk->md->readBytes(gpa - chunk->gpa, out, n) == n;
+		gpa += n;
+		out += n;
+		len -= n;
+	}
+	IOLockUnlock(m->lock);
+	return ok;
+}
+
 } // namespace RcpuHv

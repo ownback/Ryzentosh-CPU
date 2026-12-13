@@ -33,5 +33,8 @@ uint32_t memProtect(HvSpaceMem *m, uint64_t gpa, uint64_t size, uint64_t prot,
                     const RyzentoshCPUModel::HvMaxProt &max);
 // An NPT fault at gpa (2d's run loop): pins and enters the page, or says why not.
 RyzentoshCPUModel::HvNpfResult memFault(HvSpaceMem *m, uint64_t gpa, uint8_t access);
+// Copies guest memory that is already pinned (no fault-in; 2d4 reads the guest's tables and the bytes at RIP, which the
+// CPU used a moment ago). False: a page in the range isn't pinned.
+bool memRead(HvSpaceMem *m, uint64_t gpa, void *buf, uint32_t len);
 
 } // namespace RcpuHv
