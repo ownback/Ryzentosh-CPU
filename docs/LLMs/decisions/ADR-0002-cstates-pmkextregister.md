@@ -271,7 +271,11 @@ are its own (§5.5). The sources are `drivers/acpi/processor_idle.c`, `arch/x86/
   - **kpi.private, only for `_mh_execute_header` and `getsegbynamefromheader`**, which the bounds check needs to find
     the kernel's sections and its `__TEXT` vmaddr, as in ADR-0004 §3.2 (§12 item 3). It brings ADR-0004's delivery
     risk (§7);
-  - kpi.bsd (`sysctl_register_oid`, §5.7);
+  - kpi.bsd (`sysctl_register_oid`, §5.7), for its own `cstate` node and leaves only. The `machdep.ryzentosh` and
+    `.cpu` parents belong to the main kext's `RyzentoshCPUSysctl` service (IOResources), which the PlugIn finds at
+    run time over IOKit, with no link dependency: a first-publish notification, then
+    `callPlatformFunction("RyzentoshCPUSysctlCpuList")` (N1, done in the A1 PR ownback/Ryzentosh#92; item 23,
+    INTERFACES.md "sysctl");
   - `com.apple.iokit.IOACPIFamily` (`evaluateObject`, `evaluateInteger`, `getACPITableData`).
   - The kpi.bsd, kpi.mach, kpi.private and kpi.unsupported names were checked against the 25G241 symbol sets on
     2026-12-08. The kpi.iokit and kpi.libkern names follow xnu's export lists, and `getACPITableData` was checked in
@@ -916,8 +920,11 @@ Added 2026-12-12 (CPU#10 part 3, round B), the PlugIn's kernel code (`src/pm/`):
     counts, the CPUID caps, the FADT ports and drop, the PM1 values with BM_RLD, and the CPU map (n, p, a, the `_CST`
     source per nub). It is the ioreg half of C0's "logged and in ioreg".
 23. **The sysctl subtree** is `machdep.ryzentosh.cpu.cstate` with three read-only strings: `states` (each shared
-    table), `usage` and `time_ns` (summed over CPUs by state index). This PlugIn creates the `machdep.ryzentosh` and
-    `.cpu` nodes. A later PlugIn that wants a node under `machdep.ryzentosh` must not register it a second time.
+    table), `usage` and `time_ns` (summed over CPUs by state index). Since N1 (the A1 PR, ownback/Ryzentosh#92) the
+    `machdep.ryzentosh` and `.cpu` nodes are owned by the main kext's `RyzentoshCPUSysctl` service, which registers
+    them once and never unregisters them. This PlugIn registers only its `cstate` node and leaves under `.cpu`, found
+    at run time over IOKit (§5.1). If the parents are absent it logs one line and registers nothing. No PlugIn
+    registers a parent (INTERFACES.md, "sysctl").
 24. **Kernel code is read only inside the running kernel's `__TEXT`** (or `__TEXT_EXEC` on a kernel that has one),
     found from `_mh_execute_header` and slid with the same `slideSection` as `__common`. An address outside it reads
     as "no code", which is a shape refusal.

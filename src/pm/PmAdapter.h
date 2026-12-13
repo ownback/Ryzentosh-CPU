@@ -23,7 +23,9 @@ void runPmWorker(IOService *service);
 // CStates for ioreg (§5.7), built from the published blocks when asked; NULL before §5.3 step 10 or without memory.
 OSDictionary *copyCStatesDictionary();
 
-// machdep.ryzentosh.cpu.cstate (§5.7). Only after registration; never unregistered.
+// machdep.ryzentosh.cpu.cstate (§5.7). Only after registration; never unregistered. The parent machdep.ryzentosh.cpu
+// is the main kext's (../kext/SysctlParents.h): registered when its RyzentoshCPUSysctl service is published, now or
+// later, never if it isn't (fail closed, one log line). Doesn't block.
 void registerPmSysctls();
 
 } // namespace RcpuPm

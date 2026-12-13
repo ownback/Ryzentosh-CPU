@@ -34,6 +34,7 @@
 #include <mach/mach_time.h>
 #include <sys/sysctl.h>
 
+#include "../kext/SysctlParents.h"
 #include "../model/PmGate.h"
 #include "PmIdle.h"
 #include "PmLog.h"
@@ -1072,10 +1073,11 @@ int sysctlTime(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req) {
 
 } // namespace RcpuPm
 
-// The nodes and leaves. Read-only; the handlers read only the published blocks, never the service (§7 Lifecycle).
-SYSCTL_DECL(_machdep);
-SYSCTL_NODE(_machdep, OID_AUTO, ryzentosh, CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, "Ryzentosh");
-SYSCTL_NODE(_machdep_ryzentosh, OID_AUTO, cpu, CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, "RyzentoshCPU");
+// The node and leaves. Read-only; the handlers read only the published blocks, never the service (§7 Lifecycle).
+// The parents machdep.ryzentosh and .cpu belong to the main kext (review N1; ../kext/SysctlParents.h). The cstate
+// node's oid_parent starts at this placeholder, which is never registered or read, and is set to the main kext's
+// .cpu children list just before the node is registered. The node and leaves are otherwise B1's, unchanged.
+static struct sysctl_oid_list sysctl__machdep_ryzentosh_cpu_children;
 SYSCTL_NODE(_machdep_ryzentosh_cpu, OID_AUTO, cstate, CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, "Idle states (B1)");
 SYSCTL_PROC(_machdep_ryzentosh_cpu_cstate, OID_AUTO, states, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0,
             RcpuPm::sysctlStates, "A", "Idle-state tables: type, method, address, exit latency");
@@ -1084,11 +1086,59 @@ SYSCTL_PROC(_machdep_ryzentosh_cpu_cstate, OID_AUTO, usage, CTLTYPE_STRING | CTL
 SYSCTL_PROC(_machdep_ryzentosh_cpu_cstate, OID_AUTO, time_ns, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0,
             RcpuPm::sysctlTime, "A", "Time per state in ns, summed over CPUs");
 
-void RcpuPm::registerPmSysctls() {
-	sysctl_register_oid(&sysctl__machdep_ryzentosh);
-	sysctl_register_oid(&sysctl__machdep_ryzentosh_cpu);
+namespace RcpuPm {
+
+namespace {
+
+// 0: not registered; 1: registered (for ever). The first caller that gets the parent registers; any later one
+// (a second publish notification) does nothing, so nothing is registered twice.
+volatile UInt32 gSysctlsRegistered = 0;
+// The publish notifier, kept (never removed) for the life of the system; see registerPmSysctls.
+IONotifier *gSysctlNotifier = nullptr;
+
+// The first-publish handler for the main kext's RyzentoshCPUSysctl service: runs at once if it is already published,
+// otherwise when it is. Asks it for the .cpu list, then registers the cstate node and its leaves, once.
+bool sysctlParentPublished(void *, void *, IOService *service, IONotifier *) {
+	if (service == nullptr || __atomic_load_n(&gSysctlsRegistered, __ATOMIC_ACQUIRE) != 0)
+		return false;
+	struct sysctl_oid_list *cpu = nullptr;
+	const IOReturn ret = service->callPlatformFunction(kRcpuSysctlCpuListFunction, false, &cpu, nullptr, nullptr,
+	                                                   nullptr);
+	if (ret != kIOReturnSuccess || cpu == nullptr) {
+		RCPU_PM_LOG("machdep.ryzentosh.cpu unavailable (0x%x); the cstate sysctls are not registered", ret);
+		return false;
+	}
+	if (!OSCompareAndSwap(0, 1, &gSysctlsRegistered))
+		return false;
+	sysctl__machdep_ryzentosh_cpu_cstate.oid_parent = cpu;
 	sysctl_register_oid(&sysctl__machdep_ryzentosh_cpu_cstate);
 	sysctl_register_oid(&sysctl__machdep_ryzentosh_cpu_cstate_states);
 	sysctl_register_oid(&sysctl__machdep_ryzentosh_cpu_cstate_usage);
 	sysctl_register_oid(&sysctl__machdep_ryzentosh_cpu_cstate_time_ns);
+	return true;
+}
+
+} // namespace
+
+} // namespace RcpuPm
+
+void RcpuPm::registerPmSysctls() {
+	// Load order between the main kext and this PlugIn isn't fixed, so wait for the parent by notification (handled
+	// whenever it is published, never blocking the worker). The notifier is kept for the life of the system: this
+	// PlugIn never unloads, and the handler is a no-op after the first registration. If the main kext never loads
+	// (or its parents failed), the cstate sysctls never appear: fail closed, logged once here.
+	OSDictionary *matching = IOService::serviceMatching(kRcpuSysctlServiceClass);
+	if (matching == nullptr) {
+		RCPU_PM_LOG("no memory to wait for machdep.ryzentosh.cpu; the cstate sysctls are not registered");
+		return;
+	}
+	gSysctlNotifier = IOService::addMatchingNotification(gIOFirstPublishNotification, matching, sysctlParentPublished,
+	                                                     nullptr, nullptr, 0);
+	matching->release();
+	if (gSysctlNotifier == nullptr) {
+		RCPU_PM_LOG("couldn't wait for machdep.ryzentosh.cpu; the cstate sysctls are not registered");
+		return;
+	}
+	if (__atomic_load_n(&gSysctlsRegistered, __ATOMIC_ACQUIRE) == 0)
+		RCPU_PM_LOG("machdep.ryzentosh.cpu not present yet (RyzentoshCPU.kext); the cstate sysctls wait for it");
 }

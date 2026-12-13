@@ -26,6 +26,10 @@ Host rows run with `make test` (any C++17 compiler, ASan/UBSan). Bench rows run 
 with `KDK=$HOME/Developer/KDKs/KDK_26.7.1_25G241.kdk` and, for `shapes-check`, the CLT's llvm tools on `PATH`.
 Candidate rows run on a staged EFI after the Orchestrator's boot; the ioreg/log reads are read-only.
 
+Since A1's N1 (PR CPU#14) the `machdep.ryzentosh` parents belong to the main kext (`RyzentoshCPUSysctl`), so every
+row that reads `machdep.ryzentosh.cpu.cstate.*` (C1, C2, C3 and any rerun) needs the main kext loaded, and with it
+Lilu and VirtualSMC. A PM-only boot without them has no `machdep.ryzentosh` node; read ioreg `CStates` there instead.
+
 | # | Pass mark (ADR-0002 §8) | Commands | Where | Status |
 |---|---|---|---|---|
 | H1 | `_CST` parser: the BIOS 4005 package parses to §3.7's three states; malformed packages (bad count, wrong types, missing register, unknown space, duplicates, more than 8 states) are refused or dropped as specified; after the drops, state 0 is a C1 (a HALT C1 inserted where the `_CST` has none or its C1 was dropped, ADR-0002 §12 item 31), and a type-1 MWAIT state 0 is entered by HLT with its parsed latency (§12 item 36) | `make test` (`tests/host/test_cst.cpp`) | host | pass (212 tests, 2026-12-12, revision 5) |

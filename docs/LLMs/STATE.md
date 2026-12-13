@@ -1,8 +1,7 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-12 (revision 5 round, ADR-0002 revision 5, by the implementer claude-opus-5-5; the bench C2 fix
-round, the review fix round and rounds A–C earlier that day), branch
-`feature/14-b1-cstates` (issue ownback/Ryzentosh#14, draft PR #10).
+Updated: 2026-12-13 (A1 milestone M2b in progress, slice 2e, by the Developer claude-opus-5-5), branch `feat/92-amdv-hv-backend`
+(issue ownback/Ryzentosh#92, the A1 PR: CPU#14, https://github.com/ownback/Ryzentosh-CPU/pull/14, draft).
 
 ## 2026-12-09 — Workflow policy sync
 
@@ -12,102 +11,246 @@ round, the review fix round and rounds A–C earlier that day), branch
 - No product code, issue, PR, or hardware state was changed in this policy sync. Earlier state below is preserved as the component status snapshot.
 
 ## Phase
-**Phase 2, B1 implementation.**
-- CPU#9 (ADR-0002 revision 3) is merged (689f28e). Main is merged into the feature branch (fd94dee).
-- B1 host model, part 1 is committed (088a69d): the `_CST` parser and CPU drops, the FADT reader, the idle choice and
-  predictor (H1, H2, H6 and the H5 drop cases), written tests first.
-- Part 2 is committed (f7ed2f9): the fail-closed build check (SHA-256 pins of masked kernel-function shapes, generated
-  from the KDK kernel), the PM layouts (H3) and the CPU join (H4). 123 host tests. ADR-0002 §12 records the
-  implementation decisions.
-- Part 3 round A is committed (e9b65d8 docs, b94a499 model): the gate runner (H5) with the C0 dry-run variant and the
-  latency setters (H3). 181 host tests.
-- Part 3 round B is committed: the `RyzentoshCPUPM` PlugIn's kernel code (`src/pm/`), built and checked on the bench
-  (`make kext symbols kclink analyze shapes-check` all pass). 188 host tests.
-- Part 3 round C is committed (a9d50ea, docs 04c92cf): `make audit` (H7), `make c0`, `make c7-*`. 189 host tests.
-- Tester and Fable code review at 6c62596: approve with nits. C0 (tree e15c3948…) **passed on the bench 2026-12-12** (Orchestrator).
-- The review fix round is committed (S1, S2, S3, N2–N5; N1 goes to A1, ownback/Ryzentosh#92). 199 host tests. Draft PR: CPU#10.
-- Bench tools for TESTPLAN C8 and C10 are added (`tools/pcheck/timerlat.c`, `wakeload.c`; in `make pcheck`; user space only,
-  the kext trees above are unchanged). Built and smoke-run on the dev install. Note: even without B1, default-QoS
-  timers there run about 40% of the interval late (about 400 µs at 1 ms); compare builds with the same tool, don't
-  read the absolute figures against the 400 µs margin.
-  `timerlat --rt` (real-time thread policy) removes that leeway: dev-install p50 about 2 µs at 1 and 2 ms, but 24 and 192 µs at 5 and 10 ms (200 samples).
-- Fable re-check nits (ADR-0002 §12 item 34): N-c `audit.sh` rejects MMX, x87, `%k`, `ldmxcsr`/`xsave*`, `popf*`/`iret*`
-  too, with `tools/kext/audit-selftest.sh` (by hand; 19 cases pass on the Dell with llvm-nm/llvm-otool; all five Dell
-  builds still pass); N-d two `test_cst.cpp` tests (201 tests, 14566 checks); N-e the C0 wording. No `src/` or
-  `build/` change, so the tree hashes above hold.
-- **Follow-ups** (open, each in its own issue):
-  - B1 leftovers (C3, C6, C9, the review and rev-5 nits, the bench checks): ownback/Ryzentosh#91
-  - A1 review N1 (move the `machdep.ryzentosh` parents to the main kext): ownback/Ryzentosh#92
-  - A2: ownback/Ryzentosh#93; B2: ownback/Ryzentosh#94; B3: ownback/Ryzentosh#95
-  - SMU single owner: ownback/Ryzentosh#96; shutdown stalls on the dev install: ownback/Ryzentosh#97
-- Bridge 0008 is pending (SMU reads are now its Part C). A1 code waits for B1.
-- **Bench C2 FAILED** on the registering build (C3 31% of idle time vs Linux 98.9%; 33.6 W vs 28.3 W). Cause: the
-  §5.5 step 5 predictor locked SMT second threads out of C3 for minutes (ADR-0002 §12 item 35). **Revision 4 fix
-  round:**
-  - Tests first (d31a509): five closed-loop H2 scenarios; 4 of them failed on the old predictor (9 checks).
-  - Fix (0f532c9): a 2-bit miss counter per state, judged on every wake for states 1..candidate; per-CPU ioreg
-    `BudgetCapped`, `LimitCapped`, `PredictorStepDowns`, `BMDemotions`; `CStatesGate` `WorkerStartNs`,
-    `RegisteredAtNs`. `PmCpuCounters` 168 → 224 bytes (stride 384, bench arena 9728).
-  - `make test`: 205 tests, 0 failed (g++ and clang++). A freestanding `-mkernel` build of `PmIdle.cpp` on the Dell:
-    MachineIdle calls only `_cpu_number` and `_mach_absolute_time`, 3 `sti; hlt; cli`, no vector operand.
-    `audit-selftest.sh` passes.
-  - Docs: ADR-0002 §5.5 step 5, §5.7, §8 H2/H4, §11 revision 4, §12 item 35; TESTPLAN H2, H4, C1, C2.
-  - Test-only `c1halt` (f77cd24; `make c1halt`, suffix `-c1halt`, `RCPU_PM_C1_HALT` read only in `PmAdapter.cpp`):
-    registers like the default build but enters state 0 by HLT instead of MWAIT hint 0, for the HLT-vs-MWAIT C1
-    question (matched `hlt` baseline 27.9–28.2 W; B1 33.6 W with a 35.8–36.1 W plateau). ADR §12 item 35, TESTPLAN C2a.
-  - **Mac pass** (2026-12-12 ~06:00Z, dev install, `git archive` of f77cd24 in `/tmp/rcpu-r4`, removed afterwards):
-    `make kext symbols kclink analyze shapes-check audit` pass with no source change (imports 313/290/338, all
-    resolved; kclink full and each PlugIn alone). `make c0`, the three `make c7-*` and `make c1halt`, each followed by
-    `make VARIANT=<name> audit kclink`, pass. `_pmKextRegister` sites: C0 1 (no `hookRegisterDispatch`), the other
-    five 2. In all six `MachineIdle` is 1872 bytes (was 1024), 513 instructions, 3 `sti; hlt; cli`, calls only
-    `_cpu_number` and `_mach_absolute_time`, no vector operand. `audit-selftest.sh` passes under Apple's `otool`.
-  - Tree sha256 (recipe below) and PM binary sha256, all six copied to the Dell's `build/` and re-hashed there
-    (match). These supersede every e5048c9 and a9d50ea hash below. **Superseded** by the revision-5 builds (2a9c091,
-    below); the Dell's `build/` no longer holds them, and `build/c1halt/` is removed.
-    - Registering (`build/RyzentoshCPU.kext`): b3a52730570598c165d9620561701fd36a4306888dee7cb1d4295e123814a61c; PM
-      73aa8a894865ee6934ba0be5cacdad628f4c7071a1edc9579e130898d0177075.
-    - c0 (`build/c0/`): 013fc75a1b3dd568aeab01e596a99de56509c73ca246418d0187676862824815; PM
-      1b8d3d8955de3ad99b006e00f1054305191502d88d34a840002d04972984951f.
-    - c7-pmkextregister: e1bf924d1be37fef21ea082a9ad716fd9a2146b5644c8f3b1e99c7940211e8ad; PM
-      7234deaf7406125e185de919367875591ca7629a87d9f404d8aa254b93a4cc9e.
-    - c7-pmcpucontrol: 5a85b856e354352f959459d792765f88795ce3d446b34a71f71f51204d7a5e37; PM
-      d7819dd01ec41ad619936f40d189fe6732ac7671dcb1667efa7b086cd9e4cb76.
-    - c7-setpop: 82472548980ce8d882a86e691f8a88aa68176d9f044ba7ad09c0d494daa7a69b; PM
-      a53216ab15db7ca0455f178b592d67e9c30e8ba8ac84b46b847a6bffe0af4a15.
-    - c1halt (`build/c1halt/`): 6685114c10476c383f9ff0b808306d872c6b6cf69fb32675cfe02dc984596a30; PM
-      e2dcece22425315d238fbea416489ba42fbf6fdbce49de5fb84d7a51b75d5abe.
-  - Next: review, then the C2 re-run (registering build) and C2a (`c1halt`) against the C7 `hlt` reference.
-    Done in bench report 2 (PR #10): MWAIT C1 33.1 W, `c1halt` 28.4 W, `hlt` 28.2 W; C3 77% in both.
-- **Revision 5** (the owner's decision of 2026-12-12: ship B1 with state 0 entered by HLT; ADR-0002 §11, §12 item 36):
-  - Commits: e4b7ead (review S2: `chooseIdleState` in `IdleSelect.h`, shared by `PmIdle.cpp` and the H2 tests; S1's
-    scenario as a test), 07dc43b (tests first: 5 tests, 12 checks failed), 2a9c091 (the fix: `ensureHaltC1` makes a
-    type-1 MWAIT state 0 enter by HLT with its parsed latency; N1 step-downs counted once; `c1halt` and
-    `RCPU_PM_C1_HALT` removed; N5 `<kern/clock.h>` removed). Deeper MWAIT states stay, so `MachineIdle` keeps its
-    MWAIT path. 212 tests pass (g++ and clang++).
-  - Docs: ADR-0002 §5.3 step 8, §5.5, §5.9 item 3 (reverted to "C1 stays `hlt`"), §8 C2 restated (≤ 28.2 W + 0.5 W
-    and C3 ≥ 50%), §11 revision 5, §12 items 13, 28, 30, 35, 36; TESTPLAN C1 and C7 pass, C2 restated, C2a history,
-    C4 one cycle by the owner, C5 and C10 audio cancelled, C3 and C9 deferred to ownback/Ryzentosh#91, C8 and C10 wakeload no
-    difference against `hlt`.
-  - **Mac pass** (2026-12-12 ~07:30Z, `git archive` of 2a9c091 in `/tmp/rcpu-r5`, removed afterwards): `make kext
-    symbols kclink analyze shapes-check audit` pass (imports 313/290/338, all resolved; kclink full and each PlugIn
-    alone). `make c0` and the three `make c7-*`, each followed by `make VARIANT=<name> audit kclink`, pass.
-    `_pmKextRegister` sites: C0 1, the others 2. In all five `MachineIdle` is 2304 bytes, 603 instructions, 3
-    `sti; hlt; cli`, calls only `_cpu_number` and `_mach_absolute_time`. `audit-selftest.sh` passes (19 cases) under
-    Apple's `otool`.
-  - Tree sha256 and PM sha256, copied to the Dell's `build/` and re-hashed there (match). Not booted yet.
-    - Registering (`build/RyzentoshCPU.kext`): 0e64d4435801a49af4e76a2a8c431ccfa0b46523426f87820a80e931993646cf; PM
-      6e9fd3bf031c7a3067a54c209ac1a380c0fc169e72977c54166f8ec90ed3f770.
-    - c0 (`build/c0/`): 11d8b2d6d757fd1d00b2f670a7237f585d75e504cd5370ebf26bee8c9c9c3f67; PM
-      24b0462d5d1c3db62c235905bc6ce3858a408f268e6d5d90b32db5a1bcf0d9df.
-    - c7-pmkextregister: 429ed41a83cd35afbd8be965cfa19c7227356b9df0a252eb486155206ff5590b; PM
-      86b9f074f77f8009b9723ba691101910ebd592fce4111648029d45e35bf748a7.
-    - c7-pmcpucontrol: 75e7ce4591c7d8b8161b010a8e35ca6dafbbf0b703dbb91401ef197939e7379e; PM
-      8eda5e93e423d4ce783e4b366668ce4ff5305ef11a1061122ee62f63003ba1ea.
-    - c7-setpop: 2fad166c505717a35707f5dd3acab0e8bc3ad5a99192e019c96de78113e8cd06; PM
-      c0c667599bf87c763f57055e2f0b502bd0e339a580b571b54df00a5cd5eeca56.
-  - Next: a short re-review, then one registering boot with one ≤ 5-min power read (C2 restated), one sleep/wake by
-    the owner (C4), C6.
-- **Bench, revision 5** (2026-12-12): C1 pass, C2 pass (mean 28.44 W, C3 69.0%), C7 pass, C8 measured with no difference against `hlt`, C10 wakeload no difference (audio cancelled). C3, C6 and C9 deferred to ownback/Ryzentosh#91; C4 (one sleep/wake by the owner) pending; C5 cancelled.
+**Phase 2, A1 under way: the AMD-V backend for Hypervisor.framework** (ownback/Ryzentosh#92, branch
+`feat/92-amdv-hv-backend`, PR CPU#14, one PR in milestones M0–M3).
+- **B1 is done.** CPU#10 merged on 2026-12-12 (9ab1fe6) after the candidate boot and the owner's sleep/wake test.
+  The A1 gate ("A1 code only after B1 has passed its candidate boot") is met.
+- **M0 (this PR so far):**
+  - **N1.** The `machdep.ryzentosh` and `.cpu` sysctl parents moved into the main kext. The new `RyzentoshCPUSysctl`
+    service on IOResources owns them, and the main kext now links `com.apple.kpi.bsd`. The PM PlugIn finds `.cpu`
+    at run time through a first-publish notification and `callPlatformFunction`. If the parents are absent it logs
+    one line and registers nothing. B1's `cstate` OIDs are unchanged. INTERFACES.md (sysctl) has the details.
+  - **Docs.** The ADR-0004 revision 6 draft (O-item table, corrections, A1 decisions, open items O19–O24) and the
+    PHASE2-PLAN A1 amendment (MSI delivery moves to A2).
+  - **Checks.** `make test` passes: 212 tests on the Dell. `tools/ci.sh` passes on the bench dev install
+    (2026-12-13, an rsync clone in `/tmp`, removed afterwards). `symbols` and `kclink` were not run for M0.
+  - **License-auditor pass on amdhv: done** (CPU#14): copy allowed with conditions, recorded in ADR-0004 §6.
+    kclink feasibility is still open (O24). No amdhv code is copied yet.
+- **M1a (this PR, now):**
+  - **Docs.** ADR-0004 revision 6 takes in the PR-stage RE (O11, O20, O21 and O22 answered), the audit's
+    conditions, and the Architect's decisions D1–D5 (§12, "M1a"). ADR-0002 item 23 and §5.1 now name the main
+    kext as the owner of the sysctl parents. A0 Q1 now gives thread traps 3, 4 and 10 by MSR index.
+  - **Tests first for M1's pure logic.** `src/model/HvProbe.*`, `HvSupportPublish.*`, `HvTraps.*` and
+    `HvStart.*` (with `HvLog.h`) declare the interfaces, with deliberately wrong stub bodies. The new tests in
+    `tests/host/test_hv*.cpp` **fail on purpose until M1b implements them**, so `make test` (and so `tools/ci.sh`)
+    is red on this branch in between. `make test` on the Dell: 273 tests; the 212 earlier ones pass, and the 61 new
+    ones fail against the stubs. The match-category hold has no pure logic; M1b's plist check covers it.
+- **M1b (this PR, now):** the Architect's [rulings](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676485738) on M1a applied (ADR-0004 §12 "M1b").
+  - **The `RyzentoshCPUHV` PlugIn** (`src/hv/`, `com.ryzentosh.cpu.hv`) holds the AppleHV category (IOResources,
+    `IOProbeScore` 1000). It runs the §4.2 probe gates, and `start()` follows §4.2's order through `hvStart`. It
+    registers the callbacks, the clock commpage, `kern.hv` and `kern.hv.clock.*`, the properties, and the 14 + 14
+    stub traps (`vm_create` answers HV_ERROR). The unload gate is a runtime one (ruling 4).
+  - **The §3.2 publish** runs from a thread call (ruling 5), only in `make hv-publish` and the T16 builds
+    `hv-t16a-shape`, `hv-t16b-bounds` and `hv-t16c-guard`. The production build never publishes.
+  - **Tests.** `make test` on the Dell: 274 tests pass (clang++ and g++), the 61 M1a tests included. Test edits are
+    limited to rulings 5 and 6, and add one new test.
+  - **Bench** (a `/tmp` clone, removed afterwards): `make kext`, `analyze`, `symbols` (with the AppleHV plist
+    comparison), `kclink` (full, mceblock-alone, pm-alone, hv-alone; every `hv_*` import nonzero) and every named
+    variant pass. No kext was loaded.
+  - **Expected-missing at the M1 boot until M2:** `kern.hv.vmx_*`, VM creation, the policy and kdebug codes
+    (ADR-0004 §12 "M1b").
+- **M2b (this PR, now): the M2 core, in the brief's item order.** Done so far:
+  - **Item 1, the model:** every M2a stub implemented, plus `src/model/HvMitigations` (O26, RE 2 item 6), all in
+    `HV_MODEL`. RE 2's facts: MSR index traps by state (`hvMsrManage`, `hvMsrSetAccess`, the 154-entry index table,
+    AMD's `msr_all_ids`), the PIO rules (ANY_SIZE skips size and value, only a plain OUT is offered, the full RAX),
+    `hv_vm_protect`/`unmap` plans and MAXPROT, guest-memory cuts/merges, the mitigation words. `make test`: 381
+    tests, 0 failed now (77 M2a tests pass unchanged but one comment; 27 tests added for RE 2, the VMCB and
+    the native-MSR rule).
+  - **Item 2, slice a:** the assembler rule, `src/hv/HvSvmRun.S`, `src/model/HvVmcb.h` and `src/hv/HvSvmCpu`
+    (refcounted EFER.SVME/VM_HSAVE_PA, the per-VMRUN ensure, the sleep epoch), from amdhv 627b9f1, and
+    `test_hvvmcb`. Not called yet. Bench: kext, analyze, symbols, kclink green (HV 310 imports, none at 0).
+  - **Found for slice c (guest memory, O17):** `mach_vm_remap`, `vm_map_create`, `vm_fault`,
+    `mach_vm_wire_level_monitor`, `vm_page_wire_count` and `thread_set_no_smt` are in com.apple.kpi.private;
+    `get_task_map`, `vm_map_wire`/`unwire`, `vm_protect`, `vm_map_deallocate`, `pmap_find_phys` and
+    `mach_make_memory_entry_64` in com.apple.kpi.unsupported (KDK symbol sets, 25G241).
+    `pmap_create`/`_options` are in no set, and AppleHV's guest map uses `hv_ept_pmap_create` (EPT format, not an
+    NPT): a guest vm_map without a usable pmap is an open RE/Architect item; the fallback is pinning from the task
+    range (an O17 deviation). For item 3: `sandbox_proc_has_sandbox` comes from `com.apple.security.sandbox`
+    (Sandbox.kext, which AppleHV declares), not a kpi set; `cs_identity_get`, `csproc_get_teamid`, `cs_valid`,
+    `csproc_hardened_runtime`, `proc_sdk` in com.apple.kpi.private; kclink proof still owed.
+  - **Native-MSR switch rule** (Architect, security review): `hvMsrNativeSwitch`/`hvMsrManualSwapList` in the model,
+    the per-MSR table in ADR-0004 §4.10; TSC_AUX stays native-capable and is swapped by hand around VMRUN.
+  - **Rulings 3 and 4 (M2b checkpoint) in the model:** AMD-only instructions raise #UD, VMCALL is exit 18 through a
+    #UD intercept (`hvUdAction`); the binding table is dynamic and merges (`kHvMaxBindings` 2^18, then
+    HV_NO_RESOURCES). RE 2: a NULL thread target in traps 3/4/10 answers HV_NO_DEVICE.
+  - **Item 2, slice b** (3b443bd, 431898c): `src/model/HvVcpuIf` (the layout, the 0x118 info block, the 17 capability
+    words from B9 minus the unimplemented bits, the 149-slot table re-derived from AppleHV) and `src/hv/HvCore`:
+    VM/vCPU objects, the regions and the read-only commpage mapped into the task, spaces, thread traps 7/8/9/11/12,
+    the kick mask, the callbacks (thread_destroy, task_destroy, volatile_state, suspend/resume). vm_create fails closed
+    without a TSC frequency.
+  - **Item 2, slice c** (4ab6884, ba3a0a7, 7af077e): `src/model/HvNpt` (NPT entries, the flush rule, per-CPU ASIDs)
+    and `src/hv/HvMem`: map/unmap/protect through the model, one NPT per space. Pinning (the 2b/2c rulings): a fault
+    on a page no chunk owns pins a chunk (the 64 KiB GPA-aligned window clipped to the binding and to the unowned run,
+    `hvPinWindow`) with one IOMemoryDescriptor after `mach_vm_wire_level_monitor(pages in the chunk)`; only the
+    faulting 4 KiB page enters the NPT; a chunk the task can't wire whole is retried as the page. Unmap, protect and
+    destroy release every chunk they meet, whole: clear its leaves, bump the generation, `mp_cpus_call(SYNC = 0,
+    checked in the KDK)` the VM's guest CPUs (only when a leaf was entered), then release; its still-bound pages
+    refault. No object capture (no KPI pins from a memory entry): an O17 deviation.
+  - **The 2b/2c security fix** (a028c72): space_create and vcpu_create reserve the id (`hvSpaceReserve`; the vCPU
+    slot bit), build privately, copy the id out, and only then publish under the lock (or destroy the unpublished
+    object). Audit: vm_create already copied out before publishing; notifier add (task traps 8/9) gets the same rule
+    in 2e. c7e5b2c makes `make analyze` green again (red since 3b443bd: `commpageDescriptor` is +0).
+  - **Item 2, slice d1** (model only): `src/model/HvSvmControls`, the default-deny VMCB intercepts (§4.9) from the
+    client's VMX controls, with a randomized test that no client input removes the always-on set.
+    `make test` 415 tests; bench kext/analyze/symbols/kclink green, HV 339 imports, none at 0.
+  - **Item 2, slice d** (3d1092a, f6ab791, and the 2d4 commit): d1 rest in the model (`HvVmcsState`: the
+    guest-state slots <-> VMCB with EFER.SVME/CR4.VMXE hidden, event injection, exit info into slots 81-91;
+    `HvFpu`: the XRSTOR-image validator; `HvDeadline`: preemption timer/deadline -> exit 52; `hvTranslateExit` fills
+    instruction length, interruption info, error code, #PF linear). d2 `src/hv/HvObjects.h`, `src/hv/HvSvmVcpu`:
+    per-vCPU VMCB, host save area, MSRPM, FP areas, thread_call, allocated before publish. d3 the run loop behind
+    thread traps 0/1 (prepare -> VMCB -> interrupts-off VMRUN window with XCR0/PKRU/DR/TSC_AUX/SPEC_CTRL swaps,
+    FLUSH_CMD under mitigation 0x01, RSB fill -> exit handling -> publish of every slot, the register file and the FP
+    image). d4 `src/model/HvGuestWalk` (the guest's linear -> GPA walk, all paging modes, `test_hvwalk`) and
+    `memRead` (pinned memory only): a #UD outside event delivery fetches the bytes at RIP, VMCALL is exit 18 (length
+    3, RIP unchanged) before the client's bitmap, anything else exit 0 vector 6 or injected. New imports (KDK sets,
+    25G241): `hv_ast_pending`, `mp_cpus_kick` (KDK disassembly: KICK IPI, no wait), `hv_get_volatile_state`
+    (private); `thread_call_*`, `mach_absolute_time` (mach); `ml_set_interrupts_enabled` (libkern); `cpu_number`
+    (unsupported); `IOMallocAligned`/`IOFreeAligned` (iokit). `make test` 451 tests; bench kext/analyze/symbols/kclink
+    green, HV 351 imports, none at 0.
+  - **EFI candidate:** a vCPU can run from f6ab791 (traps 0/1 enter the guest), but the first candidate is aa78be0
+    (f6ab791 lacks the DR7 disarm before the guest DR0-3 load and injects #UD for VMCALL). Not hardware-tested.
+    **Smoke tests only, not a VZ boot:** before the 2e MSR commit every MSR is intercepted and the MSR value
+    transport is missing, so LSTAR, STAR, CSTAR, SFMASK and KERNEL_GS_BASE never reach the VMCB (no 64-bit guest using
+    SYSCALL works under VZ or QEMU), and the TSC-relative option is ignored until the 2e TSC commit. The 2e head
+    is the first build with both; it is not hardware-tested either.
+  - **2d decisions for the Architect:** a dirty control outside the advertised caps, or an invalid FP image, makes
+    the run answer HV_ERROR; MISC no longer advertises HLT activity, so activity != 0 is entry failure 0x80000021; a
+    kick, AST or passed deadline before VMRUN synthesizes exit 1/52 without entering; NMI-window exiting is an
+    approximation (exit 8 at entry when not blocked; the ADR §4.8 single-step steps 3-4 remain); NPT, NRIP and XSAVE
+    are required (`vm_create` answers HV_ERROR without them); an FP image change is detected by comparison with the
+    kernel copy, not by pending flag 0x80; DRs, TPR and XCR0 are always taken from the register file; host NMI exits
+    are handled like INTR; the timer is armed from the run trap; all MSRs are intercepted until 2e (VZ needs trap 10).
+  - **Item 2, slice e, PIO** (75c2128): task traps 8/9 copy in the 0x24-byte block (`hvDecodePioBlock`) and add
+    or remove it in a per-VM xnu notifier group (allocated with the VM before it is published, freed at teardown); the
+    run loop fires a plain OUT (`hvSvmIoDecode`, `hvPioNotifierEligible`) with the full RAX, KERN_SUCCESS advances
+    RIP, anything else is exit 30. Prototypes and `hv_ion_t` (0x20 bytes) from the KDK's DWARF; xnu's add/remove
+    failure answers HV_ERROR (design). New imports: `hv_io_notifier_grp_{alloc,free,add,remove,fire}`
+    (com.apple.kpi.private). `make test` 452 tests; bench green, HV 356 imports, none at 0, 14 hv_* all nonzero.
+  - **Item 2, slice e, TPR threshold:** with the TPR shadow and a non-zero threshold the CR8 write intercept
+    (HvSvmControls) is emulated: the TPR takes the class, RIP advances, exit 43 when the class is below the threshold
+    (`hvTprBelowThreshold`, `hvTprFromCr8`); the same check right after entry synthesizes exit 43 without entering,
+    except with an event to inject (approximation: the guest enters first). `make test` 453 tests; bench green, HV 356
+    imports, none at 0.
+  - **Item 2, slice e, MSR traps and the value transport** (Architect ruling 1 on e49d8ef: derived from amdhv 627b9f1
+    `core/Frontend.cpp`, its layout meanings evidence M, PROVENANCE.md). Thread traps 3/4/10 go to `svmMsrTrap`: the
+    model's codes (`hvMsrManage`, `hvMsrSetAccess`; RE 2 items 1-2), then the index's MSRPM bits from its native access
+    (`hvMsrNativeOf`, `hvMsrpmApply`). msr_all_ids comes from CPUID 7.0 EDX and 8000_0008 EBX (`hvMsrCpuFactsAmd`).
+    The transport is `src/model/HvMsrCache`: the kernel holds indices 1..7 (STAR, LSTAR, CSTAR, SFMASK,
+    KERNEL_GS_BASE, TSC_AUX, SPEC_CTRL); pending 0x4 takes every valid rw+0x7d0 value (rw+0xc50 bitmap) in index
+    order; going to user space a managed index's value goes to its RO store-list entry (16 bytes {msr, value}, position
+    byte at ro+0x58) with its valid bit cleared, every other held index's value to the cache with its valid bit set,
+    so a read never misses. STAR..KERNEL_GS_BASE go into the VMCB save area (VMLOAD) and come back after VMSAVE;
+    TSC_AUX and SPEC_CTRL (without V_SPEC_CTRL) through the hand swap list (`hvMsrManualSwapList` in `enterGuest`).
+    `prepare` now takes the pending flags with an atomic exchange instead of discarding them. The layout constants'
+    meanings are named in `HvVcpuIf.h` with `// evidence: amdhv 627b9f1 ... (M); AppleHV RE pending` and pinned in
+    `test_hvvcpuif` (`hvvcpuif_msr_and_tsc_transport_pins`), so an RE correction is a constant + test change only.
+    After this, LSTAR, STAR, CSTAR, SFMASK and KERNEL_GS_BASE reach the VMCB. `make test` 473 tests (the HvTsc model
+    and its tests are in, unused until the TSC commit); bench `kext analyze symbols kclink` green, HV 356 imports,
+    none at 0, 14 hv_* nonzero (no new import).
+  - **Native-MSR audit (security finding in the e49d8ef handoff).** Every MSR a client can make native on AMD, and
+    how its guest value is switched (`hvMsrNativeSwitch`, `hvMsrPassthrough`; HvMsr.h). Two model rules changed:
+    TSC_AUX is swapped whatever RDTSCP's intercept (RDPID reads it too and SVM has no RDPID intercept), and DEBUGCTL
+    is VMCB-switched under LBR virtualization and never native without it (a hand swap would run host code with the
+    guest's BTF/LBR bits).
+
+    | Index | MSR | Native access | Does VMRUN/#VMEXIT switch it? | How the guest value is kept |
+    |---|---|---|---|---|
+    | 1-4 | STAR, LSTAR, CSTAR, SFMASK | read, write | No | VMLOAD/VMSAVE in `HvSvmRun.S` (GIF clear): VMCB save area, from and to the held values |
+    | 5 | KERNEL_GS_BASE | read, write | No | VMLOAD/VMSAVE, as above |
+    | 6 | TSC_AUX | read, write | No | Hand swap on every entry, unconditional (RDTSCP, RDPID): host value saved, guest's loaded before VMRUN, read back and the host's restored right after |
+    | 7 | SPEC_CTRL (CPUID-enumerated) | read, write | Yes with V_SPEC_CTRL (VMCB field; the hardware restores the host's) | VMCB field; hand swap without V_SPEC_CTRL |
+    | 0x90 | TSC | read only (WRITE ignored, RE 2) | TSC_OFFSET applies to reads | Writes always exit to user space |
+    | 0x91-0x93 | SYSENTER_CS/ESP/EIP | read, write | No | VMLOAD/VMSAVE; values through slots 55, 79, 80 |
+    | 0x94-0x95 | FS_BASE, GS_BASE | read, write | No (VMRUN loads CS/SS/DS/ES only) | VMLOAD/VMSAVE; values through the segment-base slots |
+    | 0x96 | DEBUGCTL | read only (trap 10 refuses WRITE) | Yes under LBR virtualization (VMCB DBGCTL) | VMCB, from slot 6; intercepted on a CPU without LBR virtualization |
+    | 0x97 | ARCH_CAPABILITIES (if enumerated) | read | No state: read-only MSR | The host's capability word, as on a Mac |
+    | 0x98, 0x99 | PRED_CMD, FLUSH_CMD (if enumerated) | write | No state: write-only commands | Nothing to switch |
+    | - | EFER, PAT, everything else | never | - | Always intercepted (EFER and PAT in the VMCB) |
+
+    Residual: TSC_AUX and the manual SPEC_CTRL are restored after `rcpu_hv_svm_vmrun` returns, i.e. after STGI with
+    IF still 0, so an NMI handler between STGI and the restore sees the guest's values (a few instructions; moving the
+    restore before STGI needs an `HvSvmRun.S` change). FS/GS bases from the slot cache reach VMLOAD without a canonical
+    check (pre-existing, outside 2e).
+  - **2e MSR decisions (OPEN, Architect; AppleHV RE pending):**
+    - A client MSR value WRMSR or VMLOAD could #GP on with GIF clear (LSTAR/CSTAR/KERNEL_GS_BASE non-canonical at 48
+      bits, or 57 with LA57; TSC_AUX or SFMASK above 32 bits; SPEC_CTRL bits the CPU lacks) fails the run's entry as
+      VMX does for its MSR-load list: exit 0x80000022, qualification = the framework MSR index, the values before it
+      taken. amdhv stores any value (it masks TSC_AUX to 32 bits).
+    - Thread trap 7's argument for an MSR cache miss is not recorded (amdhv's trap 7 refuses anything >= 93): the
+      cache is kept valid for every unmanaged held index instead, so the framework never asks.
+    - Store-list positions are assigned lowest-free and kept until trap 4 (amdhv never reuses a position, which with
+      trap 4 lowering the count would walk past 0xFD); AppleHV's compaction on trap 4 is not recorded.
+  - **Item 2, slice e, TSC** (Architect ruling 1 on e49d8ef: derived from amdhv 627b9f1 `svm/TscOffset.hpp` and
+    `core/Frontend.cpp` `tVmSyncTsc`/`vcpuRun`, evidence M; PROVENANCE.md). `src/model/HvTsc`: each vCPU keeps a
+    relative value r, guest TSC = hv_tsc_clock() + r, and the VMCB TSC_OFFSET = (tsc_clock_last - tsc_base) + r is
+    recomputed from the clock commpage (`clockRead`, the A0 Q4 seqlock) in the interrupts-off window before every
+    VMRUN. The run takes, in amdhv's order (`hvTscChoose`): a vm_sync_tsc the vCPU doesn't hold yet, else a
+    set_tsc_relative request (pending 0x100, rw+0xc78 read once), else the VM's zero point. Task trap 7 (vm_sync_tsc,
+    argument = the TSC every vCPU reads now) publishes r = tsc - hv_tsc_clock() in a per-VM sequence cell with a
+    generation; every vCPU takes it at its next entry, including one looping in the kernel (no kick, no
+    `mp_rendezvous_no_intrs`: the host TSCs are invariant and synchronized). Slot 92 and rw+0xc70 now carry the
+    offset of the last entry, rw+0xc68 the guest TSC right after the last #VMEXIT. Resume: nothing is walked; the
+    commpage already hides the sleep (suspend: last += rdtsc - base; resume: base = rdtsc), so every guest TSC
+    continues from its suspend value at its next entry, as addendum O10 records for AppleHV (whose vm+0x2a0 / vcpu+0x188
+    bookkeeping this doesn't mirror). amdhv's host-TSC-loss fold and its flags-after-sync (a write into the client's
+    flags word from another thread) are not taken. `make test` 473 tests; bench `kext analyze symbols kclink` green, HV
+    356 imports, none at 0 (no new import).
+  - **2e TSC decisions (OPEN, Architect; AppleHV RE pending):**
+    - The default zero point: with neither a sync nor a relative request the guest TSC is 0 at the VM's first run
+      (addendum O10, M/H: the shared snapshot at the first entry, guest TSC = base - snapshot; the initial base isn't
+      recorded, 0 assumed). amdhv starts at offset 0 (the host TSC) instead. VZ (set_tsc_relative) and QEMU
+      (vm_sync_tsc) don't use the default.
+    - rw+0xc68 = the guest TSC at the last exit and rw+0xc70 = the offset: amdhv doesn't write either; the meaning is
+      design over A0 Q5's "TSC at the last exit, TSC offset".
+    - A sync published while a run is in progress reaches a vCPU in guest mode at its next #VMEXIT, not at once.
+    - A relative request captured in the same run as a not-yet-held sync is dropped (the sync wins; amdhv the same).
+  - **TPR decision for the Architect:** per Intel SDM §26.2.1.1, with the TPR shadow on and neither "virtualize APIC
+    accesses" nor "virtual-interrupt delivery", threshold bits 31:4 must be 0 and threshold[3:0] > VTPR[7:4] is a
+    VM-entry check failure, not exit 43 after entry (§26.7.7 needs APIC-access virtualization). b0af40a synthesizes
+    exit 43 at entry and ignores bits 31:4. VZ uses threshold 0, so nothing it does is affected.
+  - **Paused here (owner's tool migration, 2026-12-13):** 2e steps 1 (MSR traps + transport, ae1cbd9), 2 (TSC_AUX and
+    the native-MSR audit, ae1cbd9) and 3 (TSC, the commit after it) are done, host-green and bench-green; no test fails
+    on purpose. Next: the Architect's calls on the 2e OPEN items above, then item 3.
+  - **Remaining:** slice 2e is done (pending the parallel AppleHV RE pass: a difference in the 2e layout is a constant +
+    test change in `HvVcpuIf.h` / `test_hvvcpuif`). Items 3-8: client policy and limits, mitigation sysctls and vm_create flag
+    bits, production publishing `kern.hv_support`, HV os_log, `tools/hvcheck`, docs (ADR, INTERFACES.md,
+    PROVENANCE.md). The production build still publishes nothing.
+- **M2a: the M1 review's findings and the M2 core's tests, written first.**
+  - **F1-F7** (ADR-0004 §12 "M2a"): thread trap 13 with no vCPU answers HV_NO_DEVICE; the Makefile refuses a
+    publishing HV PlugIn under the production version and `package` with `VARIANT`, and `tools/ci.sh` builds the
+    four HV variants; the unload gate goes through the tested `hvUnloadAllowed(HvTrapsGate)`; `start()` runs once per
+    boot (`hvStartOnce`); TESTPLAN and §4.2 notes; O26 (the mitigation default). F2 (`vm_create`'s policy) is M2b's.
+    The adapter edits weren't compiled on the Dell (no macOS SDK).
+  - **Tests first for the M2 core.** `src/model/HvClientPolicy`, `HvLimits`, `HvMsr`, `HvPio`, `HvMap`,
+    `HvGuestMem`, `HvExit`, `HvXcr0`, `HvSvmEnable` and `HvTpr` declare the interfaces, with deliberately wrong stubs;
+    `tests/host/test_hv{policy,msr,pio,map,mem,exit,xcr0,svm}.cpp` hold 77 tests that **fail on purpose until M2b**,
+    so `make test` (and so `tools/ci.sh`) is red until then. The 277 other tests pass. Not in the kext yet
+    (`HV_MODEL` unchanged).
+  - **From amdhv 627b9f1** (licence-auditor conditions, PROVENANCE.md): `third_party/amdhv/LICENSE`, and three tests
+    derived from amdhv's (`test_hvpio.cpp` with the PIO block fixed, `test_hvxcr0.cpp`, `test_hvmsr.cpp`).
+- Next milestones:
+  - **M2b:** the Architect's answers on M2a's open points, then the implementation against these tests, the policy in
+    `vm_create`, the core in the adapter, `tools/hvcheck`; its boot runs T2 and T4.
+  - **M1 boots** (the Architect picks the builds; T1 needs `hv-publish`, T16 its three builds): they prove the link
+    at boot, T1, O8, O12 and T16.
+  - **M2:** the core from amdhv 627b9f1, written tests first, plus `tools/hvcheck`. Its boot runs T2 and T4.
+  - **M3:** VZ and Docker (T5, T6), T8 and T15 (each run ≤ 5 min), sleep where it can be reached, and the final
+    ADR.
+
+## B1 record (CPU#10, merged 2026-12-12, 9ab1fe6)
+- **What shipped.** CPU idle states through `pmKextRegister`, in the PM PlugIn `RyzentoshCPUPM` (ADR-0002 revision
+  5). State 0 is entered by HLT; C2 and C3 are `_CST` SystemIO states. 212 host tests.
+- **Candidate boot** (rev-5 registering build):
+  - C1, C2 and C7 pass. C2's mean was 28.44 W, with C3 at 69.0% of idle time.
+  - C8 and C10 (wakeload) showed no difference against `hlt`.
+  - The owner ran the sleep/wake test before the merge.
+- **Where the detail lives.** The build hashes, review rounds, bench reports and per-part history are in CPU#10 (PR
+  #10), TESTPLAN.md and ADR-0002 §11–§12.
+- **Follow-ups:**
+  - B1 leftovers (C3, C6, C9, the review and rev-5 nits): ownback/Ryzentosh#91.
+  - The review's N1 is done in the A1 PR (above).
+  - Shutdown stalls on the dev install: ownback/Ryzentosh#97.
+  - Bridge 0008 is still pending; SMU reads are its Part C.
 
 ## Merged
 - **CPU#2** (205e641): v0.1 (TCXc/PCPT sensors + MCE block). rc1 live on the bench, 12h27 soak clean.
@@ -128,6 +271,8 @@ round, the review fix round and rounds A–C earlier that day), branch
   - Fable re-check: approve with nits, "Ruling on §3.2.2: accepted".
   - Then the #17 audit's facts: the SMU triples and SMN through 0x60/0x64, and F-0004 answered (the X3D voltage
     cap). Its A2 and UTM wording was corrected by the delta re-check (CPU#9).
+- **CPU#10** (9ab1fe6, 2026-12-12): B1, CPU idle states through `pmKextRegister` (ADR-0002 revision 5). Merged after
+  the candidate boot (C1, C2, C7 pass) and the owner's sleep/wake test. The leftovers are in ownback/Ryzentosh#91.
 - **CPU#9** (689f28e, 2026-12-08 03:02Z): ADR-0002 revision 3 and the ADR-0004 delta fixes.
   - Rev 2 got Fable REQUEST CHANGES: B1, key the tables by `processor-number`, not `IOCPUNumber` (the bench confirmed
     the mismatch); B2, register the callbacks before the identity gate; should-fix 1–10. Rev 3 answered all of them,
@@ -138,148 +283,7 @@ round, the review fix round and rounds A–C earlier that day), branch
   - Orchestrator on the merge: the PM PlugIn links kpi.private only for `_mh_execute_header` (accepted, since delivery
     is by OC injection); C0 covers callbacks-only plus the table build.
 
-## In flight: CPU#10, B1 implementation (branch `feature/14-b1-cstates`, from fe448de; main merged at fd94dee; draft PR #10)
-- **Part 1** (088a69d; implementer claude-opus-5-5/high, reviewed by the Lead): pure model code in `src/model`,
-  written tests first.
-  - `AcpiObject.h`: a non-owning view of an evaluated ACPI object. The kext adapter builds it from the OSObject tree.
-  - `CStateTable.*`: `parseCst` (ADR-0002 §5.2 step 4) with a per-entry report; `applyCpuIdleCaps` (§5.3 steps 7–8);
-    `hasDeepState` (gate 9).
-  - `Fadt.*`: `readFadt` over the whole table (§5.2 step 5). Refuses when the table is unreadable or CST_CNT ≠ 0;
-    returns the type-3 drop with its reason.
-  - `IdleSelect.h`: MachineIdle's hot path, header-only and always inlined: the latency limit, the budget from
-    `rtcPop`, the choice and the predictor (§5.5).
-  - Tests: `test_cst.cpp` (20), `test_fadt.cpp` (14), `test_idle.cpp` (15); 86 tests and 10627 checks with g++ and
-    clang++ under ASan/UBSan. The freestanding `-mkernel -fapple-kext` compile has no undefined symbols at -O2 and
-    -Os (the kext builds at -O2) and no static initializers. `--analyze` is clean.
-  - PROVENANCE: a "studied, not copied" row for Linux processor_idle.c, cstate.c and teo.c.
-  - Choices beyond the ADR's text, for the implementation note in part 2:
-    - a HALT entry's address is stored as 0, so two HALT C1s are duplicates;
-    - after the MWAIT→HALT fallback, a HALT state equal to an earlier one is dropped;
-    - an MWAIT hint beyond 32 bits is unusable (it doesn't fit EAX);
-    - a present PM1b block that isn't SystemIO, or is above 0xFFFF, also drops type 3;
-    - the predictor's step-down skips states above `maxType`;
-    - `readFadt` only reports the type-3 drop; the per-CPU pipeline (part 2) applies it before gate 9.
-- **Part 2** (f7ed2f9; implementer claude-opus-5-5/high, reviewed by the Lead):
-  - `Sha256.*`: FIPS 180-4, streaming, kernel-safe, with the NIST examples.
-  - `KernelShape.*`: masked whole-function shape pins, the RIP-target decode, and ADR-0004 condition 3's slide and
-    bounds checks. It is the one helper B1 and A1 share.
-  - `tools/kshape/gen_pins.py` → `KernelPins25G241.h`: extents, masks, SHA-256 digests, DWARF layout numbers and the
-    LC_UUID (1291D44A-C0CD-3AC7-A9E4-CA2749B33959); no Apple code bytes. `make pins` / `make shapes-check` (local).
-    The Lead recomputed all five digests from the kernel file with an independent parser; the `_pmDispatch` and
-    `_pmInitDone` decodes resolve.
-  - `PmLayout.h`: our own `pmDispatch_t`/`pmCallBacks_t` declarations, static_asserted against the DWARF and the
-    pinned instructions; `makeDispatchTable` sets the five B1 fields only.
-  - `CpuJoin.*`: the CPU-set gate and the `_CST` source per CPU.
-  - `HotPath.h`: the one definition of `RCPU_HOT_INLINE`.
-  - 123 tests and 11261 checks, g++ and clang++; the freestanding build has no undefined symbols outside our own
-    code and no static initializers; `--analyze` is clean; `shapes-check` passes.
-  - ADR-0002 §12 records the implementation notes: hashed shapes; `initComplete`'s two decoded targets are checked
-    too; `getsegbynamefromheader` (kpi.private) for condition 3; part 1's parser choices; the H4 typo (C00C); no
-    stack arrays on the idle path (the stack protector would add `___stack_chk_fail`).
-- **Part 3, round A** (done 2026-12-12; implementer claude-opus-5-5): model code and host tests only, no kext code.
-  - Docs (e9b65d8): the B1 RE note in `re/B1-pm-interfaces.md` (host paths scrubbed; addendum: the bench's
-    `kern.uuid` is the full pinned UUID, read 2026-12-12); F-0003 updated; ADR-0002 §12 items 7–9 (setters live
-    before `initComplete` and concurrent, 32-bit values; extent-end convention; C0 compares the full `kern.uuid`).
-  - Model (b94a499): `PmGate.*`, the start claim and the gate runner over `PmPlatform` (one function pointer per
-    external call), §5.2 steps 1–6 and §5.3 steps 1–12 in order, one reason per refusal from a closed enum with
-    stable strings; the C0 dry run as `runPmGate<PmGateMode::DryRun>` (through step 10, every check reported, no
-    full `pmKextRegister` instantiated, `kern.uuid` reported only); step 10's shared tables and per-CPU blocks in a
-    caller-provided wired buffer (8192 bytes on the bench). `PmLatency.h`: the setters and getters (one relaxed atomic
-    store or load). ADR-0002 §12 items 10–14 record the choices.
-  - H3's mirrors, static_asserts and `makeDispatchTable` were already in part 2 (`PmLayout.h`); round A adds the
-    latency half and an explicit every-other-slot-NULL test.
-  - 181 tests and 12875 checks, g++ and clang++ under ASan/UBSan.
-  - Open to the Lead: is the C0-only, reported-not-refused `kern.uuid` check right (§12 item 9)?
-- **Part 3, round B** (done 2026-12-12; implementer claude-opus-5-5): the PlugIn's kernel code.
-  - Model (f84585f, tests first): `PmPlatform.readPort16`, the PM1 registers read once and read-only after the FADT
-    and logged (BM_RLD), `pmGateCheckString`, the reason `worker-memory`. 7 new tests, 188 in all.
-  - `src/pm/`: `RyzentoshCPUPM` (bundle `com.ryzentosh.cpu.pm`, IOResources personality, kpi.private/bsd and
-    IOACPIFamily per §5.1, no Lilu/VirtualSMC); `start()` = claim, phase, retain, `kernel_thread_start`,
-    `thread_deallocate`; the worker runs `runPmGate` and ends with `thread_terminate(current_thread())`; the kmod
-    refuses unload. `PmAdapter.cpp`: every `PmPlatform` hook over IOKit, IOACPIFamily and the kernel KPIs, the
-    `CStatesGate` report, `CStates` (computed in `serializeProperties`), and the `machdep.ryzentosh.cpu.cstate` sysctls
-    (after registration only). `PmIdle.cpp`: `MachineIdle` (HLT `sti; hlt; cli`, FFH MONITOR + `MWAIT(hint, ECX=1)`,
-    SystemIO `inb`, BM_STS `inw` + write-1-to-clear and a re-choice for type 3), the counters, the four setters and
-    getters, the constant dispatch table.
-  - C0 hook-up for round C: `PM_DEFS=-DRCPU_PM_DRYRUN=1` (Makefile) is read only in `PmAdapter.cpp`; the dry-run
-    binary has one `pmKextRegister` call, with a NULL table (bench-checked).
-  - Bench build (2026-12-12, clone in `/tmp/rcpu-b1` on the dev install, removed afterwards): `make kext symbols
-    kclink analyze shapes-check` pass; the PlugIn's 338 imports resolve against the declared libraries and in the
-    KC link (also alone); the linked `MachineIdle` calls only `_cpu_number` and `_mach_absolute_time`, the setters
-    nothing. The adapter (not the hot path) imports `___bzero`, `___stack_chk_*`, `_snprintf` and `_strnlen`, all
-    from Libkern. ADR-0002 §12 items 15–27 record the choices.
-  - Open for C0: v0.1's "os_log lines don't show in `log show --last boot`" may hide the PlugIn's log too;
-    `CStatesGate` in ioreg carries the same report.
-- **Part 3, round C** (done 2026-12-12; implementer claude-opus-5-5): the build audit and the test builds.
-  - Model (tests first): `pinWithFlippedDigest` (`KernelShape.h`) and a gate test over C7's three flipped pins. 189
-    tests in all.
-  - `make audit` (H7, `tools/kext/audit.sh`): `MachineIdle` calls only `_cpu_number` and `_mach_absolute_time`; the
-    setters and getters call nothing; no indirect or out-of-function branch; no lock, allocator, stack-protector or
-    mem* reference. It checks both the disassembly and the external relocations. `--c0` adds exactly one
-    `_pmKextRegister` call site (call or jmp), no `hookRegisterDispatch`, and `hookRegisterCallbacksOnly` present.
-    Seen failing on purpose (narrowed allow-list, crafted object, `--c0` on the registering build).
-  - `make c0` and `make c7-pmkextregister|c7-pmcpucontrol|c7-setpop` build into `build/<name>/` and audit;
-    `make VARIANT=<name> audit kclink` checks one. C7's `RCPU_PM_C7_PIN` is read only in `PmAdapter.cpp` and flips one
-    digest in a constant copy of the pins. The PM PlugIn's `CFBundleShortVersionString` carries `-<name>`;
-    `CFBundleVersion` stays 0.1.0 (xnu's kext version grammar has no `-`; recalled, not tested), so `kextstat` doesn't
-    show the mark.
-  - Bench (2026-12-12, `/tmp/rcpu-c` on the dev install, removed): `make kext symbols kclink analyze shapes-check
-    audit` pass; each test build passes `audit` (C0 mode for c0) and `kclink` (338/338 PM imports, full and alone).
-    Registering build: 2 `_pmKextRegister` sites; C0: 1.
-  - The C0 build is on the Dell at `build/c0/RyzentoshCPU.kext` (gitignored), built from a9d50ea's sources. sha256:
-    PM binary a8182fc84244bf5a0a4621ae0e1499751aa5402278f1118bab175e6522d75cdf, PM Info.plist
-    d8c80c7e15dfef230bb5b827027dc8399b4850a9220c8fd1793f84ca9986a7a0; tree (sha256 of the sorted per-file list of
-    the three binaries and three Info.plists) e15c3948f3efc9e4e1c215c6719767146ad59c0b167fd950d343f2a8a72ae6bf.
-  - Docs: TESTPLAN B1 rows (H1–H7, B1, C0–C10); ADR-0002 §12 items 28–30 (the audit, the test builds, the C2 target
-    from 0008: a saving of at least 2.1 W against C1 only); §10 O3 answered, O4 raw; FINDINGS F-0005.
-- **Next:** the tester, the Fable code review, then C0 staging (the Orchestrator boots it).
-- **Review** (2026-12-12, at 6c62596). Tester (sonnet): `make test` 189/13213 with g++ and clang++; the Mac builds,
-  audits and kclinks all pass; all five tree hashes reproduce. Fable (claude-fable-5-2/xhigh): **approve with nits**,
-  nothing blocking C0 or C1. C0 is staged with e15c3948 (S4: the staging tester audits the staged copy with `--c0`
-  and compares its sha256 with this file).
-- **Review fix round** (2026-12-12; implementer claude-opus-5-5). ADR-0002 §12 items 31–33.
-  - S1: after the drops, state 0 is a C1. `ensureHaltC1` (`CStateTable.*`) inserts a HALT C1 (latency 0, power 0)
-    at index 0 of a non-empty table that lacks one. A later HALT C1 goes as its duplicate; otherwise a full table
-    drops its deepest state; an empty table stays empty (kernel `hlt`). So the BM_STS re-choice never picks type 3.
-    The hot path is unchanged.
-  - S2: `PmPlatform.publishBlocks`. `runPmGate` calls it once, right after step 10 builds the blocks, before
-    step 11 and `registerDispatch`, and at the same point in the dry run. The adapter sets `gPmBlocks` only there.
-    Pinned by `pmgate_hook_order`; the bench test checks that `registerDispatch` sees the blocks published.
-  - S3: the PM PlugIn is in ARCHITECTURE.md and INTERFACES.md (bundle, thread, gate, hot path, properties, sysctls,
-    log, VARIANT builds); this header is current.
-  - N2: thread-start and worker-memory fault lines carry `kPmNoCheck`, printed without "(check …)". N3: zero CPU
-    nubs is `cpu-set-count` before the FADT read; `CStatesGate` omits FADT/PM1 then. N4: `make audit` rejects
-    `%xmm`/`%ymm`/`%zmm` operands and an `sti` not immediately followed by `hlt; cli`, with MachineIdle's
-    `sti; hlt; cli` as a positive control; each new rule was seen failing on crafted Mach-O objects (Dell,
-    `llvm-nm`/`llvm-otool`). N5: the sensor kext links only `KEXT_MODEL`; the static-initializer check covers the
-    model objects of all three binaries.
-  - `make test`: 199 tests, 14527 checks, with g++ and clang++ (10 new: 6 H1, 1 H2, 3 H5).
-  - Mac pass (2026-12-12, dev install, `git archive` of e5048c9 in `/tmp/rcpu-fix`, removed afterwards): `make kext
-    symbols kclink analyze shapes-check audit` pass (imports 313/290/338, all resolved in the KC link, full and each
-    PlugIn alone); `make c0` + `make VARIANT=c0 audit kclink` pass (1 `_pmKextRegister` site, no
-    `hookRegisterDispatch`); the three `c7-*` pass `audit` and `kclink` (2 sites each). In every build `MachineIdle`
-    is 1024 bytes with 3 `sti; hlt; cli` and no vector operand. With Apple's `otool`, the N4 crafted objects fail as
-    on the Dell (exit 1 each), the clean one passes.
-  - **Superseded** by the revision-4 Mac pass above (f77cd24); the Dell's `build/` now holds those builds.
-  - Tree sha256 (sorted per-file `shasum -a 256` list of the three binaries and three Info.plists, from inside the
-    kext; this recipe reproduces e15c3948 on the Dell copy). The PM binary's sha256 follows each.
-    - C0 from a9d50ea (Dell `build/c0/`): e15c3948f3efc9e4e1c215c6719767146ad59c0b167fd950d343f2a8a72ae6bf, **C0
-      passed on the bench 2026-12-12** (Orchestrator). Unchanged on the Dell.
-    - Registering, e5048c9 (Dell `build/RyzentoshCPU.kext`, the C1 candidate):
-      8eb2dbc28c8b241461e3e75e3b87af01992c9f68eeda09d83cb53b90c1181428; PM
-      49516e5a3136577daf3a6bdd3251d6226fadee2d6e738d1acc93dfe2784479d6.
-    - C0, e5048c9 (built and audited on the Mac, not copied; the bench's C0 stays e15c3948):
-      1e6a80bfcc335e71b186722f2282abf04dcc329620ea34a490a6d01fb60e9a5a; PM
-      049aab3faf8491e3e8cea283e4d42d0dceeb990a886c79d13d0e7fd5b01018ba.
-    - c7-pmkextregister (Dell `build/c7-pmkextregister/`): 752ebe771e026e5469481f3999cc492ae47073c7ec669e9662b41a033394aa5b;
-      PM 08688094f388ea0bb132c528b641c7e8a2c6ea9c0c418fbd7a381cce4a3073c2.
-    - c7-pmcpucontrol (Dell `build/c7-pmcpucontrol/`): f6130ca1951111c502827119e1e21be54f1a459dded3ecebad28c6afeed76f18;
-      PM 7cf08c5871a8a9f8e92ae0fc25350fca554f72d155a2755bb5b922e1c50fb2db.
-    - c7-setpop (Dell `build/c7-setpop/`): 3e2775792550f98173ab2d4706f4fa0adb31d2f890ec70d9fc0963a668d966af; PM
-      e2adc4ee009e68fbfbe73a5ebec066cfc4ef2aca73dfcf73ed5422078566dd0b.
-    - The Dell copies were re-hashed after the copy and match.
-
-## Orchestrator decisions this session (2026-12-08)
+## Orchestrator decisions (2026-12-08)
 - **ADR-0002 `_CST`: option (a), generic.** Lookup order:
   1. `_CST` on the AppleACPICPU provider;
   2. else the ACPI0007 device whose `_UID` equals the provider's `processor-id`;
@@ -301,7 +305,7 @@ round, the review fix round and rounds A–C earlier that day), branch
 - SMU reads: control plane bridge 0008 Part C (results in `outbox/0008-cpu-pm-svm/`).
 - B1 candidate: tell the Orchestrator when ready; it stages under efi-lock and schedules the boot.
 
-## Bench facts read this session (read-only, 2026-12-08)
+## Bench facts (read-only, 2026-12-08)
 - IOACPIPlane: `\_SB.PLTF` (ACPI0010) has 24 registered IOACPIPlatformDevice children C000–C017 (ACPI0007,
   `_UID` "0"–"23").
   - PR00–PR17 have `processor-id` 0,2,4,…,22,1,3,…,23, and unit addresses equal to the APIC IDs (0–B, 10–1B).
@@ -319,12 +323,12 @@ round, the review fix round and rounds A–C earlier that day), branch
 - `machdep.cpu.signature` 0xA60F12 (19h/61h stepping 2); `machdep.cpu.microcode_version` 186 (AMD_Vanilla constant).
 
 ## Next steps
-1. Done: C0 passed on the bench 2026-12-12 with the e15c3948 build (Orchestrator).
-2. Done: the first C2 run (it failed, ADR-0002 §12 item 35), the revision-4 fix, bench report 2, and revision 5
-   (state 0 by HLT, the owner's decision; five builds of 2a9c091). Next: re-review, one registering boot with a
-   ≤ 5-min C2 read, the owner's sleep/wake (C4), C6.
-3. A1 code only after B1 has passed its candidate boot (one EFI change at a time).
-4. Later: B2 (CPPC/EPP), B3 (topology), SMU single owner shared with RyzentoshGPU (iGPU stays in the GPU kext).
+1. A1 (ownback/Ryzentosh#92, CPU#14): the M1 candidate boots (a tester, on bcc1907's builds), then M2b implements
+   the M2 core against M2a's failing host tests. Ask the owner to power on the dev Mac at the first
+   step that needs it. One EFI change at a time.
+2. A2 (ownback/Ryzentosh#93) owns MSI delivery and `HV_VM_ACCEL_APIC`. B1 leftovers: #91. B2: #94. B3: #95. SMU
+   single owner: #96.
+3. Control plane follow-up: `upstreams.yaml:47` pins amdhv 923cb26, but the A1 base is 627b9f1 (ADR-0004 §3.3).
 
 ## Open questions
 - Is SVM enabled in the BIOS (VM_CR.SVMDIS)? (bridge 0008)
@@ -332,7 +336,10 @@ round, the review fix round and rounds A–C earlier that day), branch
   otherwise; C0 logs it.
 - The bench FADT's PM1a status port (0x800 expected; ADR-0002 O9, C0).
 - The bench's microcode patch level (decides mitigation A; bridge 0008 records it, the backend reads MSR 0x8B).
-- ADR-0004 open items O4, O8, O9, O10, O11, O12, O13, O14, O16, O17.
+- ADR-0004 at revision 6 (§11):
+  - runtime-only, for the M1 boot: O8 and O12;
+  - still open: the rest of O11 (`sysctlbyname`'s KPI set) and O19–O24.
+  - Answered: O4, O9, O10, O13, O14, O16 and O17.
 - From v0.1: the kext's `os_log` lines don't show in `log show --last boot` (C0 and C7 read ioreg's `CStatesGate`
   as the authority).
 - O4: the C001_0294/0296 decode needs the family 19h model 61h PPR (F-0005).
@@ -350,7 +357,7 @@ round, the review fix round and rounds A–C earlier that day), branch
 - **EPT pmaps are unusable on AMD** (INVEPT from `pmap_flush_tlbs`, even on `pmap_destroy` → #UD). The SVM backend keeps
   its own NPT and pins guest memory (wired, within xnu's global wire limit; A3 tracks pageable memory).
 - Callback contexts: suspend/resume run on the boot CPU with the other CPUs off; dispatch/preempt on every context
-  switch; task_destroy also on exec; memory_pressure is never called.
+  switch; task_destroy also on exec; no call site of memory_pressure was found (ADR-0004 O20, open).
 - `hv_support_available`, `hv_disable`, `pmDispatch`, `pmInitDone` are `(__DATA,__common)` externals in the kernel
   symtab (not exported). Bench `kern.uuid` = KDK kernel UUID 1291D44A-…
 - xnu `pmCPU.c`: every `pmDispatch` field is NULL-checked; `MachineIdle` runs only once `pmInitDone`; entered with
