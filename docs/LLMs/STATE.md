@@ -30,6 +30,11 @@ Updated: 2026-12-13 (A1 milestone M1a, by the Developer claude-opus-5-5/high), b
   - **Docs.** ADR-0004 revision 6 takes in the PR-stage RE (O11, O20, O21 and O22 answered), the audit's
     conditions, and the Architect's decisions D1–D5 (§12, "M1a"). ADR-0002 item 23 and §5.1 now name the main
     kext as the owner of the sysctl parents. A0 Q1 now gives thread traps 3, 4 and 10 by MSR index.
+  - **Tests first for M1's pure logic.** `src/model/HvProbe.*`, `HvSupportPublish.*`, `HvTraps.*` and
+    `HvStart.*` (with `HvLog.h`) declare the interfaces, with deliberately wrong stub bodies. The new tests in
+    `tests/host/test_hv*.cpp` **fail on purpose until M1b implements them**, so `make test` (and so `tools/ci.sh`)
+    is red on this branch in between. `make test` on the Dell: 273 tests; the 212 earlier ones pass, and the 61 new
+    ones fail against the stubs. The match-category hold has no pure logic; M1b's plist check covers it.
 - Next milestones:
   - **M1:** the PlugIn skeleton, the build rules, the probe gates and the candidate boot. That boot proves the
     link, T1, O8, O12 and T16.
