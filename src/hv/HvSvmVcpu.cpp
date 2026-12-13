@@ -7,16 +7,19 @@
 // One run trap:
 //  1. Interrupts on. Single fetch from the shared RW slot (§4.9): the dirty slot-cache words (controls checked against
 //     the capability words; slots 81..92 are read-only), the register file (GPRs, CR2, DR0-3, DR6, TPR, XCR0 through
-//     the O14 rule) and, when the client changed it, the FP image, copied, header-fixed and checked before it can reach
-//     XRSTOR. The run's time stops (HvDeadline.h) arm the vCPU's thread_call.
+//     the O14 rule), under pending 0x4 the MSR cache (HvMsrCache.h: STAR, LSTAR, CSTAR, SFMASK, KERNEL_GS_BASE into
+//     the VMCB save area, TSC_AUX and SPEC_CTRL; a value WRMSR/VMLOAD would refuse fails entry with 0x80000022) and,
+//     when the client changed it, the FP image, copied, header-fixed and checked before it can reach XRSTOR. The
+//     run's time stops (HvDeadline.h) arm the vCPU's thread_call.
 //  2. Each iteration: the VMCB control area is rebuilt from the model (HvSvmControls.h, never client state) and the
 //     save area from the slots (HvVmcsState.h). Then, with interrupts off: SVM on this CPU (HvSvmCpu.h); the CPU's bit
 //     in the VM's guest mask and inGuestCpu published (seq_cst) before the space's NPT generation, the kick bit, the
 //     AST and the deadline flag are read (the handshakes of §4.7 and §4.8: a remover, a kicker or the deadline callout
 //     either is seen here or sees the CPU and interrupts it); the ASID (HvNpt.h); FLUSH_CMD when mitigation 0x01 is
 //     on; host XCR0, XSAVE host, the guest image with the kernel-held PKRU, the exact guest XCR0; host DR6/DR7 (and
-//     DR0-3 when the guest owns them); TSC_AUX swapped by hand (§4.10 table); VMRUN (HvSvmRun.S: CLGI ... STGI, the
-//     host IF set only inside the GIF-clear window). After #VMEXIT, still with interrupts off: TSC_AUX, #MC re-raised
+//     DR0-3 when the guest owns them); the hand swaps (HvMsr.h: TSC_AUX always, SPEC_CTRL without V_SPEC_CTRL);
+//     VMRUN (HvSvmRun.S: CLGI ... STGI, the host IF set only inside the GIF-clear window). After #VMEXIT, still with
+//     interrupts off: the hand swaps back, #MC re-raised
 //     with INT 18, DRs back, the return-stack buffer refilled, the guest FP state saved and PKRU taken back and zeroed,
 //     the host FP state and XCR0 back; the CPU's bit cleared; interrupts restored. Only then is the exit handled, so a
 //     physical interrupt or NMI that ended the run reaches the host's IDT first (§4.8, O22). No lock, no fault and no
@@ -27,8 +30,8 @@
 //     client: the forced #DB/#AC re-injected, #UD and the AMD-only instructions as #UD (ruling 3), INVPCID and RDTSCP as
 //     #UD without their enable, host NMI/SMI/INIT/#MC, a CR0/CR4 write that changes no owned bit, the IRET that ends an
 //     injected NMI. Everything else goes to user space with HV_SUCCESS; going there clears the kick bit and writes the
-//     slot cache (every slot 1..92 valid), the register file, the FP image (RW and RO areas, PKRU scrubbed) and the RO
-//     exit reason.
+//     slot cache (every slot 1..92 valid), the register file, the MSR cache and store list (HvMsrCache.h), the FP image
+//     (RW and RO areas, PKRU scrubbed) and the RO exit reason.
 // Design, not RE (decisions recorded in STATE.md for the Architect): a kick, an AST or a passed deadline found before
 // VMRUN reports its exit without entering (AppleHV enters and exits at once; the guest runs no instruction either
 // way, and an event the client set to inject stays pending); a control slot outside the capability words, or an FP
@@ -50,6 +53,7 @@
 #include "../model/HvGuestWalk.h"
 #include "../model/HvMitigations.h"
 #include "../model/HvMsr.h"
+#include "../model/HvMsrCache.h"
 #include "../model/HvNpt.h"
 #include "../model/HvPio.h"
 #include "../model/HvSvmControls.h"
@@ -107,9 +111,13 @@ struct HvSvmState {
 	uint64_t tpr;        // the register file's TPR at the last entry
 	uint64_t xcr0;       // the guest's, validated (HvXcr0.h)
 	uint64_t pkru;       // kernel-held (§4.9)
-	uint64_t tscAux;
 	uint64_t tscOffset;
-	uint64_t specCtrl;
+	RyzentoshCPUModel::HvMsrState msrs;    // managed set and native access (thread traps 3/4/10)
+	RyzentoshCPUModel::HvMsrHeld msr;      // indices 1..7: STAR..KERNEL_GS_BASE (VMCB), TSC_AUX, SPEC_CTRL
+	uint32_t msrLoadFail;                  // this run's pending-0x4 refusal (an index), 0 if none
+	uint32_t swapCount;                    // the hand swaps of this run (hvMsrManualSwapList)
+	uint32_t swapMsr[4];
+	uint32_t swapIdx[4];
 	HvRunStop stop;
 	volatile int32_t inGuestCpu;   // -1 outside guest mode
 	volatile uint8_t deadlineHit;
@@ -146,6 +154,9 @@ uint64_t gGuestXcr0Mask;
 IOBufferMemoryDescriptor *gIopmMd;
 uint64_t gIopmPa;
 HvAsidCpu gAsidCpu[kMaxCpus];   // touched only with interrupts off, on its own CPU
+HvMsrAllIds gMsrIds;            // msr_all_ids on this CPU (HvMsr.h)
+HvMsrHw gMsrHw;
+HvMsrLoadRules gMsrRules;
 
 // ---- Instructions ---------------------------------------------------------------------------------------------------
 
@@ -473,7 +484,15 @@ Step handleExit(RunCtx &c, const vmcb::Control &ctl, HvVmxExit &x, uint64_t now)
 bool prepare(RunCtx &c) {
 	HvVcpu *v = c.v;
 	HvSvmState *s = c.s;
-	__atomic_store_n(rwWord(v, kHvRwFlags), 0ull, __ATOMIC_RELAXED);   // consumed: the run reads what it needs below
+	// Consumed: the run reads what it needs below. 0x4: the client wrote MSR values (HvMsrCache.h); the other flags'
+	// state is always taken from the slot (dirty bits, register file, FP image comparison).
+	const uint64_t flags = __atomic_exchange_n(rwWord(v, kHvRwFlags), 0ull, __ATOMIC_ACQ_REL);
+	s->msrLoadFail = (flags & kHvPendMsrApply) != 0 ? hvMsrCacheTake(v->rw, gMsrIds, gMsrRules, s->msr) : 0;
+	s->swapCount = hvMsrManualSwapList(s->msrs, gMsrHw, s->swapMsr, sizeof s->swapMsr / sizeof s->swapMsr[0]);
+	for (uint32_t i = 0; i < s->swapCount; i++) {
+		uint32_t idx = 0;
+		s->swapIdx[i] = hvMsrIndexOf(s->swapMsr[i], &idx) && idx >= kHvMsrHeldFirst && idx <= kHvMsrHeldLast ? idx : 0;
+	}
 	const uint64_t dirty[2] = {*rwWord(v, kHvRwDirty), *rwWord(v, kHvRwDirty + 8)};
 	*rwWord(v, kHvRwDirty) = 0;
 	*rwWord(v, kHvRwDirty + 8) = 0;
@@ -542,6 +561,7 @@ void publish(RunCtx &c, const HvVmxExit &x) {
 	regs[kHvRegXcr0] = s->xcr0;
 	__builtin_memcpy(v->rw + kHvRwRegs, regs, sizeof regs);
 	v->ro[kHvRoDrsSynced] = static_cast<uint8_t>(v->ro[kHvRoDrsSynced] | 1);
+	hvMsrCachePublish(v->rw, v->ro, v->roPage, gMsrIds, s->msr);
 	const HvVcpuIfLayout &l = v->vm->layout;
 	__builtin_memcpy(v->vm->rw + hvRwFpOffset(l, v->id), s->guestFp, gFpBytes);
 	__builtin_memcpy(v->vm->ro + hvRoFpOffset(l, v->id), s->guestFp, gFpBytes);
@@ -594,8 +614,14 @@ void buildVmcb(RunCtx &c) {
 	save.rax = s->rax;
 	save.cr2 = s->cr2;
 	save.dr6 = v->drs[4];
-	if ((gSvmFeatures & kSvmFeatVSpecCtrl) != 0)
-		save.specCtrl = s->specCtrl;
+	// The SYSCALL MSRs and KERNEL_GS_BASE: VMLOAD loads them (HvSvmRun.S), VMSAVE stores the guest's back.
+	save.star = s->msr.value[1];
+	save.lstar = s->msr.value[2];
+	save.cstar = s->msr.value[3];
+	save.sfmask = s->msr.value[4];
+	save.kernelGsBase = s->msr.value[5];
+	if (gMsrHw.vSpecCtrl)
+		save.specCtrl = s->msr.value[7];
 }
 
 struct Window {
@@ -680,13 +706,21 @@ uint32_t enterGuest(RunCtx &c, Window &w) {
 		writeDr2(v->drs[2]);
 		writeDr3(v->drs[3]);
 	}
-	const uint64_t hostTscAux = rdmsr(kMsrTscAux);
-	wrmsr(kMsrTscAux, s->tscAux);
+	// The hand swaps (HvMsr.h "Manual"): TSC_AUX always (RDTSCP and RDPID read it natively), SPEC_CTRL without
+	// V_SPEC_CTRL while managed or native. The guest values passed hvMsrValueLoadable or came from the guest itself.
+	uint64_t hostMsr[sizeof s->swapMsr / sizeof s->swapMsr[0]] = {};
+	const uint32_t swaps = s->swapCount;
+	for (uint32_t i = 0; i < swaps; i++) {
+		hostMsr[i] = rdmsr(s->swapMsr[i]);
+		wrmsr(s->swapMsr[i], s->msr.value[s->swapIdx[i]]);
+	}
 
 	rcpu_hv_svm_vmrun(&s->gprs, s->vmcbPa, s->hostPa);
 
-	s->tscAux = rdmsr(kMsrTscAux);
-	wrmsr(kMsrTscAux, hostTscAux);
+	for (uint32_t i = 0; i < swaps; i++) {
+		s->msr.value[s->swapIdx[i]] = rdmsr(s->swapMsr[i]);
+		wrmsr(s->swapMsr[i], hostMsr[i]);
+	}
 	if (s->vmcb->control.exitCode == kSvmExitException + 18)
 		raiseMc();
 	if (guestDrs) {
@@ -739,6 +773,12 @@ bool svmRunInit(uint64_t tscHz) {
 	RyzentoshCPUPlatform::cpuid(0x8000000A, 0, a, b, c, d);
 	gAsidCount = b;
 	gSvmFeatures = d;
+	gMsrHw = {(d & kSvmFeatVSpecCtrl) != 0, (d & kSvmFeatLbrVirt) != 0};
+	uint32_t a7, b7, c7, d7, a8, b8, c8, d8;
+	RyzentoshCPUPlatform::cpuid(7, 0, a7, b7, c7, d7);
+	RyzentoshCPUPlatform::cpuid(0x80000008, 0, a8, b8, c8, d8);
+	gMsrIds = hvMsrAllIdsAmd(hvMsrCpuFactsAmd(d7, b8));
+	gMsrRules = {hvVirtualAddressBits(c7), hvSpecCtrlMask(b8, d7)};
 	RyzentoshCPUPlatform::cpuid(1, 0, a, b, c, d);
 	const bool xsaveOn = (c & (1u << 26)) != 0 && (c & (1u << 27)) != 0;
 	RyzentoshCPUPlatform::cpuid(0xD, 0, a, b, c, d);
@@ -794,7 +834,7 @@ HvSvmState *svmStateAlloc(HvVcpu *v) {
 	s->xcr0 = kHvXcr0Initial;
 	s->vmcbMd = contiguous(4096, &s->vmcbPa, 0);
 	s->hostMd = contiguous(4096, &s->hostPa, 0);
-	s->msrpmMd = contiguous(kHvMsrpmBytes, &s->msrpmPa, 0xFF);   // every MSR intercepted until 2e's traps
+	s->msrpmMd = contiguous(kHvMsrpmBytes, &s->msrpmPa, 0xFF);   // every MSR intercepted until thread trap 10
 	s->hostFp = static_cast<uint8_t *>(IOMallocAligned(gFpBytes, 64));
 	s->guestFp = static_cast<uint8_t *>(IOMallocAligned(gFpBytes, 64));
 	s->stageFp = static_cast<uint8_t *>(IOMallocAligned(gFpBytes, 64));
@@ -815,6 +855,7 @@ HvSvmState *svmStateAlloc(HvVcpu *v) {
 	v->drs[4] = 0xFFFF0FF0ull;
 	v->vmcs[kDr7] = 0x400;
 	*rwWord(v, kHvRwRegs + kHvRegDr6 * 8) = v->drs[4];
+	hvMsrCacheInit(v->rw, v->ro, v->roPage, gMsrIds, s->msr);   // every held MSR 0 and readable, none managed
 	return s;
 }
 
@@ -836,6 +877,28 @@ void svmStateFree(HvSvmState *s) {
 		if (md != nullptr)
 			md->release();
 	IOFree(s, sizeof(HvSvmState));
+}
+
+uint32_t svmMsrTrap(HvVcpu *v, uint32_t index, uint64_t arg) {
+	HvSvmState *s = v->svm;
+	if (s == nullptr)
+		return kHvError;
+	uint32_t r;
+	uint32_t idx;
+	if (index == 10) {
+		r = hvMsrSetAccess(s->msrs, gMsrIds, arg);
+		idx = static_cast<uint32_t>(arg);
+	} else {
+		r = hvMsrManageSlots(s->msrs, gMsrIds, arg, index == 3, v->rw, v->ro, v->roPage, s->msr);
+		idx = static_cast<uint32_t>(arg);
+	}
+	if (r != kHvSuccess)
+		return r;
+	// The index's permission bits follow its native access now (trap 4 drops it; trap 10 sets it), after the host-
+	// safety rule (hvMsrPassthrough). The MSRPM is this vCPU's and its run is on this thread: no race with VMRUN.
+	const HvMsrPassthrough p = hvMsrNativeOf(s->msrs, idx, gMsrHw);
+	(void)hvMsrpmApply(s->msrpm, hvMsrNumber(idx), p.readNative, p.writeNative, gMsrHw);
+	return kHvSuccess;
 }
 
 void svmKick(HvVm *vm, uint64_t mask) {
@@ -882,6 +945,12 @@ uint32_t svmRun(HvVcpu *v, bool until, uint64_t deadline) {
 	for (;;) {
 		x = {};
 		idtInfo = idtError = 0;
+		if (s->msrLoadFail != 0) {
+			// A client MSR value WRMSR/VMLOAD would refuse (HvMsrCache.h): VMX's MSR-load entry failure.
+			x.reason = kVmxEntryFailure | kHvVmxEntryMsrLoad;
+			x.qualification = s->msrLoadFail;
+			break;
+		}
 		if (!hvGuestStateEnterable(v->vmcs)) {
 			x.reason = kVmxInvalidState;
 			break;
@@ -913,8 +982,13 @@ uint32_t svmRun(HvVcpu *v, bool until, uint64_t deadline) {
 		s->rax = s->vmcb->save.rax;
 		s->cr2 = s->vmcb->save.cr2;
 		v->drs[4] = s->vmcb->save.dr6;
-		if ((gSvmFeatures & kSvmFeatVSpecCtrl) != 0)
-			s->specCtrl = s->vmcb->save.specCtrl;
+		s->msr.value[1] = s->vmcb->save.star;
+		s->msr.value[2] = s->vmcb->save.lstar;
+		s->msr.value[3] = s->vmcb->save.cstar;
+		s->msr.value[4] = s->vmcb->save.sfmask;
+		s->msr.value[5] = s->vmcb->save.kernelGsBase;
+		if (gMsrHw.vSpecCtrl)
+			s->msr.value[7] = s->vmcb->save.specCtrl;
 		if (ctl.exitCode != kSvmExitInvalid) {
 			hvEventInjConsumed(v->vmcs);
 			if (inj.eventInj != 0 && ((inj.eventInj >> 8) & 7) == 2)

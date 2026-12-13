@@ -67,6 +67,38 @@ constexpr uint32_t kHvRoHideMovDr = 0xf0, kHvRoCapAllowed0 = 0xf1, kHvRoCapAllow
 constexpr uint64_t kHvPendVmcs = 0x1, kHvPendShadow = 0x2, kHvPendMsr = 0x4, kHvPendMisc = 0x8;
 constexpr uint64_t kHvPendControls = 0x10, kHvPendXcr0 = 0x20, kHvPendDr = 0x40, kHvPendFp = 0x80;
 constexpr uint64_t kHvPendTscRelative = 0x100;
+
+// The MSR value transport and the TSC words (M2b 2e). The offsets above are A0 Q5's (AppleHV, H); what they mean is
+// amdhv's, which speaks this framework ABI to real clients (Architect ruling 1 on e49d8ef). An AppleHV RE pass that
+// differs changes these constants and their pins in test_hvvcpuif.cpp only.
+//  - rw+0x7d0: one u64 per framework MSR index 0..0x8F (the "cache-type" indices; 0x90..0x99 travel through VMCS
+//    slots), written by hv_vcpu_write_msr, read by hv_vcpu_read_msr while the index's valid bit is set.
+// evidence: amdhv 627b9f1 kext/Source/core/Frontend.cpp:130,666 (M); AppleHV RE pending
+constexpr uint32_t kHvRwMsrValueBytes = 8;
+constexpr uint32_t kHvRwMsrCacheLast = 0x8F;
+//  - rw+0xc50: the valid bitmap of those values, one bit per index, three u64 words.
+// evidence: amdhv 627b9f1 kext/Source/core/Frontend.cpp:130,673 (M); AppleHV RE pending
+constexpr uint32_t kHvRwMsrValidWords = 3;
+//  - pending 0x4: the client wrote values into rw+0x7d0 (their valid bits set); the run applies every valid one.
+// evidence: amdhv 627b9f1 kext/Source/core/Frontend.cpp:1143-1146 (M); AppleHV RE pending
+constexpr uint64_t kHvPendMsrApply = kHvPendMsr;
+//  - ro+0x58: one byte per index 0..0x8F, the managed MSR's position in the vCPU's RO page (the VM-exit MSR store
+//    list), 0xff when the index isn't managed. A managed index's value is read from the list, so its cache valid bit
+//    is kept clear.
+// evidence: amdhv 627b9f1 kext/Source/core/Frontend.cpp:131,574,700,883 (M); AppleHV RE pending
+constexpr uint8_t kHvRoMsrPosNone = 0xff;
+//  - The RO page's store list: 16-byte entries, the MSR number (u32) at +0, its value (u64) at +8.
+// evidence: amdhv 627b9f1 kext/Source/core/Frontend.cpp:181,880-881 (M); AppleHV RE pending
+constexpr uint32_t kHvRoStoreEntryBytes = 16, kHvRoStoreEntryMsr = 0, kHvRoStoreEntryValue = 8;
+//  - pending 0x100: hv_vcpu_set_tsc_relative wrote rw+0xc78; the run applies it once: guest TSC = hv_tsc_clock() +
+//    that value (two's complement).
+// evidence: amdhv 627b9f1 kext/Source/core/Frontend.cpp:133,1118-1128 and kext/Source/svm/TscOffset.hpp:4-30 (M);
+// AppleHV RE pending
+constexpr uint64_t kHvPendTscRelativeApply = kHvPendTscRelative;
+//  - Task trap 7 (vm_sync_tsc): the argument is the TSC value every vCPU of the VM reads now.
+// evidence: amdhv 627b9f1 kext/Source/core/Frontend.cpp:984-994 (M); AppleHV RE pending
+//  - rw+0xc70: the TSC offset in force (slot 92's value); rw+0xc68: the guest TSC at the last exit (host TSC right
+//    after #VMEXIT plus that offset). Design, not in amdhv (OPEN, Architect; AppleHV RE pending).
 // hv_x86_reg_t.
 constexpr uint32_t kHvRegRip = 0, kHvRegRflags = 1, kHvRegRax = 2, kHvRegR15 = 17, kHvRegCr0 = 36, kHvRegCr2 = 38;
 constexpr uint32_t kHvRegDr0 = 41, kHvRegDr6 = 47, kHvRegDr7 = 48, kHvRegTpr = 49, kHvRegXcr0 = 50, kHvRegCount = 51;

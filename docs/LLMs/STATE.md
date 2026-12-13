@@ -1,6 +1,6 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-5-5/high), branch `feat/92-amdv-hv-backend`
+Updated: 2026-12-13 (A1 milestone M2b in progress, slice 2e, by the Developer claude-opus-5-5), branch `feat/92-amdv-hv-backend`
 (issue ownback/Ryzentosh#92, the A1 PR: CPU#14, https://github.com/ownback/Ryzentosh-CPU/pull/14, draft).
 
 ## 2026-12-09 — Workflow policy sync
@@ -109,9 +109,9 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-
     green, HV 351 imports, none at 0.
   - **EFI candidate:** a vCPU can run from f6ab791 (traps 0/1 enter the guest), but the first candidate is aa78be0
     (f6ab791 lacks the DR7 disarm before the guest DR0-3 load and injects #UD for VMCALL). Not hardware-tested.
-    **Smoke tests only, not a VZ boot:** every MSR is intercepted and the MSR value transport is missing, so LSTAR,
-    STAR, CSTAR, SFMASK and KERNEL_GS_BASE never reach the VMCB (no 64-bit guest using SYSCALL works under VZ or
-    QEMU), and the TSC-relative option is ignored.
+    **Smoke tests only, not a VZ boot:** before the 2e MSR commit every MSR is intercepted and the MSR value
+    transport is missing, so LSTAR, STAR, CSTAR, SFMASK and KERNEL_GS_BASE never reach the VMCB (no 64-bit guest using
+    SYSCALL works under VZ or QEMU), and the TSC-relative option is ignored until the 2e TSC commit.
   - **2d decisions for the Architect:** a dirty control outside the advertised caps, or an invalid FP image, makes
     the run answer HV_ERROR; MISC no longer advertises HLT activity, so activity != 0 is entry failure 0x80000021; a
     kick, AST or passed deadline before VMRUN synthesizes exit 1/52 without entering; NMI-window exiting is an
@@ -119,7 +119,7 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-
     are required (`vm_create` answers HV_ERROR without them); an FP image change is detected by comparison with the
     kernel copy, not by pending flag 0x80; DRs, TPR and XCR0 are always taken from the register file; host NMI exits
     are handled like INTR; the timer is armed from the run trap; all MSRs are intercepted until 2e (VZ needs trap 10).
-  - **Item 2, slice e, PIO** (this commit): task traps 8/9 copy in the 0x24-byte block (`hvDecodePioBlock`) and add
+  - **Item 2, slice e, PIO** (75c2128): task traps 8/9 copy in the 0x24-byte block (`hvDecodePioBlock`) and add
     or remove it in a per-VM xnu notifier group (allocated with the VM before it is published, freed at teardown); the
     run loop fires a plain OUT (`hvSvmIoDecode`, `hvPioNotifierEligible`) with the full RAX, KERN_SUCCESS advances
     RIP, anything else is exit 30. Prototypes and `hv_ion_t` (0x20 bytes) from the KDK's DWARF; xnu's add/remove
@@ -130,15 +130,55 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-
     (`hvTprBelowThreshold`, `hvTprFromCr8`); the same check right after entry synthesizes exit 43 without entering,
     except with an event to inject (approximation: the guest enters first). `make test` 453 tests; bench green, HV 356
     imports, none at 0.
-  - **MSR traps 3/4/10 and their value transport: not done.** Traps 3/4/10's codes and MSRPM effect are recorded
-    (RE 2 items 1-2) and modelled (`hvMsrManage`, `hvMsrSetAccess`, `hvMsrpmApply`); wiring them needs
-    `hvMsrManualSwapList` in enterGuest in the same commit. The value transport is not recorded from AppleHV: how the framework's read_msr/write_msr use rw+0x7d0 and the valid bitmap at +0xc50,
-    thread trap 7's argument for an MSR cache miss, what prepare_run does with pending bit 0x4, and the RO store-list
-    page with the ro+0x58 positions (assignment, and compaction on trap 4). Needs an RE pass on AppleHV 3D8ED9BA and
-    the framework E6A1094A before 2e's MSR part; VZ needs trap 10. **But amdhv 627b9f1 implements it**
-    (`kext/Source/core/Frontend.cpp`: `kRwMsrVal` 0x7d0, `kRwMsrValid` 0xc50; its checklist reports managed/native MSR
-    round-trips working on hardware), so the next session can derive it with a PROVENANCE row, marking what AppleHV
-    doesn't confirm as M, instead of waiting for RE (Architect's call).
+  - **Item 2, slice e, MSR traps and the value transport** (Architect ruling 1 on e49d8ef: derived from amdhv 627b9f1
+    `core/Frontend.cpp`, its layout meanings evidence M, PROVENANCE.md). Thread traps 3/4/10 go to `svmMsrTrap`: the
+    model's codes (`hvMsrManage`, `hvMsrSetAccess`; RE 2 items 1-2), then the index's MSRPM bits from its native access
+    (`hvMsrNativeOf`, `hvMsrpmApply`). msr_all_ids comes from CPUID 7.0 EDX and 8000_0008 EBX (`hvMsrCpuFactsAmd`).
+    The transport is `src/model/HvMsrCache`: the kernel holds indices 1..7 (STAR, LSTAR, CSTAR, SFMASK,
+    KERNEL_GS_BASE, TSC_AUX, SPEC_CTRL); pending 0x4 takes every valid rw+0x7d0 value (rw+0xc50 bitmap) in index
+    order; going to user space a managed index's value goes to its RO store-list entry (16 bytes {msr, value}, position
+    byte at ro+0x58) with its valid bit cleared, every other held index's value to the cache with its valid bit set,
+    so a read never misses. STAR..KERNEL_GS_BASE go into the VMCB save area (VMLOAD) and come back after VMSAVE;
+    TSC_AUX and SPEC_CTRL (without V_SPEC_CTRL) through the hand swap list (`hvMsrManualSwapList` in `enterGuest`).
+    `prepare` now takes the pending flags with an atomic exchange instead of discarding them. The layout constants'
+    meanings are named in `HvVcpuIf.h` with `// evidence: amdhv 627b9f1 ... (M); AppleHV RE pending` and pinned in
+    `test_hvvcpuif` (`hvvcpuif_msr_and_tsc_transport_pins`), so an RE correction is a constant + test change only.
+    After this, LSTAR, STAR, CSTAR, SFMASK and KERNEL_GS_BASE reach the VMCB. `make test` 473 tests (the HvTsc model
+    and its tests are in, unused until the TSC commit); bench `kext analyze symbols kclink` green, HV 356 imports,
+    none at 0, 14 hv_* nonzero (no new import).
+  - **Native-MSR audit (security finding in the e49d8ef handoff).** Every MSR a client can make native on AMD, and
+    how its guest value is switched (`hvMsrNativeSwitch`, `hvMsrPassthrough`; HvMsr.h). Two model rules changed:
+    TSC_AUX is swapped whatever RDTSCP's intercept (RDPID reads it too and SVM has no RDPID intercept), and DEBUGCTL
+    is VMCB-switched under LBR virtualization and never native without it (a hand swap would run host code with the
+    guest's BTF/LBR bits).
+
+    | Index | MSR | Native access | Does VMRUN/#VMEXIT switch it? | How the guest value is kept |
+    |---|---|---|---|---|
+    | 1-4 | STAR, LSTAR, CSTAR, SFMASK | read, write | No | VMLOAD/VMSAVE in `HvSvmRun.S` (GIF clear): VMCB save area, from and to the held values |
+    | 5 | KERNEL_GS_BASE | read, write | No | VMLOAD/VMSAVE, as above |
+    | 6 | TSC_AUX | read, write | No | Hand swap on every entry, unconditional (RDTSCP, RDPID): host value saved, guest's loaded before VMRUN, read back and the host's restored right after |
+    | 7 | SPEC_CTRL (CPUID-enumerated) | read, write | Yes with V_SPEC_CTRL (VMCB field; the hardware restores the host's) | VMCB field; hand swap without V_SPEC_CTRL |
+    | 0x90 | TSC | read only (WRITE ignored, RE 2) | TSC_OFFSET applies to reads | Writes always exit to user space |
+    | 0x91-0x93 | SYSENTER_CS/ESP/EIP | read, write | No | VMLOAD/VMSAVE; values through slots 55, 79, 80 |
+    | 0x94-0x95 | FS_BASE, GS_BASE | read, write | No (VMRUN loads CS/SS/DS/ES only) | VMLOAD/VMSAVE; values through the segment-base slots |
+    | 0x96 | DEBUGCTL | read only (trap 10 refuses WRITE) | Yes under LBR virtualization (VMCB DBGCTL) | VMCB, from slot 6; intercepted on a CPU without LBR virtualization |
+    | 0x97 | ARCH_CAPABILITIES (if enumerated) | read | No state: read-only MSR | The host's capability word, as on a Mac |
+    | 0x98, 0x99 | PRED_CMD, FLUSH_CMD (if enumerated) | write | No state: write-only commands | Nothing to switch |
+    | - | EFER, PAT, everything else | never | - | Always intercepted (EFER and PAT in the VMCB) |
+
+    Residual: TSC_AUX and the manual SPEC_CTRL are restored after `rcpu_hv_svm_vmrun` returns, i.e. after STGI with
+    IF still 0, so an NMI handler between STGI and the restore sees the guest's values (a few instructions; moving the
+    restore before STGI needs an `HvSvmRun.S` change). FS/GS bases from the slot cache reach VMLOAD without a canonical
+    check (pre-existing, outside 2e).
+  - **2e MSR decisions (OPEN, Architect; AppleHV RE pending):**
+    - A client MSR value WRMSR or VMLOAD could #GP on with GIF clear (LSTAR/CSTAR/KERNEL_GS_BASE non-canonical at 48
+      bits, or 57 with LA57; TSC_AUX or SFMASK above 32 bits; SPEC_CTRL bits the CPU lacks) fails the run's entry as
+      VMX does for its MSR-load list: exit 0x80000022, qualification = the framework MSR index, the values before it
+      taken. amdhv stores any value (it masks TSC_AUX to 32 bits).
+    - Thread trap 7's argument for an MSR cache miss is not recorded (amdhv's trap 7 refuses anything >= 93): the
+      cache is kept valid for every unmanaged held index instead, so the framework never asks.
+    - Store-list positions are assigned lowest-free and kept until trap 4 (amdhv never reuses a position, which with
+      trap 4 lowering the count would walk past 0xFD); AppleHV's compaction on trap 4 is not recorded.
   - **TSC: blocked on RE.** Slot 92 (TSC offset) is published from the kernel's offset, which stays 0. Not recorded:
     what prepare_run does with pending 0x100 and the TSC-relative value at rw+0xc78 (VZ creates its vCPUs
     TSC-relative, so this comes first), what it writes to rw+0xc68/+0xc70, `tsc_sync_callback`'s offset rule for
@@ -150,9 +190,8 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-
     accesses" nor "virtual-interrupt delivery", threshold bits 31:4 must be 0 and threshold[3:0] > VTPR[7:4] is a
     VM-entry check failure, not exit 43 after entry (§26.7.7 needs APIC-access virtualization). b0af40a synthesizes
     exit 43 at entry and ignores bits 31:4. VZ uses threshold 0, so nothing it does is affected.
-  - **Remaining:** slice e: the MSR traps (after the RE above; MSRPM via `hvMsrpmApply`, managed values into the
-    VMCB save fields and the manual swap list); TSC (vm_sync_tsc task trap
-    7, TSC-relative, suspend/resume). Then items 3-8: client policy and limits, mitigation sysctls and vm_create flag
+  - **Remaining:** slice e: TSC (vm_sync_tsc task trap 7, TSC-relative, suspend/resume; the HvTsc model is in).
+    Then items 3-8: client policy and limits, mitigation sysctls and vm_create flag
     bits, production publishing `kern.hv_support`, HV os_log, `tools/hvcheck`, docs (ADR, INTERFACES.md,
     PROVENANCE.md). The production build still publishes nothing.
 - **M2a: the M1 review's findings and the M2 core's tests, written first.**

@@ -31,6 +31,9 @@ uint32_t countClear(const uint8_t *map) {
 
 uint8_t gMap[kHvMsrpmBytes];   // 8 KiB: static, not on the stack
 
+// The bench's Zen 4: V_SPEC_CTRL and LBR virtualization.
+const HvMsrHw kZen4 = {true, true};
+
 } // namespace
 
 TEST(hvmsr_index_table_anchors) {
@@ -126,31 +129,31 @@ TEST(hvmsr_msrpm_layout) {
 
 TEST(hvmsr_passthrough_read_and_write_bits) {
 	std::memset(gMap, 0xFF, sizeof gMap);
-	CHECK(hvMsrpmApply(gMap, kMsrLstar, true, false));
+	CHECK(hvMsrpmApply(gMap, kMsrLstar, true, false, kZen4));
 	uint32_t off = 0, bit = 0;
 	CHECK(hvMsrpmBit(kMsrLstar, &off, &bit));
 	CHECK(((gMap[off] >> bit) & 1) == 0);        // reads pass through
 	CHECK(((gMap[off] >> (bit + 1)) & 1) == 1);  // writes still exit
 	CHECK_EQ(countClear(gMap), 1u);
-	CHECK(hvMsrpmApply(gMap, kMsrLstar, false, true));
+	CHECK(hvMsrpmApply(gMap, kMsrLstar, false, true, kZen4));
 	CHECK(((gMap[off] >> bit) & 1) == 1);
 	CHECK(((gMap[off] >> (bit + 1)) & 1) == 0);
-	CHECK(hvMsrpmApply(gMap, kMsrLstar, false, false));
+	CHECK(hvMsrpmApply(gMap, kMsrLstar, false, false, kZen4));
 	CHECK_EQ(countClear(gMap), 0u);
-	CHECK(!hvMsrpmApply(gMap, 0x40000000u, true, true));
+	CHECK(!hvMsrpmApply(gMap, 0x40000000u, true, true, kZen4));
 }
 
 TEST(hvmsr_vz_native_set_works) {
 	// All 11 at once: each read passes through; each write too, except the TSC's (host safety, see HvMsr.h).
 	std::memset(gMap, 0xFF, sizeof gMap);
 	for (uint32_t msr : kVzNative) {
-		CHECK(hvMsrpmApply(gMap, msr, true, true));
-		const HvMsrPassthrough p = hvMsrPassthrough(msr, true, true);
+		CHECK(hvMsrpmApply(gMap, msr, true, true, kZen4));
+		const HvMsrPassthrough p = hvMsrPassthrough(msr, true, true, kZen4);
 		CHECK(p.readNative);
 		CHECK(p.writeNative == (msr != kMsrTsc));
 	}
 	CHECK_EQ(countClear(gMap), 2u * 11u - 1u);
-	const HvMsrPassthrough efer = hvMsrPassthrough(kMsrEfer, true, true);
+	const HvMsrPassthrough efer = hvMsrPassthrough(kMsrEfer, true, true, kZen4);
 	CHECK(!efer.readNative && !efer.writeNative);
 }
 
@@ -245,9 +248,9 @@ TEST(hvmsr_re2_set_access_rules) {
 	CHECK(hvMsrSetAccess(st, ids, access(2, 3)) == kHvBadArgument);   // 1..0x8F must be managed first
 	CHECK(hvMsrManage(st, ids, 2, true) == kHvSuccess);
 	CHECK(hvMsrSetAccess(st, ids, access(2, 1)) == kHvSuccess);
-	CHECK(hvMsrNativeOf(st, 2).readNative && !hvMsrNativeOf(st, 2).writeNative);
+	CHECK(hvMsrNativeOf(st, 2, kZen4).readNative && !hvMsrNativeOf(st, 2, kZen4).writeNative);
 	CHECK(hvMsrSetAccess(st, ids, access(2, 2 | 0x80)) == kHvSuccess);   // unknown flags ignored
-	CHECK(!hvMsrNativeOf(st, 2).readNative && hvMsrNativeOf(st, 2).writeNative);
+	CHECK(!hvMsrNativeOf(st, 2, kZen4).readNative && hvMsrNativeOf(st, 2, kZen4).writeNative);
 	// WRITE refused on 0x18-0x1F, 0x24, 0x26 and 0x96, nothing changed.
 	static const uint32_t kNoWrite[] = {0x18, 0x1F, 0x24, 0x26};
 	for (uint32_t i : kNoWrite) {
@@ -255,7 +258,7 @@ TEST(hvmsr_re2_set_access_rules) {
 		CHECK(hvMsrSetAccess(st, ids, access(i, 1)) == kHvSuccess);
 		CHECK(hvMsrSetAccess(st, ids, access(i, 3)) == kHvBadArgument);
 		CHECK(((st.nativeRead[i / 64] >> (i % 64)) & 1) != 0);   // the client's bit, unchanged by the refused call
-		CHECK(!hvMsrNativeOf(st, i).readNative);                // an Intel PMU MSR: never native on the hardware
+		CHECK(!hvMsrNativeOf(st, i, kZen4).readNative);                // an Intel PMU MSR: never native on the hardware
 	}
 	CHECK(hvMsrManage(st, ids, 0x25, true) == kHvSuccess);
 	CHECK(hvMsrSetAccess(st, ids, access(0x25, 3)) == kHvSuccess);
@@ -263,20 +266,20 @@ TEST(hvmsr_re2_set_access_rules) {
 	CHECK(hvMsrSetAccess(st, ids, access(0x96, 1)) == kHvSuccess);   // no managed step above 0x8F
 	// 0x91-0x99: READ and WRITE independent.
 	CHECK(hvMsrSetAccess(st, ids, access(0x97, 2)) == kHvSuccess);
-	CHECK(!hvMsrNativeOf(st, 0x97).readNative && hvMsrNativeOf(st, 0x97).writeNative);
+	CHECK(!hvMsrNativeOf(st, 0x97, kZen4).readNative && hvMsrNativeOf(st, 0x97, kZen4).writeNative);
 	// Trap 4 drops the native access too.
 	CHECK(hvMsrManage(st, ids, 2, false) == kHvSuccess);
-	CHECK(!hvMsrNativeOf(st, 2).readNative && !hvMsrNativeOf(st, 2).writeNative);
+	CHECK(!hvMsrNativeOf(st, 2, kZen4).readNative && !hvMsrNativeOf(st, 2, kZen4).writeNative);
 }
 
 TEST(hvmsr_re2_tsc_write_never_native) {
 	// RE 2 item 4: trap 10 on the TSC (0x90) changes only the read bit; WRITE is ignored and the trap succeeds.
 	HvMsrState st = {};
 	CHECK(hvMsrSetAccess(st, amdIds(), access(kHvMsrIndexTsc, 3)) == kHvSuccess);
-	CHECK(hvMsrNativeOf(st, kHvMsrIndexTsc).readNative);
-	CHECK(!hvMsrNativeOf(st, kHvMsrIndexTsc).writeNative);
+	CHECK(hvMsrNativeOf(st, kHvMsrIndexTsc, kZen4).readNative);
+	CHECK(!hvMsrNativeOf(st, kHvMsrIndexTsc, kZen4).writeNative);
 	CHECK(hvMsrSetAccess(st, amdIds(), access(kHvMsrIndexTsc, 2)) == kHvSuccess);
-	CHECK(!hvMsrNativeOf(st, kHvMsrIndexTsc).readNative);
+	CHECK(!hvMsrNativeOf(st, kHvMsrIndexTsc, kZen4).readNative);
 	uint32_t idx = 0;
 	CHECK(!hvMsrIndexOf(0x3B, &idx));   // TSC_ADJUST is not managed: guest accesses exit
 }
@@ -290,7 +293,7 @@ TEST(hvmsr_re2_vz_enable_native_flow) {
 		CHECK(hvMsrIndexOf(msr, &idx));
 		CHECK(hvMsrManage(st, ids, idx, true) == kHvSuccess);
 		CHECK(hvMsrSetAccess(st, ids, access(idx, 3)) == kHvSuccess);
-		const HvMsrPassthrough p = hvMsrNativeOf(st, idx);
+		const HvMsrPassthrough p = hvMsrNativeOf(st, idx, kZen4);
 		CHECK(p.readNative);
 		CHECK(p.writeNative == (msr != kMsrTsc));
 	}
@@ -318,25 +321,30 @@ TEST(hvmsr_native_switch_classes) {
 	static const uint32_t kVmload[] = {kMsrStar, kMsrLstar, kMsrCstar, kMsrSfmask, kMsrKernelGsBase, kMsrSysenterCs,
 	                                   kMsrSysenterEsp, kMsrSysenterEip, kMsrFsBase, kMsrGsBase};
 	for (uint32_t msr : kVmload)
-		CHECK(hvMsrNativeSwitch(msr, false) == HvMsrSwitch::Vmload);
-	CHECK(hvMsrNativeSwitch(kMsrTscAux, true) == HvMsrSwitch::Manual);   // VMRUN/VMLOAD don't switch TSC_AUX
-	CHECK(hvMsrNativeSwitch(kMsrDebugctl, true) == HvMsrSwitch::Manual);
-	CHECK(hvMsrNativeSwitch(kMsrSpecCtrl, false) == HvMsrSwitch::Manual);
-	CHECK(hvMsrNativeSwitch(kMsrSpecCtrl, true) == HvMsrSwitch::Vmcb);
-	CHECK(hvMsrNativeSwitch(kMsrTsc, false) == HvMsrSwitch::TscOffset);
-	CHECK(hvMsrNativeSwitch(kMsrPredCmd, false) == HvMsrSwitch::Stateless);
-	CHECK(hvMsrNativeSwitch(kMsrFlushCmd, false) == HvMsrSwitch::Stateless);
-	CHECK(hvMsrNativeSwitch(kMsrArchCapabilitiesNum, false) == HvMsrSwitch::Stateless);
-	CHECK(hvMsrNativeSwitch(kMsrEfer, true) == HvMsrSwitch::Intercept);
+		CHECK(hvMsrNativeSwitch(msr, {false, true}) == HvMsrSwitch::Vmload);
+	CHECK(hvMsrNativeSwitch(kMsrTscAux, {true, true}) == HvMsrSwitch::Manual);   // VMRUN/VMLOAD don't switch TSC_AUX
+	// DEBUGCTL: LBR virtualization makes VMRUN/#VMEXIT switch it from the VMCB; without it a native read would see the
+	// host's value and a hand swap would run host code with the guest's BTF/LBR bits, so it stays intercepted.
+	CHECK(hvMsrNativeSwitch(kMsrDebugctl, {true, true}) == HvMsrSwitch::Vmcb);
+	CHECK(hvMsrNativeSwitch(kMsrDebugctl, {true, false}) == HvMsrSwitch::Intercept);
+	CHECK(!hvMsrPassthrough(kMsrDebugctl, true, false, {true, false}).readNative);
+	CHECK(hvMsrPassthrough(kMsrDebugctl, true, false, {true, true}).readNative);
+	CHECK(hvMsrNativeSwitch(kMsrSpecCtrl, {false, true}) == HvMsrSwitch::Manual);
+	CHECK(hvMsrNativeSwitch(kMsrSpecCtrl, {true, true}) == HvMsrSwitch::Vmcb);
+	CHECK(hvMsrNativeSwitch(kMsrTsc, {false, true}) == HvMsrSwitch::TscOffset);
+	CHECK(hvMsrNativeSwitch(kMsrPredCmd, {false, true}) == HvMsrSwitch::Stateless);
+	CHECK(hvMsrNativeSwitch(kMsrFlushCmd, {false, true}) == HvMsrSwitch::Stateless);
+	CHECK(hvMsrNativeSwitch(kMsrArchCapabilitiesNum, {false, true}) == HvMsrSwitch::Stateless);
+	CHECK(hvMsrNativeSwitch(kMsrEfer, {true, true}) == HvMsrSwitch::Intercept);
 	// Every index of the table has a class; the Intel-only ranges 8..0x8F (but SPEC_CTRL, 7) are Intercept.
 	bool intelIntercepted = true;
 	for (uint32_t i = 8; i <= 0x8F; i++)
-		intelIntercepted = intelIntercepted && hvMsrNativeSwitch(hvMsrNumber(i), true) == HvMsrSwitch::Intercept;
+		intelIntercepted = intelIntercepted && hvMsrNativeSwitch(hvMsrNumber(i), {true, true}) == HvMsrSwitch::Intercept;
 	CHECK(intelIntercepted);
 	// Index 6 (TSC_AUX) stays native-capable, as on Apple: its MSRPM bits clear when asked.
-	const HvMsrPassthrough aux = hvMsrPassthrough(kMsrTscAux, true, true);
+	const HvMsrPassthrough aux = hvMsrPassthrough(kMsrTscAux, true, true, kZen4);
 	CHECK(aux.readNative && aux.writeNative);
-	const HvMsrPassthrough pmu = hvMsrPassthrough(0x186, true, true);
+	const HvMsrPassthrough pmu = hvMsrPassthrough(0x186, true, true, kZen4);
 	CHECK(!pmu.readNative && !pmu.writeNative);
 }
 
@@ -344,21 +352,25 @@ TEST(hvmsr_manual_swap_list) {
 	const HvMsrAllIds ids = amdIds();
 	HvMsrState st = {};
 	uint32_t out[8] = {};
-	// Nothing managed or native, RDTSCP intercepted: nothing to swap; RDTSCP not intercepted: TSC_AUX.
-	CHECK_EQ(hvMsrManualSwapList(st, false, true, out, 8), 0u);
-	CHECK_EQ(hvMsrManualSwapList(st, false, false, out, 8), 1u);
+	// TSC_AUX is always swapped by hand: RDTSCP and RDPID read it natively whatever the MSRPM says, and SVM has no RDPID
+	// intercept (security review, Architect, PR CPU#14).
+	CHECK_EQ(hvMsrManualSwapList(st, kZen4, out, 8), 1u);
 	CHECK_EQ(out[0], kMsrTscAux);
-	// TSC_AUX made native (trap 3 then 10 on index 6): swapped whatever RDTSCP's intercept.
+	CHECK_EQ(hvMsrManualSwapList(st, {false, false}, out, 8), 1u);
+	CHECK_EQ(out[0], kMsrTscAux);
+	// TSC_AUX made native (trap 3 then 10 on index 6): still exactly once.
 	CHECK(hvMsrManage(st, ids, 6, true) == kHvSuccess);
 	CHECK(hvMsrSetAccess(st, ids, access(6, 3)) == kHvSuccess);
-	CHECK_EQ(hvMsrManualSwapList(st, false, true, out, 8), 1u);
+	CHECK_EQ(hvMsrManualSwapList(st, kZen4, out, 8), 1u);
 	CHECK_EQ(out[0], kMsrTscAux);
 	// SPEC_CTRL managed: by hand without V_SPEC_CTRL, by the VMCB with it.
 	CHECK(hvMsrManage(st, ids, 7, true) == kHvSuccess);
-	CHECK_EQ(hvMsrManualSwapList(st, false, true, out, 8), 2u);
-	CHECK_EQ(hvMsrManualSwapList(st, true, true, out, 8), 1u);
-	// DEBUGCTL read-native (0x96 needs no managed step).
+	CHECK_EQ(hvMsrManualSwapList(st, {false, true}, out, 8), 2u);
+	CHECK_EQ(out[1], kMsrSpecCtrl);
+	CHECK_EQ(hvMsrManualSwapList(st, kZen4, out, 8), 1u);
+	// DEBUGCTL read-native (0x96 needs no managed step): never by hand (VMCB with LBRV, intercepted without).
 	CHECK(hvMsrSetAccess(st, ids, access(0x96, 1)) == kHvSuccess);
-	CHECK_EQ(hvMsrManualSwapList(st, true, true, out, 8), 2u);
-	CHECK_EQ(hvMsrManualSwapList(st, true, true, out, 1), 1u);   // never more than max
+	CHECK_EQ(hvMsrManualSwapList(st, kZen4, out, 8), 1u);
+	CHECK_EQ(hvMsrManualSwapList(st, {false, false}, out, 8), 2u);
+	CHECK_EQ(hvMsrManualSwapList(st, {false, false}, out, 1), 1u);   // never more than max
 }

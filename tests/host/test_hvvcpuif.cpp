@@ -186,3 +186,33 @@ TEST(hvvcpuif_thread_traps_7_and_12) {
 	CHECK(!hvControlAllowed(c[kHvCapPin], 0x3e));    // a forced bit clear
 	CHECK(!hvControlAllowed(c[kHvCapPin], 0xbf));    // a bit outside allowed-1
 }
+
+// M2b 2e: the MSR value transport and the TSC words. The offsets are A0 Q5's; their meaning is amdhv 627b9f1's
+// (evidence M, HvVcpuIf.h). An AppleHV RE correction changes these pins and the constants only.
+TEST(hvvcpuif_msr_and_tsc_transport_pins) {
+	CHECK_EQ(kHvRwMsrValues, 0x7d0u);
+	CHECK_EQ(kHvRwMsrValid, 0xc50u);
+	CHECK_EQ(kHvRwMsrValueBytes, 8u);
+	CHECK_EQ(kHvRwMsrCacheLast, 0x8Fu);
+	CHECK_EQ(kHvRwMsrValidWords, 3u);
+	CHECK(kHvPendMsrApply == 0x4);
+	CHECK_EQ(kHvRoMsrPos, 0x58u);
+	CHECK_EQ(static_cast<uint32_t>(kHvRoMsrPosNone), 0xffu);
+	CHECK_EQ(kHvRoStoreEntryBytes, 16u);
+	CHECK_EQ(kHvRoStoreEntryMsr, 0u);
+	CHECK_EQ(kHvRoStoreEntryValue, 8u);
+	CHECK(kHvPendTscRelativeApply == 0x100);
+	CHECK_EQ(kHvRwTscRelative, 0xc78u);
+	CHECK_EQ(kHvRwTscLastExit, 0xc68u);
+	CHECK_EQ(kHvRwTscOffset, 0xc70u);
+	// The pieces tile the RW slot: the values of 0..0x8F end where the valid bitmap starts, the bitmap ends where the
+	// TSC words start, and the framework's alias for indices 0x97..0x99 lands on RFLAGS, RAX and RCX in the register
+	// file (RE 2 item 1's quirk).
+	CHECK_EQ(kHvRwMsrValues + (kHvRwMsrCacheLast + 1) * kHvRwMsrValueBytes, kHvRwMsrValid);
+	CHECK_EQ(kHvRwMsrValid + kHvRwMsrValidWords * 8, kHvRwTscLastExit);
+	CHECK_EQ(kHvRwMsrValues + 0x97u * kHvRwMsrValueBytes, kHvRwRegs + kHvRegRflags * 8);
+	CHECK_EQ(kHvRwMsrValues + 0x98u * kHvRwMsrValueBytes, kHvRwRegs + kHvRegRax * 8);
+	// One position byte per cache-type index, right below the DRs-synced byte; the store list fits the RO page.
+	CHECK_EQ(kHvRoMsrPos + kHvRwMsrCacheLast + 1, kHvRoDrsSynced);
+	CHECK(0xFDu * kHvRoStoreEntryBytes <= kHvRoPageBytes);
+}

@@ -8,7 +8,8 @@
 // guest memory (HvMem.cpp), the slot cache traps (7, 11, 12), set_apic_address, invalidate_tlb, the kick mask, and the
 // callbacks. 2d: thread traps 0 and 1 run the vCPU (HvSvmVcpu.cpp, whose objects are built before the vCPU is
 // published and freed with it). 2e: the PIO notifier traps (task 8/9) on a per-VM xnu notifier group, which the run
-// loop fires on a plain OUT. The MSR traps (thread 3/4/10) and vm_sync_tsc (task 7) still answer HV_ERROR.
+// loop fires on a plain OUT; the MSR traps (thread 3/4/10) go to the vCPU's SVM objects (svmMsrTrap). vm_sync_tsc
+// (task 7) still answers HV_ERROR.
 //
 // Lifetime (§4.4, §4.5): a VM is the task's target. gTargetLock guards every VM's refs, inFlight and dying. A task
 // trap pins the VM it re-resolves from hv_get_task_target() (the target xnu passed may be stale); vm_destroy or
@@ -708,8 +709,13 @@ uint32_t threadTrap(uint32_t index, HvVcpu *v, uint64_t arg) {
 		case 12:
 			r = tCapWrite(v, arg);
 			break;
+		case 3:
+		case 4:
+		case 10:
+			r = svmMsrTrap(v, index, arg);
+			break;
 		default:
-			r = kHvError;   // 3, 4, 10 MSRs (2e)
+			r = kHvError;
 			break;
 		}
 	}

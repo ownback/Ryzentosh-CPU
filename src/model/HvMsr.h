@@ -89,6 +89,20 @@ struct HvMsrCpuFacts {
 	bool flushCmd;
 };
 HvMsrAllIds hvMsrAllIdsAmd(const HvMsrCpuFacts &facts);
+// Those facts from CPUID 7.0 EDX and 8000_0008 EBX (design: AMD enumerates IBRS 14, STIBP 15, SSBD 24, PSFD 28 and
+// IBPB 12 in 8000_0008 EBX; the Intel bits 7.0 EDX 26/27/31 count too).
+HvMsrCpuFacts hvMsrCpuFactsAmd(uint32_t edx7, uint32_t ebx80000008);
+// The SPEC_CTRL bits this CPU has: IBRS (0), STIBP (1), SSBD (2), PSFD (7). Any other bit #GPs on WRMSR.
+uint64_t hvSpecCtrlMask(uint32_t ebx80000008, uint32_t edx7);
+// The linear-address width the canonical checks use: 57 with LA57 (CPUID 7.0 ECX[16]), else 48.
+uint32_t hvVirtualAddressBits(uint32_t ecx7);
+
+// The SVM features that decide how a native MSR is switched: V_SPEC_CTRL (CPUID 8000_000A EDX[20]) and LBR
+// virtualization (EDX[1], turned on in every VMCB that can have it).
+struct HvMsrHw {
+	bool vSpecCtrl;
+	bool lbrVirt;
+};
 
 // One vCPU's managed set and native-access bits, zero-initialized at vcpu_create.
 struct HvMsrState {
@@ -103,39 +117,40 @@ uint32_t hvMsrManage(HvMsrState &state, const HvMsrAllIds &ids, uint64_t arg, bo
 uint32_t hvMsrSetAccess(HvMsrState &state, const HvMsrAllIds &ids, uint64_t arg);
 bool hvMsrIsManaged(const HvMsrState &state, uint32_t index);
 // The native access an index has now, after hvMsrPassthrough's host-safety rule.
-HvMsrPassthrough hvMsrNativeOf(const HvMsrState &state, uint32_t index);
+HvMsrPassthrough hvMsrNativeOf(const HvMsrState &state, uint32_t index, const HvMsrHw &hw);
 
 // The MSRPM byte and the read-intercept bit of `msr` (the write-intercept bit is *bit + 1); false outside the ranges.
 bool hvMsrpmBit(uint32_t msr, uint32_t *byteOffset, uint32_t *bit);
 
 // The access applied for a client's request: Intercept-class MSRs never pass through, the TSC's write never does.
-HvMsrPassthrough hvMsrPassthrough(uint32_t msr, bool wantRead, bool wantWrite);
+HvMsrPassthrough hvMsrPassthrough(uint32_t msr, bool wantRead, bool wantWrite, const HvMsrHw &hw);
 
 // How a guest value of `msr` reaches the hardware while the guest runs with the MSR native (security review of
 // hvMsrPassthrough, Architect, PR CPU#14). VMRUN/#VMEXIT switch only the VMCB save area; VMLOAD/VMSAVE (HvSvmRun.S)
 // switch FS/GS/TR/LDTR (bases included), KERNEL_GS_BASE, STAR/LSTAR/CSTAR/SFMASK and SYSENTER_CS/ESP/EIP. Everything
 // else keeps the host's value unless the run loop swaps it, so:
 //  - Vmload: the eight MSRs above plus FS/GS base: native-capable as they are.
-//  - Vmcb: SPEC_CTRL (0x48) when the CPU has V_SPEC_CTRL (CPUID 8000_000A EDX[20]): the VMCB's SPEC_CTRL field.
+//  - Vmcb: SPEC_CTRL (0x48) when the CPU has V_SPEC_CTRL (CPUID 8000_000A EDX[20]): the VMCB's SPEC_CTRL field;
+//    DEBUGCTL (0x1D9) under LBR virtualization (VMRUN/#VMEXIT switch the VMCB's DBGCTL; its WRITE is never native,
+//    trap 10 refuses it). Without LBR virtualization DEBUGCTL is Intercept: a hand swap would run host code with the
+//    guest's BTF/LBR bits.
 //  - Manual: the run loop saves the host value, loads the guest's before VMRUN and restores the host's right after
-//    #VMEXIT, with interrupts still off and before any host code that could read it (RDTSCP for TSC_AUX): TSC_AUX
-//    (0xC0000103; index 6 stays native-capable, as on Apple), SPEC_CTRL without V_SPEC_CTRL, DEBUGCTL (0x1D9; its
-//    WRITE is never native, trap 10 refuses it, but a native read must see the guest's value).
+//    #VMEXIT, with interrupts still off and before any host code that could read it: TSC_AUX (0xC0000103; index 6
+//    stays native-capable, as on Apple) and SPEC_CTRL without V_SPEC_CTRL.
 //  - TscOffset: the TSC (0x10): reads native through TSC_OFFSET, writes always intercepted (exit to user space).
 //  - Stateless: PRED_CMD (0x49) and FLUSH_CMD (0x10B) are write-only commands with no state to leak or corrupt;
 //    ARCH_CAPABILITIES (0x10A) is read-only (a native read gives the hardware's value, as on a Mac; a write #GPs).
 //  - Intercept: every other MSR, EFER included: never native, whatever the client asks (on AMD the Intel PMU, LBR and
 //    uncore ranges 8..0x8F are refused earlier, not in msr_all_ids).
 enum class HvMsrSwitch : uint8_t { Vmload, Vmcb, Manual, TscOffset, Stateless, Intercept };
-HvMsrSwitch hvMsrNativeSwitch(uint32_t msr, bool vSpecCtrl);
+HvMsrSwitch hvMsrNativeSwitch(uint32_t msr, const HvMsrHw &hw);
 
-// The MSRs the run loop must swap by hand for this vCPU: every Manual MSR the vCPU manages or has native, and TSC_AUX
-// whenever the guest's RDTSCP isn't intercepted (RDTSCP reads it whatever its MSRPM bits). Returns the count written
-// to out (at most `max`).
-uint32_t hvMsrManualSwapList(const HvMsrState &state, bool vSpecCtrl, bool rdtscpIntercepted, uint32_t *out,
-                             uint32_t max);
+// The MSRs the run loop must swap by hand for this vCPU: TSC_AUX always (RDTSCP and RDPID read it natively whatever
+// its MSRPM bits, and SVM has no RDPID intercept), then every other Manual MSR the vCPU manages or has native. Returns
+// the count written to out (at most `max`).
+uint32_t hvMsrManualSwapList(const HvMsrState &state, const HvMsrHw &hw, uint32_t *out, uint32_t max);
 
 // Applies hvMsrPassthrough to an MSRPM (a set bit intercepts). False if the MSR is outside the map.
-bool hvMsrpmApply(uint8_t *msrpm, uint32_t msr, bool wantRead, bool wantWrite);
+bool hvMsrpmApply(uint8_t *msrpm, uint32_t msr, bool wantRead, bool wantWrite, const HvMsrHw &hw);
 
 } // namespace RyzentoshCPUModel

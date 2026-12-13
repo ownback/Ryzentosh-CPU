@@ -101,6 +101,31 @@ HvMsrAllIds hvMsrAllIdsAmd(const HvMsrCpuFacts &facts) {
 	return ids;
 }
 
+HvMsrCpuFacts hvMsrCpuFactsAmd(uint32_t edx7, uint32_t ebx80000008) {
+	HvMsrCpuFacts f = {};
+	f.specCtrl = hvSpecCtrlMask(ebx80000008, edx7) != 0;
+	f.archCapabilities = ((edx7 >> 29) & 1) != 0;
+	f.predCmd = ((ebx80000008 >> 12) & 1) != 0 || ((edx7 >> 26) & 1) != 0;
+	f.flushCmd = ((edx7 >> 28) & 1) != 0;
+	return f;
+}
+
+uint64_t hvSpecCtrlMask(uint32_t ebx80000008, uint32_t edx7) {
+	const auto has = [](uint32_t w, uint32_t b) { return ((w >> b) & 1) != 0; };
+	uint64_t m = 0;
+	if (has(ebx80000008, 14) || has(edx7, 26))
+		m |= 1u << 0;   // IBRS
+	if (has(ebx80000008, 15) || has(edx7, 27))
+		m |= 1u << 1;   // STIBP
+	if (has(ebx80000008, 24) || has(edx7, 31))
+		m |= 1u << 2;   // SSBD
+	if (has(ebx80000008, 28))
+		m |= 1u << 7;   // PSFD
+	return m;
+}
+
+uint32_t hvVirtualAddressBits(uint32_t ecx7) { return ((ecx7 >> 16) & 1) != 0 ? 57u : 48u; }
+
 uint32_t hvMsrManage(HvMsrState &state, const HvMsrAllIds &ids, uint64_t arg, bool enable) {
 	if (arg == 0 || arg > kHvMsrIndexMax)
 		return kHvBadArgument;
@@ -157,10 +182,10 @@ bool hvMsrIsManaged(const HvMsrState &state, uint32_t index) {
 	return index <= kHvMsrIndexMax && bitOf(state.managed, index);
 }
 
-HvMsrPassthrough hvMsrNativeOf(const HvMsrState &state, uint32_t index) {
+HvMsrPassthrough hvMsrNativeOf(const HvMsrState &state, uint32_t index, const HvMsrHw &hw) {
 	if (index > kHvMsrIndexMax)
 		return {false, false};
-	return hvMsrPassthrough(hvMsrNumber(index), bitOf(state.nativeRead, index), bitOf(state.nativeWrite, index));
+	return hvMsrPassthrough(hvMsrNumber(index), bitOf(state.nativeRead, index), bitOf(state.nativeWrite, index), hw);
 }
 
 bool hvMsrpmBit(uint32_t msr, uint32_t *byteOffset, uint32_t *bit) {
@@ -183,7 +208,7 @@ bool hvMsrpmBit(uint32_t msr, uint32_t *byteOffset, uint32_t *bit) {
 	return true;
 }
 
-HvMsrSwitch hvMsrNativeSwitch(uint32_t msr, bool vSpecCtrl) {
+HvMsrSwitch hvMsrNativeSwitch(uint32_t msr, const HvMsrHw &hw) {
 	switch (msr) {
 	case kMsrStar:
 	case kMsrLstar:
@@ -197,9 +222,10 @@ HvMsrSwitch hvMsrNativeSwitch(uint32_t msr, bool vSpecCtrl) {
 	case kMsrGsBase:
 		return HvMsrSwitch::Vmload;
 	case kMsrSpecCtrl:
-		return vSpecCtrl ? HvMsrSwitch::Vmcb : HvMsrSwitch::Manual;
-	case kMsrTscAux:
+		return hw.vSpecCtrl ? HvMsrSwitch::Vmcb : HvMsrSwitch::Manual;
 	case kMsrDebugctl:
+		return hw.lbrVirt ? HvMsrSwitch::Vmcb : HvMsrSwitch::Intercept;
+	case kMsrTscAux:
 		return HvMsrSwitch::Manual;
 	case kMsrTsc:
 		return HvMsrSwitch::TscOffset;
@@ -212,23 +238,22 @@ HvMsrSwitch hvMsrNativeSwitch(uint32_t msr, bool vSpecCtrl) {
 	}
 }
 
-uint32_t hvMsrManualSwapList(const HvMsrState &state, bool vSpecCtrl, bool rdtscpIntercepted, uint32_t *out,
-                             uint32_t max) {
+uint32_t hvMsrManualSwapList(const HvMsrState &state, const HvMsrHw &hw, uint32_t *out, uint32_t max) {
 	uint32_t n = 0;
+	if (n < max)
+		out[n++] = kMsrTscAux;
 	for (uint32_t index = 1; index <= kHvMsrIndexMax && n < max; index++) {
 		const uint32_t msr = hvMsrNumber(index);
-		if (hvMsrNativeSwitch(msr, vSpecCtrl) != HvMsrSwitch::Manual)
+		if (msr == kMsrTscAux || hvMsrNativeSwitch(msr, hw) != HvMsrSwitch::Manual)
 			continue;
-		const bool needed = bitOf(state.managed, index) || bitOf(state.nativeRead, index) ||
-		                    bitOf(state.nativeWrite, index) || (msr == kMsrTscAux && !rdtscpIntercepted);
-		if (needed)
+		if (bitOf(state.managed, index) || bitOf(state.nativeRead, index) || bitOf(state.nativeWrite, index))
 			out[n++] = msr;
 	}
 	return n;
 }
 
-HvMsrPassthrough hvMsrPassthrough(uint32_t msr, bool wantRead, bool wantWrite) {
-	switch (hvMsrNativeSwitch(msr, false)) {
+HvMsrPassthrough hvMsrPassthrough(uint32_t msr, bool wantRead, bool wantWrite, const HvMsrHw &hw) {
+	switch (hvMsrNativeSwitch(msr, hw)) {
 	case HvMsrSwitch::Intercept:
 		return {false, false};
 	case HvMsrSwitch::TscOffset:   // a guest TSC write always exits to user space (RE 2 item 4)
@@ -242,11 +267,11 @@ HvMsrPassthrough hvMsrPassthrough(uint32_t msr, bool wantRead, bool wantWrite) {
 	return {wantRead, wantWrite};
 }
 
-bool hvMsrpmApply(uint8_t *msrpm, uint32_t msr, bool wantRead, bool wantWrite) {
+bool hvMsrpmApply(uint8_t *msrpm, uint32_t msr, bool wantRead, bool wantWrite, const HvMsrHw &hw) {
 	uint32_t off = 0, bit = 0;
 	if (!hvMsrpmBit(msr, &off, &bit))
 		return false;
-	const HvMsrPassthrough p = hvMsrPassthrough(msr, wantRead, wantWrite);
+	const HvMsrPassthrough p = hvMsrPassthrough(msr, wantRead, wantWrite, hw);
 	const uint32_t rmask = 1u << bit, wmask = 1u << (bit + 1);
 	uint32_t v = msrpm[off];
 	v = p.readNative ? (v & ~rmask) : (v | rmask);
