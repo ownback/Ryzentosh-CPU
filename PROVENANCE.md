@@ -11,9 +11,9 @@ Every file derived from third-party code gets one row. Study-only sources (Vermi
 | `tests/host/test_hvxcr0.cpp` | nofendian17/amdhv @ `627b9f1` | `tests/fpu_state_test.cpp` (`testXcr0`) | MIT (`third_party/amdhv/LICENSE`) | The XCR0 validity cases, against AppleHV's mask CPUID.(0xD,0).EAX & 0xE7 (addendum O14), so `7 \| PKRU` flips to invalid; the mask, ignored-write, XSAVE-header and entry/exit switch cases added; the XSAVE round trip not taken. |
 | `tests/host/test_hvmsr.cpp` | nofendian17/amdhv @ `627b9f1` | `tests/msr_map_test.cpp` | MIT (`third_party/amdhv/LICENSE`) | The MSRPM layout cases (AMD APM vol. 2 §15.11) and the "only its two bits" checks; the index cases are numbers only (A0 Q5 `msr_rlut`, agreeing with amdhv's re-derived `svm/HvMsrs.hpp` for indices 1-6; no Apple comments); index decoding for thread traps 3, 4 and 10, READ/WRITE separate and VZ's 11 native MSRs (addendum O16) added; amdhv's VMCB-offset and SPEC_CTRL cases not taken. |
 
-## Planned (nothing copied yet)
+## Planned
 
-Sources an accepted design names as a future base. Nothing from them is in the tree yet. When a file is copied, it gets its own row in the table above, and the "studied, not copied" rows its design requires are added below.
+Sources an accepted design names as a future base. When a file is copied, it gets its own row in the table above, and the "studied, not copied" rows its design requires are added below. From amdhv, only the three tests above are derived so far (A1 M2a); none of them cites KVM or bhyve, so that row is due when `svm/` or `core/` code is copied.
 
 | Source | License | Note |
 |---|---|---|
