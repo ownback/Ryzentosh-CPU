@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 ownback and the Ryzentosh contributors.
 //
-// kmod_info for both binaries (the Makefile sets RCPU_BUNDLE_ID, MODULE_VERSION and RCPU_REFUSE_UNLOAD). IOKit C++
-// kexts start through libkmodc++'s _start/_stop (constructors, then personalities).
+// kmod_info for every binary (the Makefile sets RCPU_BUNDLE_ID, MODULE_VERSION and RCPU_REFUSE_UNLOAD or
+// RCPU_UNLOAD_GATE). IOKit C++ kexts start through libkmodc++'s _start/_stop (constructors, then personalities).
 //
 // RyzentoshCPU refuses the unload (_antimain fails, and libkmodc++'s _stop honours that): VirtualSMC keeps our key
 // objects (and so our vtables and code) for the life of the system, the same reason VirtualSMC's own plugins refuse
 // to stop. It also owns the machdep.ryzentosh sysctl parents, which the PlugIns' nodes hang under and which are never
 // unregistered (RyzentoshCPUSysctl.cpp). The MCE block PlugIn holds no such references and unloads normally.
+//
+// RCPU_UNLOAD_GATE (the HV PlugIn, ADR-0004 §4.2, Architect ruling 4 on PR CPU#14): a runtime gate. The stop routine
+// asks rcpu_hv_unload_allowed() (src/hv/HvAdapter.cpp), which refuses once hv_set_traps(HV_TASK_TRAP) was called:
+// xnu's hv_release_traps isn't synchronised with traps running on other CPUs, so a registered table is never
+// released. Before that (probe declined, or start() failed and was undone) the PlugIn unloads normally.
 
 #include <mach/mach_types.h>
 
@@ -17,7 +22,15 @@
 extern kern_return_t _start(kmod_info_t *info, void *data);
 extern kern_return_t _stop(kmod_info_t *info, void *data);
 
-#if RCPU_REFUSE_UNLOAD
+#if RCPU_UNLOAD_GATE
+extern int rcpu_hv_unload_allowed(void);
+static kern_return_t gateUnload(kmod_info_t *info, void *data) {
+	(void)info;
+	(void)data;
+	return rcpu_hv_unload_allowed() ? KERN_SUCCESS : KERN_FAILURE;
+}
+__private_extern__ kmod_stop_func_t *_antimain = gateUnload;
+#elif RCPU_REFUSE_UNLOAD
 static kern_return_t refuseUnload(kmod_info_t *info, void *data) {
 	(void)info;
 	(void)data;
