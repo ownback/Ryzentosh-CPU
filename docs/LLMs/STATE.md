@@ -78,16 +78,31 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-
     VM/vCPU objects, the regions and the read-only commpage mapped into the task, spaces, thread traps 7/8/9/11/12,
     the kick mask, the callbacks (thread_destroy, task_destroy, volatile_state, suspend/resume). vm_create fails closed
     without a TSC frequency.
-  - **Item 2, slice c** (4ab6884, ba3a0a7): `src/model/HvNpt` (NPT entries, the flush rule, per-CPU ASIDs) and
-    `src/hv/HvMem`: map/unmap/protect through the model, one NPT per space, 4 KiB pins from the task range with
-    `mach_vm_wire_level_monitor(1)` first (ruling 1 Option B; no object capture: no KPI pins from a memory entry, an
-    O17 deviation), unpin = clear, bump the generation, `mp_cpus_call(SYNC = 0, checked in the KDK)` the VM's guest CPUs, then release.
-    `make test` 400 tests; bench kext/symbols/kclink green, HV 339 imports, none at 0.
+  - **Item 2, slice c** (4ab6884, ba3a0a7, 7af077e): `src/model/HvNpt` (NPT entries, the flush rule, per-CPU ASIDs)
+    and `src/hv/HvMem`: map/unmap/protect through the model, one NPT per space. Pinning (the 2b/2c rulings): a fault
+    on a page no chunk owns pins a chunk (the 64 KiB GPA-aligned window clipped to the binding and to the unowned run,
+    `hvPinWindow`) with one IOMemoryDescriptor after `mach_vm_wire_level_monitor(pages in the chunk)`; only the
+    faulting 4 KiB page enters the NPT; a chunk the task can't wire whole is retried as the page. Unmap, protect and
+    destroy release every chunk they meet, whole: clear its leaves, bump the generation, `mp_cpus_call(SYNC = 0,
+    checked in the KDK)` the VM's guest CPUs (only when a leaf was entered), then release; its still-bound pages
+    refault. No object capture (no KPI pins from a memory entry): an O17 deviation.
+  - **The 2b/2c security fix** (a028c72): space_create and vcpu_create reserve the id (`hvSpaceReserve`; the vCPU
+    slot bit), build privately, copy the id out, and only then publish under the lock (or destroy the unpublished
+    object). Audit: vm_create already copied out before publishing; notifier add (task traps 8/9) gets the same rule
+    in 2e. c7e5b2c makes `make analyze` green again (red since 3b443bd: `commpageDescriptor` is +0).
+  - **Item 2, slice d1** (model only): `src/model/HvSvmControls`, the default-deny VMCB intercepts (§4.9) from the
+    client's VMX controls, with a randomized test that no client input removes the always-on set.
+    `make test` 414 tests; bench kext/analyze/symbols/kclink green, HV 339 imports, none at 0.
   - **No commit is an EFI candidate before 2d:** from 3b443bd a publishing variant can create a VM, but no vCPU can
     run (traps 0/1 answer HV_ERROR). The first candidate is the first commit with the run loop.
-  - **Remaining:** item 2 slices d (the run loop and exits; it must synthesize exit 52, since the pin word offers the
-    preemption timer; dispatch/preempt and the run loop must pin the VM before touching an inert vCPU's slices) and e
-    (MSR/PIO/TPR/XCR0), items 3-8. The production build still publishes nothing.
+  - **Remaining:** item 2 slice d, in sub-slices that each build: d1 rest (the XRSTOR-image validator from amdhv
+    `FpuState.hpp`, the preemption-timer/deadline -> exit 52 conversion, the VMCS guest-state slots <-> VMCB with
+    EFER.SVME hidden, the exit-info writeback into slots 81-92); d2 per-vCPU kernel objects (guest and host VMCB,
+    MSRPM, a global all-ones IOPM, the thread_call, FPU area, PKRU), allocated before publish and freed on every path;
+    d3 the run loop and traps 0/1 (the first EFI candidate; XCR0 and PKRU folded in; `cpu_number() >= 64` answers
+    HV_ERROR; check `hv_ast_pending` and the thread_call/IPI KPIs in the KDK sets first); d4 the #UD/VMCALL decode (a
+    guest linear->GPA walker, model-tested). Then slice e (MSR/PIO/TPR), items 3-8. `HvSvmRun.S` names a
+    `HvSvmVcpu.cpp` for its GPR offsets that d2/d3 must create. The production build still publishes nothing.
 - **M2a: the M1 review's findings and the M2 core's tests, written first.**
   - **F1-F7** (ADR-0004 §12 "M2a"): thread trap 13 with no vCPU answers HV_NO_DEVICE; the Makefile refuses a
     publishing HV PlugIn under the production version and `package` with `VARIANT`, and `tools/ci.sh` builds the
