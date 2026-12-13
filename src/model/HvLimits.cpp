@@ -86,6 +86,28 @@ uint32_t hvSpaceDestroy(uint64_t *freeMask, uint64_t id, bool referenced) {
 
 bool hvSpaceValid(uint64_t freeMask, uint64_t id) { return id < kHvMaxSpaces && ((freeMask >> id) & 1) == 0; }
 
+uint32_t hvSpaceReserve(uint64_t freeMask, uint64_t *reserved, uint32_t *id) {
+	const uint64_t avail = freeMask & ~*reserved;
+	if (avail == 0)
+		return kHvNoResources;
+	const uint32_t b = lowestSet(avail);
+	*reserved |= 1ull << b;
+	*id = b;
+	return kHvSuccess;
+}
+
+void hvSpaceCommit(uint64_t *freeMask, uint64_t *reserved, uint32_t id) {
+	if (id < kHvMaxSpaces && ((*reserved >> id) & 1) != 0) {
+		*reserved &= ~(1ull << id);
+		*freeMask &= ~(1ull << id);
+	}
+}
+
+void hvSpaceAbort(uint64_t *reserved, uint32_t id) {
+	if (id < kHvMaxSpaces)
+		*reserved &= ~(1ull << id);
+}
+
 uint32_t hvVmDestroyCheck(uint32_t liveVcpus) { return liveVcpus != 0 ? kHvError : kHvSuccess; }
 
 HvTrapVerdict hvCheckApicTrap(HvTrapKind kind, uint32_t index, bool apicVm) {

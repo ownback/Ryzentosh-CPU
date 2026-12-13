@@ -54,6 +54,14 @@ uint32_t hvSpaceDestroy(uint64_t *freeMask, uint64_t id, bool referenced);
 // vm_map step c (HvMap.h): id < 64 and allocated (space 0 always is).
 bool hvSpaceValid(uint64_t freeMask, uint64_t id);
 
+// Two-phase space_create (the 2b/2c security ruling, PR CPU#14): the trap reserves an id, copies it out, and only then
+// commits it (the id becomes valid and the space is published under the VM's lock) or aborts (the private space is
+// destroyed). A reserved id is not valid (map, set_space and destroy refuse it) and no other create gets it.
+// *reserved starts at 0. Reserve: the lowest id free and not reserved; none -> HV_NO_RESOURCES.
+uint32_t hvSpaceReserve(uint64_t freeMask, uint64_t *reserved, uint32_t *id);
+void hvSpaceCommit(uint64_t *freeMask, uint64_t *reserved, uint32_t id);
+void hvSpaceAbort(uint64_t *reserved, uint32_t id);
+
 // vm_destroy (task trap 1, A0 Q1): a VM that still has vCPUs -> HV_ERROR (no VM is hvCheckTrap's HV_NO_DEVICE).
 uint32_t hvVmDestroyCheck(uint32_t liveVcpus);
 

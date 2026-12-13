@@ -305,6 +305,46 @@ TEST(hvlimits_space_destroy) {
 	CHECK(freeMask == kHvSpaceFreeInit);
 }
 
+// The 2b/2c security ruling: space_create reserves, copies out, then commits or aborts; nothing is valid before commit.
+TEST(hvlimits_space_create_is_two_phase) {
+	uint64_t freeMask = kHvSpaceFreeInit, reserved = 0;
+	uint32_t a = 999, b = 999;
+	CHECK(hvSpaceReserve(freeMask, &reserved, &a) == kHvSuccess);
+	CHECK_EQ(a, 1u);
+	CHECK(!hvSpaceValid(freeMask, a));                             // map and set_space refuse it before commit
+	uint64_t f2 = freeMask;
+	CHECK(hvSpaceDestroy(&f2, a, false) == kHvError);              // a racing destroy can't free it
+	CHECK(f2 == freeMask);
+	CHECK(hvSpaceReserve(freeMask, &reserved, &b) == kHvSuccess);
+	CHECK_EQ(b, 2u);                                                // a racing create gets another id
+	hvSpaceAbort(&reserved, b);                                     // its copyout failed
+	CHECK(!hvSpaceValid(freeMask, b));
+	CHECK(freeMask == kHvSpaceFreeInit);
+	hvSpaceCommit(&freeMask, &reserved, a);                         // copyout done: now it exists
+	CHECK(hvSpaceValid(freeMask, a));
+	CHECK(reserved == 0);
+	CHECK(hvSpaceReserve(freeMask, &reserved, &b) == kHvSuccess);
+	CHECK_EQ(b, 2u);                                                // the aborted id is back in the pool
+	hvSpaceCommit(&freeMask, &reserved, b);
+	hvSpaceCommit(&freeMask, &reserved, 7);                         // not reserved: no effect
+	CHECK(!hvSpaceValid(freeMask, 7));
+}
+
+TEST(hvlimits_space_reserve_counts_reserved_ids) {
+	uint64_t freeMask = kHvSpaceFreeInit, reserved = 0;
+	bool ok = true;
+	for (uint32_t i = 1; i < kHvMaxSpaces && ok; i++) {
+		uint32_t id = 999;
+		ok = hvSpaceReserve(freeMask, &reserved, &id) == kHvSuccess && id == i;
+	}
+	CHECK(ok);
+	uint32_t id = 999;
+	CHECK(hvSpaceReserve(freeMask, &reserved, &id) == kHvNoResources);   // all 63 are reserved
+	hvSpaceAbort(&reserved, 40);
+	CHECK(hvSpaceReserve(freeMask, &reserved, &id) == kHvSuccess);
+	CHECK_EQ(id, 40u);
+}
+
 // ---- APIC calls before A2 (O13) ----------------------------------------------------------------------------------
 
 TEST(hvlimits_apic_traps_on_a_non_apic_vm) {

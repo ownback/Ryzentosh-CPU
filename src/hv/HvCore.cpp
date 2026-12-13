@@ -105,6 +105,7 @@ struct HvVm {
 	uint64_t vcpuUsed;
 	HvVcpu *vcpus[kHvVcpuMax];
 	uint64_t spaceFree;
+	uint64_t spaceReserved;   // ids a space_create holds until its copyout is done (hvSpaceReserve)
 	HvSpaceMem *spaces[kHvMaxSpaces];   // [0] from creation; the others with their id
 	// Atomics.
 	volatile uint64_t guestCpus;   // CPUs that may be in guest mode for this VM (2d's run loop; HvMem.h)
@@ -410,28 +411,34 @@ uint32_t tVmDestroy() {
 
 // ---- Address spaces (task traps 2, 3) ------------------------------------------------------------------------------
 
+// The 2b/2c security ruling: the space is built privately and its id reserved (not valid to any other trap), the id is
+// copied out, and only then is the space published and the id committed under the lock. A failed copyout destroys the
+// private space and returns the id; nothing another thread could have seen is touched after the lock was dropped.
 uint32_t tSpaceCreate(HvVm *vm, uint64_t arg) {
 	IOLockLock(vm->lock);
 	uint32_t id = 0;
-	uint32_t r = hvSpaceCreate(&vm->spaceFree, &id);
-	if (r == kHvSuccess) {
-		vm->spaces[id] = memCreate(current_task(), &vm->guestCpus);
-		if (vm->spaces[id] == nullptr) {
-			(void)hvSpaceDestroy(&vm->spaceFree, id, false);
-			r = kHvNoResources;   // design: no memory for its tables (as a full table, A0)
-		}
-	}
+	const uint32_t r = hvSpaceReserve(vm->spaceFree, &vm->spaceReserved, &id);
 	IOLockUnlock(vm->lock);
 	if (r != kHvSuccess)
 		return r;
-	if (copyout(&id, static_cast<user_addr_t>(arg), sizeof id) != 0) {
+	HvSpaceMem *space = memCreate(current_task(), &vm->guestCpus);
+	if (space == nullptr) {
 		IOLockLock(vm->lock);
-		(void)hvSpaceDestroy(&vm->spaceFree, id, false);
-		memDestroy(vm->spaces[id]);
-		vm->spaces[id] = nullptr;
+		hvSpaceAbort(&vm->spaceReserved, id);
+		IOLockUnlock(vm->lock);
+		return kHvNoResources;   // design: no memory for its tables (as a full table, A0)
+	}
+	if (copyout(&id, static_cast<user_addr_t>(arg), sizeof id) != 0) {
+		memDestroy(space);   // never published
+		IOLockLock(vm->lock);
+		hvSpaceAbort(&vm->spaceReserved, id);
 		IOLockUnlock(vm->lock);
 		return kHvError;   // design: the copyout fault (A0 records none)
 	}
+	IOLockLock(vm->lock);
+	vm->spaces[id] = space;
+	hvSpaceCommit(&vm->spaceFree, &vm->spaceReserved, id);
+	IOLockUnlock(vm->lock);
 	return kHvSuccess;
 }
 
@@ -497,6 +504,10 @@ void vcpuInitSlices(HvVm *vm, HvVcpu *v) {
 	v->vmcs[5] = vm->caps[kHvCapExit] & 0xFFFFFFFFull;
 }
 
+// The 2b/2c security ruling: the slot is reserved (its bit in vcpuUsed, vcpus[id] still NULL) and the vCPU built
+// privately; the id is copied out first, and only then are the vCPU, its VM reference and the thread target published.
+// A failed copyout frees the slot and the unpublished vCPU. While the bit is reserved a racing vm_destroy counts it and
+// answers HV_ERROR (a vCPU is being created); every walker of vcpus[] checks for NULL.
 uint32_t tVcpuCreate(HvVm *vm, uint64_t arg) {
 	uint64_t a[2] = {0, 0};   // {u64 id out uptr; u64 options}
 	HvVcpuCreateFacts facts = {};
@@ -509,29 +520,30 @@ uint32_t tVcpuCreate(HvVm *vm, uint64_t arg) {
 	IOLockLock(vm->lock);
 	uint32_t id = 0;
 	const uint32_t r = hvVcpuSlotAlloc(&vm->vcpuUsed, facts, &id);
+	if (r == kHvSuccess) {
+		v->vm = vm;
+		v->id = id;
+		v->options = a[1];
+		vcpuInitSlices(vm, v);   // the slot's slices are this reservation's alone
+	}
+	IOLockUnlock(vm->lock);
 	if (r != kHvSuccess) {
-		IOLockUnlock(vm->lock);
 		IOFree(v, sizeof(HvVcpu));
 		return r;
 	}
-	v->vm = vm;
-	v->id = id;
-	v->options = a[1];
-	vcpuInitSlices(vm, v);
-	vm->vcpus[id] = v;
-	IOLockUnlock(vm->lock);
-	IOLockLock(gTargetLock);
-	vm->refs++;
-	IOLockUnlock(gTargetLock);
 	if (copyout(&id, static_cast<user_addr_t>(a[0]), sizeof id) != 0) {
 		IOLockLock(vm->lock);
-		vm->vcpus[id] = nullptr;
 		hvVcpuSlotFree(&vm->vcpuUsed, id);
 		IOLockUnlock(vm->lock);
-		IOFree(v, sizeof(HvVcpu));
-		vmDrop(vm);   // never the last: the caller's pin and the task's reference remain
+		IOFree(v, sizeof(HvVcpu));   // never published
 		return kHvError;
 	}
+	IOLockLock(gTargetLock);
+	vm->refs++;   // the vCPU's; the caller's pin keeps the VM alive until here
+	IOLockUnlock(gTargetLock);
+	IOLockLock(vm->lock);
+	vm->vcpus[id] = v;
+	IOLockUnlock(vm->lock);
 	hv_set_thread_target(v);
 	return kHvSuccess;
 }
