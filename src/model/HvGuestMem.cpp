@@ -276,6 +276,12 @@ const HvBinding *hvMemFind(const HvGuestMem &mem, uint64_t gpa) {
 	return nullptr;
 }
 
+HvGpaRange hvPinWindow(const HvBinding &binding, uint64_t gpa, uint64_t chunkBytes) {
+	const uint64_t chunk = chunkBytes >= kHvPageBytes ? chunkBytes : kHvPageBytes;
+	const uint64_t lo = gpa & ~(chunk - 1);
+	return {maxU(lo, binding.gpa), minU(lo + chunk, endOf(binding))};
+}
+
 HvNpfResult hvMemFault(HvGuestMem &mem, const HvMemPlatform &platform, uint64_t gpa, uint8_t access) {
 	const HvBinding *found = hvMemFind(mem, gpa);
 	if (found == nullptr)
@@ -283,19 +289,29 @@ HvNpfResult hvMemFault(HvGuestMem &mem, const HvMemPlatform &platform, uint64_t 
 	const HvBinding b = *found;
 	if (!accessAllowed(b.prot, access))
 		return HvNpfResult::Protection;
-	const uint64_t unit = mem.pinUnit >= kHvPageBytes ? mem.pinUnit : kHvPageBytes;
-	const uint64_t unitStart = gpa - gpa % unit;
-	const uint64_t start = maxU(unitStart, b.gpa);
-	const uint64_t end = minU(unitStart + unit, endOf(b));
-	// What is already pinned in the unit is released first, so the count stays exact whatever the unit.
-	unpinRange(mem, platform, start, end - start);
-	const uint64_t bytes = end - start;
-	if (bytes > mem.capBytes || mem.pinnedBytes > mem.capBytes - bytes)
-		return HvNpfResult::OverCap;
-	if (!platform.pin(platform.ctx, b, start, bytes))
-		return HvNpfResult::Failed;
-	mem.pinnedBytes += bytes;
-	return HvNpfResult::Resolved;
+	const uint64_t page = gpa & ~(kHvPageBytes - 1);
+	const HvPageState st = platform.state(platform.ctx, page);
+	if (st == HvPageState::Entered)
+		return HvNpfResult::Resolved;   // another vCPU entered it meanwhile
+	if (st == HvPageState::Free) {
+		// The window, then the run of unowned pages around the faulting one.
+		const HvGpaRange w = hvPinWindow(b, page, mem.chunkBytes);
+		uint64_t lo = page, hi = page + kHvPageBytes;
+		while (lo > w.lo && platform.state(platform.ctx, lo - kHvPageBytes) == HvPageState::Free)
+			lo -= kHvPageBytes;
+		while (hi < w.hi && platform.state(platform.ctx, hi) == HvPageState::Free)
+			hi += kHvPageBytes;
+		uint64_t bytes = hi - lo;
+		if (bytes > mem.capBytes || mem.pinnedBytes > mem.capBytes - bytes)
+			return HvNpfResult::OverCap;
+		if (!platform.pin(platform.ctx, b, lo, bytes)) {
+			if (bytes == kHvPageBytes || !platform.pin(platform.ctx, b, page, kHvPageBytes))
+				return HvNpfResult::Failed;
+			bytes = kHvPageBytes;
+		}
+		mem.pinnedBytes += bytes;
+	}
+	return platform.enter(platform.ctx, b, page) ? HvNpfResult::Resolved : HvNpfResult::Failed;
 }
 
 } // namespace RyzentoshCPUModel

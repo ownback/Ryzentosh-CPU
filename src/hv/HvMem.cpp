@@ -3,18 +3,21 @@
 //
 // Guest memory for one address space (ADR-0004 §4.7; M2b item 2c; ruling 1 on the M2b checkpoint, PR CPU#14).
 //
-// Ruling 1, Option B: hv_vm_map binds only (the model records the task VA; nothing is remapped, nothing is wired, and
-// nothing enters kernel_map). The first NPT fault on a page pins it from the task's range with an
-// IOMemoryDescriptor over [uva, uva + 4 KiB) and prepare(), after mach_vm_wire_level_monitor(1) agreed (D5: a refusal
-// is a failed pin, the run returns HV_ERROR), and enters one 4 KiB leaf. One descriptor per pinned page, kept beside
-// the leaf (the PT page's shadow array), so unpinning needs no search. Capturing the VM object at map time (O17: Apple
-// binds at map time) needs a pin path from a memory entry, and no KPI gives one without mapping the entry somewhere:
-// later changes to the task's mapping are seen by the next pin (a documented deviation). A per-chunk descriptor (up to
-// 64 KiB, as ruling 1 allows) would cut the descriptor count by up to 16; left for after T4 measures it.
+// Ruling 1, Option B, and the 2b/2c rulings: hv_vm_map binds only (the model records the task VA; nothing is remapped,
+// nothing is wired, and nothing enters kernel_map). The first NPT fault on a page no chunk owns pins a chunk: the
+// 64 KiB GPA-aligned window clipped to the binding and to the pages no other chunk owns (hvPinWindow), with one
+// IOMemoryDescriptor over the task's range and prepare(), after mach_vm_wire_level_monitor(pages in the chunk) agreed
+// (D5: a refusal is a failed pin, the run returns HV_ERROR). Only the faulting 4 KiB page enters the NPT; the chunk's
+// other pages enter from the same descriptor on their own first faults (Apple's exits). Each page of a chunk points to
+// it from the PT page's shadow array (a chunk never crosses a 2 MiB table: it is GPA-aligned), so neither entering nor
+// unpinning needs a search. Unmap, protect and destroy release every chunk their range meets, whole (the pages of it
+// still bound refault into a new chunk). Capturing the VM object at map time (O17: Apple binds at map time) needs a
+// pin path from a memory entry, and no KPI gives one without mapping the entry somewhere: later changes to the task's
+// mapping are seen by the next chunk pinned over them (a documented deviation).
 //
-// Removing translations: the leaves are cleared, the space's generation is bumped, every CPU in the VM's guest mask
-// runs a no-op through mp_cpus_call(SYNC) (a CPU in guest mode takes #VMEXIT on the IPI: INTR is intercepted), and only
-// then are the pages' descriptors completed and released. A CPU that sets its bit after the mask was read reads the new
+// Removing translations: the chunks' leaves are cleared, the space's generation is bumped, every CPU in the VM's guest
+// mask runs a no-op through mp_cpus_call(SYNC) (a CPU in guest mode takes #VMEXIT on the IPI: INTR is intercepted), and
+// only then are the chunks' descriptors completed and released. A chunk with no leaf entered needs no interrupt. A CPU that sets its bit after the mask was read reads the new
 // generation afterwards and flushes its ASID before VMRUN (HvNpt.h).
 //
 // Facts (25G241; KDK symbol sets): IOMemoryDescriptor::withAddressRange(addr, len, options, task) and
@@ -46,12 +49,22 @@ namespace RcpuHv {
 namespace {
 
 constexpr uint32_t kMpSync = 0;   // mp_sync_t {SYNC, ASYNC, NOSYNC}: mp_cpus_call1 skips the wait for 2
+constexpr uint64_t kChunkBytes = 0x10000;   // the 2b/2c rulings: up to 64 KiB per descriptor
+constexpr uint64_t kPtSpan = 1ull << 21;    // what one PT maps
+static_assert(kPtSpan % kChunkBytes == 0, "a GPA-aligned chunk stays inside one page table");
 
 struct NptNode {
 	uint64_t *table;
 	uint64_t pa;
 	IOBufferMemoryDescriptor *md;
-	void **aux;   // level > 1: the child NptNode per entry; level 1: the pinned page's IOMemoryDescriptor per entry
+	void **aux;   // level > 1: the child NptNode per entry; level 1: the PinChunk that owns the page, per entry
+};
+
+// One wired chunk: [gpa, gpa + bytes) of guest memory, one prepared descriptor over the task's pages behind it.
+struct PinChunk {
+	IOMemoryDescriptor *md;
+	uint64_t gpa;
+	uint64_t bytes;
 };
 
 } // namespace
@@ -142,10 +155,10 @@ void shootdown(HvSpaceMem *m) {
 		(void)mp_cpus_call(cpus, kMpSync, nptNoop, nullptr);
 }
 
-void releasePin(void *p) {
-	IOMemoryDescriptor *md = static_cast<IOMemoryDescriptor *>(p);
-	(void)md->complete();
-	md->release();
+void releaseChunk(PinChunk *c) {
+	(void)c->md->complete();
+	c->md->release();
+	IOFree(c, sizeof(PinChunk));
 }
 
 // ---- The model's platform -------------------------------------------------------------------------------------------
@@ -155,79 +168,98 @@ HvSpaceMem &sm(void *c) { return *static_cast<HvSpaceMem *>(c); }
 HvBindResult pBind(void *, const HvBinding &) { return HvBindResult::Ok; }   // ruling 1: nothing is remapped
 void pUnbind(void *, uint64_t, uint64_t) {}
 
-uint64_t pUnpin(void *c, uint64_t gpa, uint64_t size) {
-	HvSpaceMem &m = sm(c);
-	const uint64_t end = gpa + size;
-	bool cleared = false;
-	for (uint64_t a = gpa; a < end;) {
-		NptNode *pt = walk(&m, a, false);
-		if (pt == nullptr) {
-			a = skipMissing(&m, a);
-			continue;
-		}
-		const uint32_t i = hvNptIndex(a, 1);
-		if (pt->aux[i] != nullptr) {
-			__atomic_store_n(&pt->table[i], 0ull, __ATOMIC_RELEASE);
-			cleared = true;
-		}
-		a += PAGE_SIZE;
-	}
-	if (!cleared)
-		return 0;
-	shootdown(&m);
-	uint64_t bytes = 0;
-	for (uint64_t a = gpa; a < end;) {
-		NptNode *pt = walk(&m, a, false);
-		if (pt == nullptr) {
-			a = skipMissing(&m, a);
-			continue;
-		}
-		const uint32_t i = hvNptIndex(a, 1);
-		if (pt->aux[i] != nullptr) {
-			releasePin(pt->aux[i]);
-			pt->aux[i] = nullptr;
-			bytes += PAGE_SIZE;
-		}
-		a += PAGE_SIZE;
-	}
-	return bytes;
+HvPageState pState(void *c, uint64_t gpa) {
+	NptNode *pt = walk(&sm(c), gpa, false);
+	const uint32_t i = hvNptIndex(gpa, 1);
+	if (pt == nullptr || pt->aux[i] == nullptr)
+		return HvPageState::Free;
+	return (__atomic_load_n(&pt->table[i], __ATOMIC_RELAXED) & kNptPresent) != 0 ? HvPageState::Entered
+	                                                                              : HvPageState::Owned;
 }
 
-bool pinPage(HvSpaceMem &m, const HvBinding &b, uint64_t gpa) {
-	if (mach_vm_wire_level_monitor(1) != KERN_SUCCESS)
-		return false;   // D5: XNU's wire limit refused
-	NptNode *pt = walk(&m, gpa, true);
-	if (pt == nullptr)
-		return false;
-	const IOOptionBits dir = (b.prot & kHvMemWrite) != 0 ? kIODirectionInOut : kIODirectionOut;
-	IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(b.uva + (gpa - b.gpa), PAGE_SIZE, dir, m.task);
-	if (md == nullptr)
-		return false;
-	if (md->prepare(dir) != kIOReturnSuccess) {
-		md->release();
-		return false;
+// Visits each chunk that meets [gpa, gpa + size) once, with its page table: fn(pt, chunk).
+template <typename Fn> void forEachChunk(HvSpaceMem &m, uint64_t gpa, uint64_t size, Fn fn) {
+	const uint64_t end = gpa + size;
+	for (uint64_t a = gpa & ~static_cast<uint64_t>(PAGE_SIZE - 1); a < end;) {
+		NptNode *pt = walk(&m, a, false);
+		if (pt == nullptr) {
+			a = skipMissing(&m, a);
+			continue;
+		}
+		PinChunk *chunk = static_cast<PinChunk *>(pt->aux[hvNptIndex(a, 1)]);
+		if (chunk == nullptr) {
+			a += PAGE_SIZE;
+			continue;
+		}
+		const uint64_t next = chunk->gpa + chunk->bytes;
+		fn(pt, chunk);   // may free the chunk
+		a = next;
 	}
-	IOByteCount len = 0;
-	const addr64_t pa = md->getPhysicalSegment(0, &len, kIOMemoryMapperNone);
-	if (pa == 0 || len < PAGE_SIZE) {
-		releasePin(md);
-		return false;
-	}
-	const uint32_t i = hvNptIndex(gpa, 1);
-	pt->aux[i] = md;   // the model unpinned this page first, so the slot is empty
-	__atomic_store_n(&pt->table[i], hvNptLeaf(pa, b.prot), __ATOMIC_RELEASE);
-	return true;
+}
+
+uint64_t pUnpin(void *c, uint64_t gpa, uint64_t size) {
+	HvSpaceMem &m = sm(c);
+	bool cleared = false;
+	forEachChunk(m, gpa, size, [&](NptNode *pt, PinChunk *chunk) {
+		for (uint64_t p = chunk->gpa; p < chunk->gpa + chunk->bytes; p += PAGE_SIZE) {
+			const uint32_t i = hvNptIndex(p, 1);
+			if (pt->table[i] != 0) {
+				__atomic_store_n(&pt->table[i], 0ull, __ATOMIC_RELEASE);
+				cleared = true;
+			}
+		}
+	});
+	if (cleared)
+		shootdown(&m);   // no CPU may still translate through a leaf before its page goes
+	uint64_t bytes = 0;
+	forEachChunk(m, gpa, size, [&](NptNode *pt, PinChunk *chunk) {
+		for (uint64_t p = chunk->gpa; p < chunk->gpa + chunk->bytes; p += PAGE_SIZE)
+			pt->aux[hvNptIndex(p, 1)] = nullptr;
+		bytes += chunk->bytes;
+		releaseChunk(chunk);
+	});
+	return bytes;
 }
 
 bool pPin(void *c, const HvBinding &b, uint64_t gpa, uint64_t bytes) {
 	HvSpaceMem &m = sm(c);
-	for (uint64_t off = 0; off < bytes; off += PAGE_SIZE) {
-		if (!pinPage(m, b, gpa + off)) {
-			if (off != 0)
-				(void)pUnpin(c, gpa, off);
-			return false;
-		}
+	if (bytes == 0 || bytes > kChunkBytes || (gpa & (PAGE_SIZE - 1)) != 0 || (bytes & (PAGE_SIZE - 1)) != 0 ||
+	    gpa / kPtSpan != (gpa + bytes - 1) / kPtSpan)
+		return false;   // the model hands out GPA-aligned chunks of at most kChunkBytes
+	if (mach_vm_wire_level_monitor(static_cast<int64_t>(bytes / PAGE_SIZE)) != KERN_SUCCESS)
+		return false;   // D5: XNU's wire limit refused
+	NptNode *pt = walk(&m, gpa, true);
+	if (pt == nullptr)
+		return false;
+	PinChunk *chunk = static_cast<PinChunk *>(IOMallocZero(sizeof(PinChunk)));
+	if (chunk == nullptr)
+		return false;
+	const IOOptionBits dir = (b.prot & kHvMemWrite) != 0 ? kIODirectionInOut : kIODirectionOut;
+	chunk->md = IOMemoryDescriptor::withAddressRange(b.uva + (gpa - b.gpa), bytes, dir, m.task);
+	if (chunk->md == nullptr || chunk->md->prepare(dir) != kIOReturnSuccess) {
+		if (chunk->md != nullptr)
+			chunk->md->release();
+		IOFree(chunk, sizeof(PinChunk));
+		return false;
 	}
+	chunk->gpa = gpa;
+	chunk->bytes = bytes;
+	for (uint64_t p = gpa; p < gpa + bytes; p += PAGE_SIZE)
+		pt->aux[hvNptIndex(p, 1)] = chunk;   // the model pins only pages no chunk owns
+	return true;
+}
+
+bool pEnter(void *c, const HvBinding &b, uint64_t gpa) {
+	NptNode *pt = walk(&sm(c), gpa, false);
+	const uint32_t i = hvNptIndex(gpa, 1);
+	PinChunk *chunk = pt != nullptr ? static_cast<PinChunk *>(pt->aux[i]) : nullptr;
+	if (chunk == nullptr)
+		return false;
+	IOByteCount len = 0;
+	const addr64_t pa = chunk->md->getPhysicalSegment(gpa - chunk->gpa, &len, kIOMemoryMapperNone);
+	if (pa == 0 || (pa & 0xFFF) != 0 || len < PAGE_SIZE)
+		return false;
+	__atomic_store_n(&pt->table[i], hvNptLeaf(pa, b.prot), __ATOMIC_RELEASE);
 	return true;
 }
 
@@ -239,7 +271,7 @@ void pFreeBindings(void *, HvBinding *bindings, uint32_t count) {
 }
 
 HvMemPlatform platformOf(HvSpaceMem *m) {
-	return {m, pBind, pUnbind, pPin, pUnpin, pAllocBindings, pFreeBindings};
+	return {m, pBind, pUnbind, pPin, pEnter, pState, pUnpin, pAllocBindings, pFreeBindings};
 }
 
 } // namespace
@@ -260,8 +292,8 @@ HvSpaceMem *memCreate(task_t task, volatile uint64_t *guestCpus) {
 	}
 	m->task = task;
 	m->guestCpus = guestCpus;
-	// D5: no cap of our own (UINT64_MAX); XNU's wire limit is asked before each pin. 4 KiB per fault (ruling 1).
-	m->mem = {nullptr, 0, 0, kHvMaxBindings, 0, UINT64_MAX, PAGE_SIZE};
+	// D5: no cap of our own (UINT64_MAX); XNU's wire limit is asked before each chunk. 4 KiB per fault (ruling 1).
+	m->mem = {nullptr, 0, 0, kHvMaxBindings, 0, UINT64_MAX, kChunkBytes};
 	return m;
 }
 

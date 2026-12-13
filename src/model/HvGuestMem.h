@@ -10,14 +10,20 @@
 //    copy = FALSE does (no copy-on-write), and nothing is wired. Later host changes to the task's mapping don't change
 //    what the binding names (O17: Apple binds at map time).
 //  - hvMemFault on an NPT fault: a GPA in no binding -> NotMapped (exit 48 to user space, nothing pinned); an access
-//    the binding's protection refuses -> Protection (exit 48 to user space); otherwise the page is pinned from the
-//    binding made at map time and entered in the NPT -> Resolved. If that would take the pinned bytes over the cap ->
-//    OverCap (the run returns HV_ERROR, criterion 6) and nothing is pinned; a platform failure -> Failed (HV_ERROR,
-//    Apple's "other kr" path).
-//  - hvMemUnmap, hvMemProtect and hvMemDestroy unpin every pinned page in their range (protect: the next fault pins
-//    again with the new protection).
-//  - A fault on a unit that is already (partly) pinned releases those pages first and pins the unit again, so the
-//    count stays exact whatever the unit (the kernel's NPT never faults on a present page but for a vCPU race).
+//    the binding's protection refuses -> Protection (exit 48 to user space); otherwise the page is entered in the NPT
+//    from the binding made at map time -> Resolved. Pinning (wiring) and entering are separate (the 2b/2c rulings, PR
+//    CPU#14): a page not yet owned by a pinned chunk first gets one, the chunk is wired whole, and only the faulting
+//    4 KiB page is entered (the other pages of the chunk enter on their own first faults, so the exits stay Apple's).
+//    The chunk (hvPinWindow): the chunkBytes-aligned GPA window holding the page, clipped to the binding and to the
+//    run of pages around the faulting one that no chunk owns yet (a map that merged into a neighbour with chunks).
+//    A chunk over the cap -> OverCap (the run returns HV_ERROR, criterion 6) and nothing is pinned; a chunk the
+//    platform can't wire is retried as the single page (a hole in the task's range elsewhere in the chunk), and a
+//    page that still fails -> Failed (HV_ERROR, Apple's "other kr" path). A page already entered (a vCPU race) ->
+//    Resolved with nothing changed.
+//  - hvMemUnmap, hvMemProtect and hvMemDestroy release every chunk that meets their range, whole (its pages outside
+//    the range too: they enter again from a new chunk on their next fault, clipped to what is still bound, so the rest
+//    of a cut chunk stays correct); protect's next fault pins again with the new protection. pinnedBytes counts the
+//    wired bytes of the live chunks, exactly.
 //  - Bindings (ruling 4 on the M2b checkpoint, PR CPU#14): a dynamic interval table, sorted by GPA, with no small
 //    fixed capacity. Map makes one; unmap and protect of a sub-range cut it (design); map and protect merge
 //    neighbours whose GPAs and task VAs are contiguous and whose protection, max protection and backing token agree,
@@ -27,11 +33,11 @@
 //    hole -> HV_ERROR (vm_protect's rule, M); unmap ignores holes (RE 2: the deallocation's result is ignored).
 //    MAXPROT (RE 2 item 2): the max can only be lowered and the current protection never exceeds it, else HV_ERROR
 //    (vm_protect's rule, M).
-// The pin unit is 4 KiB in the kernel (ruling 5 on PR CPU#14; any unit works here). The cap (D5, decided after RE 2
-// item 5): the kernel sets capBytes to UINT64_MAX and its pin hook checks each pin with XNU's
-// mach_vm_wire_level_monitor(pages) first; a refusal makes the pin fail (Failed: the run returns HV_ERROR). Pins are
-// not charged to the task's wire accounting, so the task's munlock can't drop them. Whatever the unit, a pin never
-// covers a GPA outside the binding (the exit-48 contract stays exact for unmapped GPAs and MMIO).
+// The chunk is 64 KiB in the kernel (ruling 1 and the 2b/2c rulings: one descriptor per chunk, never per page; any
+// power of two works here). The cap (D5, decided after RE 2 item 5): the kernel sets capBytes to UINT64_MAX and its
+// pin hook checks each chunk with XNU's mach_vm_wire_level_monitor(pages in the chunk) first; a refusal makes the pin
+// fail. Pins are not charged to the task's wire accounting, so the task's munlock can't drop them. Whatever the chunk,
+// a pin never covers a GPA outside the binding (the exit-48 contract stays exact for unmapped GPAs and MMIO).
 
 #pragma once
 
@@ -60,19 +66,36 @@ constexpr uint32_t kHvMaxBindings = 1u << 18;
 
 enum class HvBindResult : uint8_t { Ok, RemapFailed, ProtectFailed };
 
+// A guest page's pin state in the platform's NPT bookkeeping.
+enum class HvPageState : uint8_t { Free, Owned, Entered };
+
 struct HvMemPlatform {
 	void *ctx;
 	// Share [uva, uva + size) at gpa with prot; wires nothing. ProtectFailed: the share stays (step g).
 	HvBindResult (*bind)(void *ctx, const HvBinding &binding);
 	void (*unbind)(void *ctx, uint64_t gpa, uint64_t size);
-	// Wire the bound pages behind [gpa, gpa + bytes) (named by `binding`, as made at map time) and enter NPT leaves.
+	// Wire the bound pages behind [gpa, gpa + bytes) (one chunk, named by `binding` as made at map time; no page of it
+	// is owned yet) and make the chunk own them. Nothing is entered.
 	bool (*pin)(void *ctx, const HvBinding &binding, uint64_t gpa, uint64_t bytes);
-	// Remove the NPT leaves in [gpa, gpa + size) and unwire them; returns the bytes that were pinned there.
+	// Enter the 4 KiB NPT leaf for the owned page at gpa, with the binding's protection.
+	bool (*enter)(void *ctx, const HvBinding &binding, uint64_t gpa);
+	HvPageState (*state)(void *ctx, uint64_t gpa);
+	// Release every chunk that meets [gpa, gpa + size), whole: remove its leaves and unwire it; returns its bytes.
 	uint64_t (*unpin)(void *ctx, uint64_t gpa, uint64_t size);
 	// The binding table's storage: `count` entries, or NULL; and its release.
 	HvBinding *(*allocBindings)(void *ctx, uint32_t count);
 	void (*freeBindings)(void *ctx, HvBinding *bindings, uint32_t count);
 };
+
+// [lo, hi): GPAs.
+struct HvGpaRange {
+	uint64_t lo;
+	uint64_t hi;
+};
+
+// The chunk window for the page at gpa: its chunkBytes-aligned window clipped to the binding. chunkBytes is a power
+// of two >= 4 KiB; gpa lies in the binding.
+HvGpaRange hvPinWindow(const HvBinding &binding, uint64_t gpa, uint64_t chunkBytes);
 
 // One VM's guest memory (one address space). At creation: no table (NULL, count and capacity 0), maxBindings set.
 struct HvGuestMem {
@@ -80,9 +103,9 @@ struct HvGuestMem {
 	uint32_t count;
 	uint32_t capacity;
 	uint32_t maxBindings;  // kHvMaxBindings in the kernel
-	uint64_t pinnedBytes;
+	uint64_t pinnedBytes;   // the wired bytes of the live chunks
 	uint64_t capBytes;   // UINT64_MAX in the kernel (D5: XNU's wire limit, checked in the pin hook)
-	uint64_t pinUnit;    // 4 KiB in the kernel
+	uint64_t chunkBytes; // the wire chunk: 64 KiB in the kernel
 };
 
 // Step f-g of hv_vm_map for a plan that passed hvPlanMap: overlap with a binding -> HV_ERROR; no room for the binding
