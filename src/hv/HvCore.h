@@ -28,8 +28,8 @@ void coreVolatileState(void *vcpu, int state);
 void coreSuspend();
 void coreResume();
 
-// The adapter's: the clock commpage (mapped read-only into every VM task) and the log.
-IOBufferMemoryDescriptor *commpageDescriptor();
+// The adapter's: the clock commpage (mapped read-only into every VM task; not retained for the caller) and the log.
+__attribute__((os_returns_not_retained)) IOBufferMemoryDescriptor *commpageDescriptor();
 os_log_t logHandle();
 
 } // namespace RcpuHv
