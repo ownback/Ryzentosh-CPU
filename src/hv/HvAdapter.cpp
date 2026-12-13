@@ -5,12 +5,11 @@
 // HvStartPlatform and HvPublishPlatform hook is one external call or one small group of them, with the meaning
 // src/model/HvStart.h and HvSupportPublish.h document.
 //
-// M1 scope. The trap tables are stubs: every trap runs hvCheckTrap, and one that may proceed answers HV_ERROR, since
-// there is no core yet (task trap 0, vm_create, is the only one that can proceed: M1 never sets a task or thread
-// target). The callbacks are safe with no VM: dispatch, preempt, thread_destroy, task_destroy and volatile_state do
-// nothing (xnu calls them only for a thread or task with a target), suspend and resume keep the clock commpage. The
+// Every trap runs hvCheckTrap, then the core (HvCore.cpp) when it may proceed. The callbacks reach the core:
+// thread_destroy, task_destroy and volatile_state for the objects it set as targets; dispatch and preempt do nothing
+// until the run loop exists (M2b item 2d); suspend and resume keep the clock commpage and the SVM sleep epoch. The
 // kern.hv_support publish (§3.2) is compiled in only with RCPU_HV_PUBLISH (the publish-test and T16 builds) and runs
-// from a thread call (ruling 5). The production build never publishes: no VM can be created yet.
+// from a thread call (ruling 5). The production build never publishes: no guest can run yet.
 //
 // Facts (25G241; the KDK symbol sets and xnu's osfmk/kern/hv_support_kext.h, studied only; ADR-0004 §4.1, A0):
 //  - hv_set_traps, hv_set_callbacks, hv_release_callbacks, hv_get_support, _mh_execute_header and
@@ -30,6 +29,7 @@
 //  - vfs_rootvnode() returns the root vnode with an iocount, released with vnode_put.
 
 #include "HvAdapter.h"
+#include "HvCore.h"
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
@@ -102,7 +102,6 @@ namespace {
 // ---- Constants ------------------------------------------------------------------------------------------------------
 
 constexpr uint32_t kMsrVmCr = 0xC0010114u;
-constexpr uint32_t kMaxVms = 256;   // system-wide, AppleHV's limit (criterion 4)
 constexpr uint32_t kCommpageBytes = 4096;
 
 #if RCPU_HV_T16 == 1
@@ -148,9 +147,6 @@ uint8_t gStartLatch;
 // The thread table failed after the task table: every task trap answers HV_ERROR (§4.2).
 bool gTaskTrapsDisabled;
 
-// The registries (§4.5). M1 creates no VM: the slots stay empty until M2's vm_create.
-IOLock *gLock;
-void **gVmSlots;
 #if RCPU_HV_PUBLISH
 thread_call_t gPublishCall;
 #endif
@@ -199,13 +195,11 @@ inline uint64_t rdtsc() {
 // ---- The trap tables (§4.3; M1 stubs) -------------------------------------------------------------------------------
 
 uint32_t runTrap(HvTrapKind kind, uint32_t index, void *target, uint64_t arg) {
-	(void)arg;
 	const HvTrapVerdict v =
 		hvCheckTrap(kind, index, target, __atomic_load_n(&gTaskTrapsDisabled, __ATOMIC_ACQUIRE));
 	if (!v.proceed)
 		return v.result;
-	// M1: no core. vm_create answers HV_ERROR, as AppleHV's does on this CPU today; no other trap can get here.
-	return kHvError;
+	return coreTrap(kind, index, target, arg);
 }
 
 template <HvTrapKind K, uint32_t I>
@@ -243,20 +237,29 @@ void clockUpdate(bool suspending) {
 	gClockMirror.generation = static_cast<int>(generation);
 }
 
-// xnu calls these only for a thread or task with an hv target; M1 never sets one.
+// xnu calls these only for a thread or task with an hv target. dispatch and preempt matter once a vCPU can run (2d).
 void cbDispatch(void *) {}
 void cbPreempt(void *) {}
-void cbThreadDestroy(void *) {}
-void cbTaskDestroy(void *) {}
-void cbVolatileState(void *, int) {}
+void cbThreadDestroy(void *vcpu) { coreThreadDestroy(vcpu); }
+void cbTaskDestroy(void *vm) { coreTaskDestroy(vm); }
+void cbVolatileState(void *vcpu, int state) { coreVolatileState(vcpu, state); }
 // Boot CPU, every other CPU off, no lock may be taken.
-void cbSuspend() { clockUpdate(true); }
-void cbResume() { clockUpdate(false); }
+void cbSuspend() {
+	clockUpdate(true);
+	coreSuspend();
+}
+void cbResume() {
+	clockUpdate(false);
+	coreResume();
+}
 
 constexpr RcpuHvCallbacks kCallbacks = {cbDispatch, cbPreempt, cbSuspend, cbThreadDestroy,
                                         cbTaskDestroy, cbVolatileState, cbResume, nullptr};
 
 } // namespace
+
+IOBufferMemoryDescriptor *commpageDescriptor() { return gCommpageMd; }
+os_log_t logHandle() { return hvLog(); }
 
 } // namespace RcpuHv
 
@@ -316,8 +319,7 @@ void publishThreadCall(thread_call_param_t service, thread_call_param_t);
 #endif
 
 bool hookAllocRegistries(void *c) {
-	gLock = IOLockAlloc();
-	gVmSlots = static_cast<void **>(IOMallocZero(kMaxVms * sizeof(void *)));
+	const bool coreOk = coreAlloc();
 #if RCPU_HV_PUBLISH
 	// The service outlives the call: once the tables are registered it can't be terminated.
 	gPublishCall = thread_call_allocate(publishThreadCall, ctx(c).service);
@@ -326,19 +328,15 @@ bool hookAllocRegistries(void *c) {
 	(void)c;
 	const bool callOk = true;
 #endif
-	if (gLock != nullptr && gVmSlots != nullptr && callOk)
+	if (coreOk && callOk)
 		return true;
 #if RCPU_HV_PUBLISH
 	if (gPublishCall != nullptr)
 		(void)thread_call_free(gPublishCall);
 	gPublishCall = nullptr;
 #endif
-	if (gVmSlots != nullptr)
-		IOFree(gVmSlots, kMaxVms * sizeof(void *));
-	if (gLock != nullptr)
-		IOLockFree(gLock);
-	gVmSlots = nullptr;
-	gLock = nullptr;
+	if (coreOk)
+		coreFree();
 	return false;
 }
 
@@ -347,10 +345,7 @@ void hookFreeRegistries(void *) {
 	(void)thread_call_free(gPublishCall);   // never entered before the tables
 	gPublishCall = nullptr;
 #endif
-	IOFree(gVmSlots, kMaxVms * sizeof(void *));
-	IOLockFree(gLock);
-	gVmSlots = nullptr;
-	gLock = nullptr;
+	coreFree();
 }
 
 bool hookSetCallbacks(void *) { return hv_set_callbacks(kCallbacks) == KERN_SUCCESS; }
