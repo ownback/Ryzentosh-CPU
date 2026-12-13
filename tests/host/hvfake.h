@@ -30,7 +30,7 @@ constexpr uint64_t kNow = 0x123456789ull;
 enum Call : uint8_t {
 	AllocRegistries, FreeRegistries, SetCallbacks, ReleaseCallbacks, AllocCommpage, FreeCommpage, RegisterSysctls,
 	UnregisterSysctls, SetProperties, RemoveProperties, SetTaskTraps, SetThreadTraps, DisableTaskTraps, PublishResultCall,
-	RegisterService,
+	SchedulePublish, RegisterService,
 	PubAddress, PubCode, PubSection, PubRoot, PubPut, PubGetSupport, PubSysctl, PubStore, CallCount
 };
 
@@ -233,12 +233,13 @@ inline void sPublishResult(void *c, const HvPublishResult *r) {
 	x->publishResults++;
 	x->lastPublish = *r;
 }
+inline void sSchedulePublish(void *c) { note(w(c), SchedulePublish); }
 inline void sRegisterService(void *c) { note(w(c), RegisterService); }
 
 inline HvStartPlatform startPlatform(World &x) {
 	return {&x, sAllocRegistries, sFreeRegistries, sSetCallbacks, sReleaseCallbacks, sAllocCommpage, sFreeCommpage,
 	        sRegisterSysctls, sUnregisterSysctls, sSetProperties, sRemoveProperties, sSetTaskTraps, sSetThreadTraps,
-	        sDisableTaskTraps, sPublishResult, sRegisterService, pLog};
+	        sDisableTaskTraps, sPublishResult, sSchedulePublish, sRegisterService, pLog};
 }
 
 // The number of publish hooks called (any of them).

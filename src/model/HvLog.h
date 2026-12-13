@@ -35,7 +35,7 @@ enum class HvStartStep : uint8_t {
 	Properties,       // the diagnostic properties
 	TaskTraps,        // hv_set_traps(HV_TASK_TRAP)
 	ThreadTraps,      // hv_set_traps(HV_THREAD_TRAP)
-	Publish,          // kern.hv_support (§3.2)
+	Publish,          // schedule the kern.hv_support publish (§3.2; ruling 5: it runs from a thread call)
 	RegisterService,  // registerService()
 	Count
 };
@@ -52,7 +52,8 @@ enum class HvLogEvent : uint8_t {
 	PublishRefused,   // fault: publishReason names the check; nothing is left written
 	NotOrdered,       // fault: step 5 found the root mounted; the value stays 1, HVSupportOrdered = false
 	StartFailed,      // fault: step names the failed step; start()'s own steps were undone, start() returns false
-	ThreadTrapsFailed,// fault: the task table stays registered and every task trap returns HV_ERROR (§4.2)
+	ThreadTrapsFailed,// fault: the task table stays registered, every task trap returns HV_ERROR, nothing is
+	                  // published; HVSupportReason "thread-traps" (§4.2, ruling 6)
 	Count
 };
 
