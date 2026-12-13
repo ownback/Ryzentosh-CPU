@@ -10,6 +10,7 @@
 #include <IOKit/IOLocks.h>
 
 #include "../model/HvLimits.h"
+#include "../model/HvTsc.h"
 #include "../model/HvVcpuIf.h"
 #include "HvMem.h"
 
@@ -85,6 +86,11 @@ struct HvVm {
 	HvSpaceMem *spaces[RyzentoshCPUModel::kHvMaxSpaces];   // [0] from creation; the others with their id
 	// Set at creation, freed at teardown; the group has its own lock (task traps 8/9 and the run loop's fire).
 	hv_ion_grp_t *ion;
+	// TSC (HvTsc.h). tscSync: written under lock (vm_sync_tsc), read lock-free by every run. tscZero*: under lock,
+	// taken once at the VM's first run (the default zero point).
+	RyzentoshCPUModel::HvTscSyncCell tscSync;
+	uint64_t tscZeroRelative;
+	bool tscZeroTaken;
 	// Atomics.
 	volatile uint64_t guestCpus;   // CPUs that may be in guest mode for this VM (2d's run loop; HvMem.h)
 	uint64_t kickMask;   // task trap 13 (vm+0x28 on AppleHV): the run loop takes its bit (2d)

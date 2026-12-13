@@ -8,8 +8,9 @@
 // guest memory (HvMem.cpp), the slot cache traps (7, 11, 12), set_apic_address, invalidate_tlb, the kick mask, and the
 // callbacks. 2d: thread traps 0 and 1 run the vCPU (HvSvmVcpu.cpp, whose objects are built before the vCPU is
 // published and freed with it). 2e: the PIO notifier traps (task 8/9) on a per-VM xnu notifier group, which the run
-// loop fires on a plain OUT; the MSR traps (thread 3/4/10) go to the vCPU's SVM objects (svmMsrTrap). vm_sync_tsc
-// (task 7) still answers HV_ERROR.
+// loop fires on a plain OUT; the MSR traps (thread 3/4/10) go to the vCPU's SVM objects (svmMsrTrap); vm_sync_tsc
+// (task 7) publishes a VM-wide TSC (HvTsc.h; amdhv 627b9f1 tVmSyncTsc, PROVENANCE.md) that every vCPU takes at its
+// next entry.
 //
 // Lifetime (§4.4, §4.5): a VM is the task's target. gTargetLock guards every VM's refs, inFlight and dying. A task
 // trap pins the VM it re-resolves from hv_get_task_target() (the target xnu passed may be stale); vm_destroy or
@@ -43,6 +44,7 @@
 #include "../model/HvMsr.h"
 #include "../model/HvMitigations.h"
 #include "../model/HvPio.h"
+#include "../model/HvTsc.h"
 #include "../model/HvVcpuIf.h"
 #include "../model/HvXcr0.h"
 #include "HvMem.h"
@@ -460,6 +462,23 @@ uint32_t tPioNotifier(HvVm *vm, bool add, uint64_t arg) {
 	return kr == KERN_SUCCESS ? kHvSuccess : kHvError;
 }
 
+// ---- vm_sync_tsc (task trap 7) --------------------------------------------------------------------------------------
+// The argument is the TSC every vCPU reads now (amdhv tVmSyncTsc, evidence M; HvVcpuIf.h). The VM-wide relative value
+// goes into the sync cell with a new generation; each vCPU takes it at its next entry (svmRun), a vCPU in guest mode
+// at its next #VMEXIT (no kick: the guest isn't sent to user space for it; design). No rendezvous: the host TSCs are
+// synchronized (invariant TSC).
+uint32_t tVmSyncTsc(HvVm *vm, uint64_t tsc) {
+	uint64_t base = 0, last = 0;
+	(void)clockRead(&base, &last);
+	uint32_t lo, hi;
+	__asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+	const uint64_t relative = hvTscSyncRelative(tsc, static_cast<uint64_t>(hi) << 32 | lo, base, last);
+	IOLockLock(vm->lock);
+	vm->tscSync.publishSerialised(relative);
+	IOLockUnlock(vm->lock);
+	return kHvSuccess;
+}
+
 // ---- vcpu_create (task trap 12) and vcpu_interrupt (13) -------------------------------------------------------------
 
 void vcpuInitSlices(HvVm *vm, HvVcpu *v) {
@@ -655,8 +674,11 @@ uint32_t taskTrap(uint32_t index, uint64_t arg) {
 		case 9:
 			r = tPioNotifier(vm, index == 8, arg);
 			break;
+		case 7:
+			r = tVmSyncTsc(vm, arg);
+			break;
 		default:
-			r = kHvError;   // 7: vm_sync_tsc (2e)
+			r = kHvError;
 			break;
 		}
 	}

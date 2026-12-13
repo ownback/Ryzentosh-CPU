@@ -259,6 +259,28 @@ constexpr RcpuHvCallbacks kCallbacks = {cbDispatch, cbPreempt, cbSuspend, cbThre
 } // namespace
 
 IOBufferMemoryDescriptor *commpageDescriptor() { return gCommpageMd; }
+
+bool clockRead(uint64_t *tscBase, uint64_t *clockLast) {
+	const HvClockPage *page = __atomic_load_n(&gClockPage, __ATOMIC_ACQUIRE);
+	if (page == nullptr)
+		return false;
+	// The reader's side of the seqlock (A0 Q4). suspend and resume write it only with every other CPU off, so a
+	// retry is rare; the bound keeps an interrupts-off caller from spinning forever on a torn page.
+	for (uint32_t tries = 0; tries < 1000; tries++) {
+		const uint32_t g = __atomic_load_n(&page->generation, __ATOMIC_ACQUIRE);
+		if (g == 0)
+			continue;
+		const uint64_t base = __atomic_load_n(&page->tscBase, __ATOMIC_RELAXED);
+		const uint64_t last = __atomic_load_n(&page->clockLast, __ATOMIC_RELAXED);
+		__atomic_thread_fence(__ATOMIC_ACQUIRE);
+		if (__atomic_load_n(&page->generation, __ATOMIC_RELAXED) == g) {
+			*tscBase = base;
+			*clockLast = last;
+			return true;
+		}
+	}
+	return false;
+}
 os_log_t logHandle() { return hvLog(); }
 
 } // namespace RcpuHv

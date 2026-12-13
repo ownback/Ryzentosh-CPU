@@ -86,7 +86,7 @@ TEST(hvtsc_sync_cell_generations) {
 	CHECK(sync.relative == 0x5678 && sync.generation == 2);
 }
 
-// ---- Added: vm_sync_tsc, the zero point and resume -------------------------------------------------------------------
+// ---- Added: vm_sync_tsc, the zero point and resume ------------------------------------------------------------------
 
 TEST(hvtsc_vm_sync_tsc_makes_the_guest_read_the_value_now) {
 	// Task trap 7 (vm_sync_tsc(tsc)): at the host TSC of the trap, every vCPU reads tsc, and then counts with the host.

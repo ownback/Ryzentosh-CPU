@@ -30,6 +30,9 @@ void coreResume();
 
 // The adapter's: the clock commpage (mapped read-only into every VM task; not retained for the caller) and the log.
 __attribute__((os_returns_not_retained)) IOBufferMemoryDescriptor *commpageDescriptor();
+// The commpage's tsc_base and tsc_clock_last, read consistently (hv_tsc_clock() = rdtsc - tsc_base + tsc_clock_last).
+// False: no page yet, or it kept changing; the caller then uses 0 and 0 (hv_tsc_clock() = rdtsc). Any context.
+bool clockRead(uint64_t *tscBase, uint64_t *clockLast);
 os_log_t logHandle();
 
 } // namespace RcpuHv

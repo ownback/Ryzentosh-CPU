@@ -111,7 +111,8 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, slice 2e, by the Developer cl
     (f6ab791 lacks the DR7 disarm before the guest DR0-3 load and injects #UD for VMCALL). Not hardware-tested.
     **Smoke tests only, not a VZ boot:** before the 2e MSR commit every MSR is intercepted and the MSR value
     transport is missing, so LSTAR, STAR, CSTAR, SFMASK and KERNEL_GS_BASE never reach the VMCB (no 64-bit guest using
-    SYSCALL works under VZ or QEMU), and the TSC-relative option is ignored until the 2e TSC commit.
+    SYSCALL works under VZ or QEMU), and the TSC-relative option is ignored until the 2e TSC commit. The 2e head
+    is the first build with both; it is not hardware-tested either.
   - **2d decisions for the Architect:** a dirty control outside the advertised caps, or an invalid FP image, makes
     the run answer HV_ERROR; MISC no longer advertises HLT activity, so activity != 0 is entry failure 0x80000021; a
     kick, AST or passed deadline before VMRUN synthesizes exit 1/52 without entering; NMI-window exiting is an
@@ -179,19 +180,39 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, slice 2e, by the Developer cl
       cache is kept valid for every unmanaged held index instead, so the framework never asks.
     - Store-list positions are assigned lowest-free and kept until trap 4 (amdhv never reuses a position, which with
       trap 4 lowering the count would walk past 0xFD); AppleHV's compaction on trap 4 is not recorded.
-  - **TSC: blocked on RE.** Slot 92 (TSC offset) is published from the kernel's offset, which stays 0. Not recorded:
-    what prepare_run does with pending 0x100 and the TSC-relative value at rw+0xc78 (VZ creates its vCPUs
-    TSC-relative, so this comes first), what it writes to rw+0xc68/+0xc70, `tsc_sync_callback`'s offset rule for
-    vm_sync_tsc (task trap 7, `mp_rendezvous_no_intrs`; its KPI set unchecked), and the resume side of vm+0x2a0 /
-    vcpu+0x188 (A0 open item 3, O10). amdhv 627b9f1 implements all three (`Frontend.cpp` `kRwTscRelative`,
-    `tVmSyncTsc`; `svm/TscOffset.hpp`: guest TSC = hv_tsc_clock() + relative; `VmShared::syncTsc`;
-    `tests/tsc_offset_test.cpp`): derivable the same way.
+  - **Item 2, slice e, TSC** (Architect ruling 1 on e49d8ef: derived from amdhv 627b9f1 `svm/TscOffset.hpp` and
+    `core/Frontend.cpp` `tVmSyncTsc`/`vcpuRun`, evidence M; PROVENANCE.md). `src/model/HvTsc`: each vCPU keeps a
+    relative value r, guest TSC = hv_tsc_clock() + r, and the VMCB TSC_OFFSET = (tsc_clock_last - tsc_base) + r is
+    recomputed from the clock commpage (`clockRead`, the A0 Q4 seqlock) in the interrupts-off window before every
+    VMRUN. The run takes, in amdhv's order (`hvTscChoose`): a vm_sync_tsc the vCPU doesn't hold yet, else a
+    set_tsc_relative request (pending 0x100, rw+0xc78 read once), else the VM's zero point. Task trap 7 (vm_sync_tsc,
+    argument = the TSC every vCPU reads now) publishes r = tsc - hv_tsc_clock() in a per-VM sequence cell with a
+    generation; every vCPU takes it at its next entry, including one looping in the kernel (no kick, no
+    `mp_rendezvous_no_intrs`: the host TSCs are invariant and synchronized). Slot 92 and rw+0xc70 now carry the
+    offset of the last entry, rw+0xc68 the guest TSC right after the last #VMEXIT. Resume: nothing is walked; the
+    commpage already hides the sleep (suspend: last += rdtsc - base; resume: base = rdtsc), so every guest TSC
+    continues from its suspend value at its next entry, as addendum O10 records for AppleHV (whose vm+0x2a0 / vcpu+0x188
+    bookkeeping this doesn't mirror). amdhv's host-TSC-loss fold and its flags-after-sync (a write into the client's
+    flags word from another thread) are not taken. `make test` 473 tests; bench `kext analyze symbols kclink` green, HV
+    356 imports, none at 0 (no new import).
+  - **2e TSC decisions (OPEN, Architect; AppleHV RE pending):**
+    - The default zero point: with neither a sync nor a relative request the guest TSC is 0 at the VM's first run
+      (addendum O10, M/H: the shared snapshot at the first entry, guest TSC = base - snapshot; the initial base isn't
+      recorded, 0 assumed). amdhv starts at offset 0 (the host TSC) instead. VZ (set_tsc_relative) and QEMU
+      (vm_sync_tsc) don't use the default.
+    - rw+0xc68 = the guest TSC at the last exit and rw+0xc70 = the offset: amdhv doesn't write either; the meaning is
+      design over A0 Q5's "TSC at the last exit, TSC offset".
+    - A sync published while a run is in progress reaches a vCPU in guest mode at its next #VMEXIT, not at once.
+    - A relative request captured in the same run as a not-yet-held sync is dropped (the sync wins; amdhv the same).
   - **TPR decision for the Architect:** per Intel SDM §26.2.1.1, with the TPR shadow on and neither "virtualize APIC
     accesses" nor "virtual-interrupt delivery", threshold bits 31:4 must be 0 and threshold[3:0] > VTPR[7:4] is a
     VM-entry check failure, not exit 43 after entry (§26.7.7 needs APIC-access virtualization). b0af40a synthesizes
     exit 43 at entry and ignores bits 31:4. VZ uses threshold 0, so nothing it does is affected.
-  - **Remaining:** slice e: TSC (vm_sync_tsc task trap 7, TSC-relative, suspend/resume; the HvTsc model is in).
-    Then items 3-8: client policy and limits, mitigation sysctls and vm_create flag
+  - **Paused here (owner's tool migration, 2026-12-13):** 2e steps 1 (MSR traps + transport, ae1cbd9), 2 (TSC_AUX and
+    the native-MSR audit, ae1cbd9) and 3 (TSC, the commit after it) are done, host-green and bench-green; no test fails
+    on purpose. Next: the Architect's calls on the 2e OPEN items above, then item 3.
+  - **Remaining:** slice 2e is done (pending the parallel AppleHV RE pass: a difference in the 2e layout is a constant +
+    test change in `HvVcpuIf.h` / `test_hvvcpuif`). Items 3-8: client policy and limits, mitigation sysctls and vm_create flag
     bits, production publishing `kern.hv_support`, HV os_log, `tools/hvcheck`, docs (ADR, INTERFACES.md,
     PROVENANCE.md). The production build still publishes nothing.
 - **M2a: the M1 review's findings and the M2 core's tests, written first.**

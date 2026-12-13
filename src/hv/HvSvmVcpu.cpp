@@ -9,17 +9,19 @@
 //     the capability words; slots 81..92 are read-only), the register file (GPRs, CR2, DR0-3, DR6, TPR, XCR0 through
 //     the O14 rule), under pending 0x4 the MSR cache (HvMsrCache.h: STAR, LSTAR, CSTAR, SFMASK, KERNEL_GS_BASE into
 //     the VMCB save area, TSC_AUX and SPEC_CTRL; a value WRMSR/VMLOAD would refuse fails entry with 0x80000022) and,
-//     when the client changed it, the FP image, copied, header-fixed and checked before it can reach XRSTOR. The
-//     run's time stops (HvDeadline.h) arm the vCPU's thread_call.
+//     when the client changed it, the FP image, copied, header-fixed and checked before it can reach XRSTOR. The TSC
+//     (HvTsc.h): a vm_sync_tsc the vCPU doesn't hold, else a set_tsc_relative request (pending 0x100, rw+0xc78), else
+//     the VM's zero point. The run's time stops (HvDeadline.h) arm the vCPU's thread_call.
 //  2. Each iteration: the VMCB control area is rebuilt from the model (HvSvmControls.h, never client state) and the
 //     save area from the slots (HvVmcsState.h). Then, with interrupts off: SVM on this CPU (HvSvmCpu.h); the CPU's bit
 //     in the VM's guest mask and inGuestCpu published (seq_cst) before the space's NPT generation, the kick bit, the
 //     AST and the deadline flag are read (the handshakes of §4.7 and §4.8: a remover, a kicker or the deadline callout
-//     either is seen here or sees the CPU and interrupts it); the ASID (HvNpt.h); FLUSH_CMD when mitigation 0x01 is
-//     on; host XCR0, XSAVE host, the guest image with the kernel-held PKRU, the exact guest XCR0; host DR6/DR7 (and
+//     either is seen here or sees the CPU and interrupts it); the ASID (HvNpt.h); TSC_OFFSET from the clock commpage
+//     (a resume shows up at the next entry; a sync published meanwhile is taken first); FLUSH_CMD when mitigation 0x01
+//     is on; host XCR0, XSAVE host, the guest image with the kernel-held PKRU, the exact guest XCR0; host DR6/DR7 (and
 //     DR0-3 when the guest owns them); the hand swaps (HvMsr.h: TSC_AUX always, SPEC_CTRL without V_SPEC_CTRL);
 //     VMRUN (HvSvmRun.S: CLGI ... STGI, the host IF set only inside the GIF-clear window). After #VMEXIT, still with
-//     interrupts off: the hand swaps back, #MC re-raised
+//     interrupts off: the hand swaps back, the guest TSC at the exit, #MC re-raised
 //     with INT 18, DRs back, the return-stack buffer refilled, the guest FP state saved and PKRU taken back and zeroed,
 //     the host FP state and XCR0 back; the CPU's bit cleared; interrupts restored. Only then is the exit handled, so a
 //     physical interrupt or NMI that ended the run reaches the host's IDT first (§4.8, O22). No lock, no fault and no
@@ -30,7 +32,8 @@
 //     client: the forced #DB/#AC re-injected, #UD and the AMD-only instructions as #UD (ruling 3), INVPCID and RDTSCP as
 //     #UD without their enable, host NMI/SMI/INIT/#MC, a CR0/CR4 write that changes no owned bit, the IRET that ends an
 //     injected NMI. Everything else goes to user space with HV_SUCCESS; going there clears the kick bit and writes the
-//     slot cache (every slot 1..92 valid), the register file, the MSR cache and store list (HvMsrCache.h), the FP image
+//     slot cache (every slot 1..92 valid, 92 the TSC offset, also at rw+0xc70 with the guest TSC at the exit at
+//     rw+0xc68), the register file, the MSR cache and store list (HvMsrCache.h), the FP image
 //     (RW and RO areas, PKRU scrubbed) and the RO exit reason.
 // Design, not RE (decisions recorded in STATE.md for the Architect): a kick, an AST or a passed deadline found before
 // VMRUN reports its exit without entering (AppleHV enters and exits at once; the guest runs no instruction either
@@ -59,6 +62,7 @@
 #include "../model/HvSvmControls.h"
 #include "../model/HvTpr.h"
 #include "../model/HvTraps.h"
+#include "../model/HvTsc.h"
 #include "../model/HvVmcb.h"
 #include "../model/HvVmcsState.h"
 #include "../model/HvXcr0.h"
@@ -111,7 +115,11 @@ struct HvSvmState {
 	uint64_t tpr;        // the register file's TPR at the last entry
 	uint64_t xcr0;       // the guest's, validated (HvXcr0.h)
 	uint64_t pkru;       // kernel-held (§4.9)
-	uint64_t tscOffset;
+	uint64_t tscOffset;       // the VMCB TSC_OFFSET of the last entry (slot 92, rw+0xc70)
+	uint64_t tscRelative;     // guest TSC = hv_tsc_clock() + tscRelative (HvTsc.h)
+	uint64_t tscAppliedGen;   // the VM's sync generation this vCPU holds
+	uint64_t tscLastExit;     // the guest TSC right after the last #VMEXIT (rw+0xc68)
+	bool tscSet;              // tscRelative chosen (else the VM's zero point at the first run)
 	RyzentoshCPUModel::HvMsrState msrs;    // managed set and native access (thread traps 3/4/10)
 	RyzentoshCPUModel::HvMsrHeld msr;      // indices 1..7: STAR..KERNEL_GS_BASE (VMCB), TSC_AUX, SPEC_CTRL
 	uint32_t msrLoadFail;                  // this run's pending-0x4 refusal (an index), 0 if none
@@ -169,6 +177,29 @@ inline uint64_t rdmsr(uint32_t msr) {
 inline void wrmsr(uint32_t msr, uint64_t v) {
 	__asm__ volatile("wrmsr" : : "c"(msr), "a"(static_cast<uint32_t>(v)), "d"(static_cast<uint32_t>(v >> 32))
 	                 : "memory");
+}
+
+inline uint64_t rdtsc() {
+	uint32_t lo, hi;
+	__asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+	return static_cast<uint64_t>(hi) << 32 | lo;
+}
+
+// The VMCB TSC_OFFSET for this vCPU now (HvTsc.h): from the commpage, so a resume shows up at the next entry.
+uint64_t tscOffsetNow(const HvSvmState *s) {
+	uint64_t base = 0, last = 0;
+	(void)clockRead(&base, &last);
+	return hvTscOffset(base, last, s->tscRelative);
+}
+
+// A vm_sync_tsc this vCPU doesn't hold yet (lock-free; a sync being published is taken at the next entry).
+void tscTakeSync(HvVm *vm, HvSvmState *s) {
+	HvTscSync sync = {};
+	if (vm->tscSync.readUnlessPublishing(&sync) && sync.generation != s->tscAppliedGen) {
+		s->tscRelative = sync.relative;
+		s->tscAppliedGen = sync.generation;
+		s->tscSet = true;
+	}
 }
 
 inline uint64_t xgetbv0() {
@@ -488,6 +519,38 @@ bool prepare(RunCtx &c) {
 	// state is always taken from the slot (dirty bits, register file, FP image comparison).
 	const uint64_t flags = __atomic_exchange_n(rwWord(v, kHvRwFlags), 0ull, __ATOMIC_ACQ_REL);
 	s->msrLoadFail = (flags & kHvPendMsrApply) != 0 ? hvMsrCacheTake(v->rw, gMsrIds, gMsrRules, s->msr) : 0;
+	// The TSC (HvTsc.h; amdhv chooseOffset): a sync this vCPU doesn't hold wins, then a set_tsc_relative request
+	// (pending 0x100, rw+0xc78 read once), then the VM's zero point for a vCPU that has neither. A sync published while
+	// the cell is being written is taken by the loop's next tscTakeSync.
+	HvTscSync sync = {s->tscRelative, s->tscAppliedGen};
+	if (!v->vm->tscSync.readUnlessPublishing(&sync))
+		sync = {s->tscRelative, s->tscAppliedGen};
+	switch (hvTscChoose(flags, sync.generation, sync.generation, s->tscAppliedGen)) {
+	case HvTscChoice::Sync:
+		s->tscRelative = sync.relative;
+		s->tscAppliedGen = sync.generation;
+		s->tscSet = true;
+		break;
+	case HvTscChoice::Relative:
+		s->tscRelative = __atomic_load_n(rwWord(v, kHvRwTscRelative), __ATOMIC_RELAXED);
+		s->tscSet = true;
+		break;
+	case HvTscChoice::None:
+		break;
+	}
+	if (!s->tscSet) {
+		IOLockLock(v->vm->lock);
+		if (!v->vm->tscZeroTaken) {
+			uint64_t base = 0, last = 0;
+			(void)clockRead(&base, &last);
+			v->vm->tscZeroRelative = hvTscZeroRelative(hvTscClock(rdtsc(), base, last));
+			v->vm->tscZeroTaken = true;
+		}
+		s->tscRelative = v->vm->tscZeroRelative;
+		IOLockUnlock(v->vm->lock);
+		s->tscSet = true;
+	}
+	s->tscOffset = tscOffsetNow(s);
 	s->swapCount = hvMsrManualSwapList(s->msrs, gMsrHw, s->swapMsr, sizeof s->swapMsr / sizeof s->swapMsr[0]);
 	for (uint32_t i = 0; i < s->swapCount; i++) {
 		uint32_t idx = 0;
@@ -546,6 +609,8 @@ void publish(RunCtx &c, const HvVmxExit &x) {
 	HvVcpu *v = c.v;
 	HvSvmState *s = c.s;
 	v->vmcs[kTscOffset] = s->tscOffset;
+	*rwWord(v, kHvRwTscOffset) = s->tscOffset;
+	*rwWord(v, kHvRwTscLastExit) = s->tscLastExit;
 	for (uint32_t slot = 1; slot < kHvSlotCached; slot++)
 		*rwWord(v, kHvRwCache + slot * 8) = v->vmcs[slot];
 	*rwWord(v, kHvRwValid) = ~1ull;                                     // slots 1..63
@@ -593,8 +658,7 @@ void buildVmcb(RunCtx &c) {
 	ctl.interceptVec4 = ic.vec4;
 	ctl.interceptVec5 = ic.vec5;
 	ctl.iopmBasePa = gIopmPa;
-	ctl.msrpmBasePa = s->msrpmPa;
-	ctl.tscOffset = s->tscOffset;
+	ctl.msrpmBasePa = s->msrpmPa;   // TSC_OFFSET: in the interrupts-off window (enterGuest)
 	uint32_t intCtl = vmcb::kIntCtlVIntrMasking | hvVTprForEntry(s->tpr);
 	if ((proc & kVmxProcIntrWindow) != 0)
 		intCtl |= kIntCtlVIrq | kIntCtlVIgnTpr | 0xFu << kIntCtlVIntrPrioShift;
@@ -667,6 +731,8 @@ uint32_t enterGuest(RunCtx &c, Window &w) {
 	                                    (gSvmFeatures & vmcb::kSvmFeatFlushByAsid) != 0, s->asid, generation, flush);
 	s->vmcb->control.asid = a.asid;
 	s->vmcb->control.tlbCtl = a.tlbControl;
+	s->tscOffset = tscOffsetNow(s);   // with interrupts off: no suspend between this and VMRUN
+	s->vmcb->control.tscOffset = s->tscOffset;
 	if ((vm->mitigations & kHvMitL1dFlush) != 0)
 		wrmsr(kMsrFlushCmd, kMsrFlushCmdL1d);
 
@@ -721,6 +787,7 @@ uint32_t enterGuest(RunCtx &c, Window &w) {
 		s->msr.value[s->swapIdx[i]] = rdmsr(s->swapMsr[i]);
 		wrmsr(s->swapMsr[i], hostMsr[i]);
 	}
+	s->tscLastExit = hvTscGuest(rdtsc(), s->tscOffset);
 	if (s->vmcb->control.exitCode == kSvmExitException + 18)
 		raiseMc();
 	if (guestDrs) {
@@ -967,6 +1034,7 @@ uint32_t svmRun(HvVcpu *v, bool until, uint64_t deadline) {
 			x.reason = kVmxTprBelowThreshold;
 			break;
 		}
+		tscTakeSync(v->vm, s);
 		buildVmcb(c);
 		const HvEventInj inj = hvEventInjFromSlots(v->vmcs);
 		Window w = {};
