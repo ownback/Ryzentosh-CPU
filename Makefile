@@ -81,6 +81,8 @@ KEXT_SRCS  := src/kext/RyzentoshCPU.cpp src/kext/RyzentoshCPUSysctl.cpp src/kext
 MCE_SRCS   := src/mceblock/RyzentoshCPUMCEBlock.cpp
 PM_SRCS    := $(wildcard src/pm/*.cpp)
 HV_SRCS    := $(wildcard src/hv/*.cpp)
+# The HV PlugIn's assembler (the VMRUN stub, ADR-0004 §4.8), preprocessed by clang.
+HV_ASM     := $(wildcard src/hv/*.S)
 # The model code the sensor kext links: decoders, the power meter, the refresh policy and the SMC encoding; nothing
 # of B1.
 KEXT_MODEL := src/model/CpuIdentity.cpp src/model/ZenThermal.cpp src/model/PackagePower.cpp \
@@ -139,7 +141,8 @@ KOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(KEXT_MODEL) $(KEXT_SRCS)) $
 POBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(MCE_SRCS) src/model/CpuIdentity.cpp) $(BUILD)/kobj/kmod_mceblock.o
 MOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(PM_SRCS) $(PM_MODEL)) $(BUILD)/kobj/kmod_pm.o
 # The HV PlugIn (A1): its sources and the HV model code, kernel KPIs only.
-HOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(HV_SRCS) $(HV_MODEL)) $(BUILD)/kobj/kmod_hv.o
+HOBJS    := $(patsubst src/%.cpp,$(BUILD)/kobj/%.o,$(HV_SRCS) $(HV_MODEL)) $(patsubst src/%.S,$(BUILD)/kobj/%.o,$(HV_ASM)) \
+            $(BUILD)/kobj/kmod_hv.o
 # Extra defines for the PM PlugIn's own sources only; VARIANT (above) sets them for the C0 and C7 builds, each into
 # its own BUILD directory (RCPU_PM_DRYRUN and RCPU_PM_C7_PIN are read only in src/pm/PmAdapter.cpp).
 PM_DEFS  ?=
@@ -161,6 +164,9 @@ $(BUILD)/kobj/pm/%.o: src/pm/%.cpp $(MODEL_HDRS) $(KEXT_HDRS) Makefile $(PM_DEFS
 $(BUILD)/kobj/hv/%.o: src/hv/%.cpp $(MODEL_HDRS) $(KEXT_HDRS) Makefile $(HV_DEFS_STAMP)
 	@mkdir -p $(dir $@)
 	$(CXX) $(STD) -fapple-kext $(STRICT) $(KFLAGS) $(TP_FLAGS) $(HV_DEFS) -c $< -o $@
+$(BUILD)/kobj/hv/%.o: src/hv/%.S Makefile
+	@mkdir -p $(dir $@)
+	clang -x assembler-with-cpp -arch x86_64 -c $< -o $@
 $(BUILD)/kobj/%.o: src/%.cpp $(MODEL_HDRS) $(KEXT_HDRS) Makefile
 	@mkdir -p $(dir $@)
 	$(CXX) $(STD) -fapple-kext $(STRICT) $(KFLAGS) $(TP_FLAGS) -c $< -o $@
