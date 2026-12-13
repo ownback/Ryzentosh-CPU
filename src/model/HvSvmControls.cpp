@@ -72,6 +72,8 @@ HvSvmIntercepts hvSvmIntercepts(const HvSvmControlInputs &in) {
 		r.vec4 |= kV4Wbinvd;
 	if ((p2 & kVmxProc2Rdtscp) == 0 || (p & kVmxProcRdtsc) != 0)
 		r.vec4 |= kV4Rdtscp;
+	if ((p2 & kVmxProc2Invpcid) == 0 || (p & kVmxProcInvlpg) != 0)
+		r.vec5 |= kSvmV5Invpcid;
 	if (in.cr0Mask != 0)
 		r.cr |= kCrWrite0;
 	if (in.cr4Mask != 0)

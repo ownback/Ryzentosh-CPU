@@ -32,7 +32,7 @@
 //  - Each control word is AppleHV's restriction of an Intel CPU that has every configurable control (allowed-0 forced
 //    bits and default-1 bits, allowed-1 those plus the configurable bits), then the configurable bits this backend
 //    doesn't implement become allowed-0 (kHvCapNotImplemented): proc 27 (monitor trap flag); proc2 0 (virtualize APIC
-//    accesses), 8 (APIC-register virtualization), 10 (PAUSE-loop exiting), 11 (RDRAND exiting), 14 (VM functions), 16
+//    accesses), 8 (APIC-register virtualization), 10 (PAUSE-loop exiting), 11 (RDRAND exiting), 14 (VMCS shadowing), 16
 //    (RDSEED exiting), 22 (mode-based execute), 25 (TSC scaling); exit 12 and entry 13 (IA32_PERF_GLOBAL_CTRL). The
 //    VMX-preemption timer (pin 6, exit 22) stays: the run loop synthesizes exit 52 from it (ruling 5).
 //  - The TRUE words equal the restricted words. BASIC: revision 1, a 4 KiB VMCS, write-back, TRUE controls. MISC:

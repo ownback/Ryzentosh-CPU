@@ -22,7 +22,9 @@
 //    virtualizes CR8 as the shadow does); MOV-DR -> DR0-7 reads and writes; MONITOR; PAUSE;
 //  - proc2 (only with "activate secondary controls"): descriptor-table exiting -> the eight GDTR/IDTR/LDTR/TR read and
 //    write intercepts; WBINVD; RDTSCP is intercepted unless "enable RDTSCP" is set and RDTSC exiting is clear (VMX
-//    raises #UD without the enable, and exits 51 with both);
+//    raises #UD without the enable, and exits 51 with both); INVPCID is intercepted unless "enable INVPCID" is set
+//    and INVLPG exiting is clear (VMX raises #UD without the enable, and exits 58 with both; the run loop answers SVM
+//    exit 0xA2 accordingly, since proc2 bit 12 is advertised);
 //  - the exception bitmap -> the exception intercepts;
 //  - a non-zero CR0 or CR4 guest/host mask -> CR0 or CR4 write intercepts (the run loop answers a write that changes
 //    no owned bit itself, as VMX doesn't exit on it).
@@ -44,6 +46,10 @@ constexpr uint32_t kVmxProcCr8Store = 1u << 20, kVmxProcTprShadow = 1u << 21, kV
 constexpr uint32_t kVmxProcMovDr = 1u << 23, kVmxProcMonitor = 1u << 29, kVmxProcPause = 1u << 30;
 constexpr uint32_t kVmxProcSecondary = 1u << 31;
 constexpr uint32_t kVmxProc2DescTable = 1u << 2, kVmxProc2Rdtscp = 1u << 3, kVmxProc2Wbinvd = 1u << 6;
+constexpr uint32_t kVmxProc2Invpcid = 1u << 12;
+// Intercept vector 5 (VMCB 0x014, AMD APM vol. 2 table B-1): bit 2 INVPCID; its exit code is 0xA2.
+constexpr uint32_t kSvmV5Invpcid = 1u << 2;
+constexpr uint64_t kSvmExitInvpcid = 0xA2;
 
 struct HvSvmControlInputs {
 	uint32_t proc;            // VMCS 0x4002
@@ -63,6 +69,7 @@ struct HvSvmIntercepts {
 	uint32_t exc;   // 0x008
 	uint32_t vec3;  // 0x00C
 	uint32_t vec4;  // 0x010
+	uint32_t vec5;  // 0x014
 };
 
 // The always-on set (the floor every result contains).

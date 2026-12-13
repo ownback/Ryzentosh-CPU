@@ -14,7 +14,7 @@ namespace {
 
 bool contains(const HvSvmIntercepts &r, const HvSvmIntercepts &f) {
 	return (r.cr & f.cr) == f.cr && (r.dr & f.dr) == f.dr && (r.exc & f.exc) == f.exc && (r.vec3 & f.vec3) == f.vec3 &&
-	       (r.vec4 & f.vec4) == f.vec4;
+	       (r.vec4 & f.vec4) == f.vec4 && (r.vec5 & f.vec5) == f.vec5;
 }
 
 uint64_t gSeed = 0x9e3779b97f4a7c15ull;
@@ -90,6 +90,16 @@ TEST(hvsvmctl_rdtscp_follows_vmx) {
 	CHECK((hvSvmIntercepts(in).vec4 & vmcb::kV4Rdtscp) != 0);   // exit 51
 	in.proc = 0;                                                  // proc2 ignored without the secondary controls
 	CHECK((hvSvmIntercepts(in).vec4 & vmcb::kV4Rdtscp) != 0);
+}
+
+TEST(hvsvmctl_invpcid_follows_vmx) {
+	HvSvmControlInputs in = {};
+	CHECK((hvSvmIntercepts(in).vec5 & kSvmV5Invpcid) != 0);   // no "enable INVPCID": #UD as on VMX
+	in.proc = kVmxProcSecondary;
+	in.proc2 = kVmxProc2Invpcid;
+	CHECK((hvSvmIntercepts(in).vec5 & kSvmV5Invpcid) == 0);   // enabled, INVLPG not exiting: native
+	in.proc |= kVmxProcInvlpg;
+	CHECK((hvSvmIntercepts(in).vec5 & kSvmV5Invpcid) != 0);   // exit 58
 }
 
 TEST(hvsvmctl_proc2_needs_the_secondary_controls) {
