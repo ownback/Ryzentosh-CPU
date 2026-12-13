@@ -122,13 +122,18 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-
     RIP, anything else is exit 30. Prototypes and `hv_ion_t` (0x20 bytes) from the KDK's DWARF; xnu's add/remove
     failure answers HV_ERROR (design). New imports: `hv_io_notifier_grp_{alloc,free,add,remove,fire}`
     (com.apple.kpi.private). `make test` 452 tests; bench green, HV 356 imports, none at 0, 14 hv_* all nonzero.
+  - **Item 2, slice e, TPR threshold:** with the TPR shadow and a non-zero threshold the CR8 write intercept
+    (HvSvmControls) is emulated: the TPR takes the class, RIP advances, exit 43 when the class is below the threshold
+    (`hvTprBelowThreshold`, `hvTprFromCr8`); the same check right after entry synthesizes exit 43 without entering,
+    except with an event to inject (approximation: the guest enters first). `make test` 453 tests; bench green, HV 356
+    imports, none at 0.
   - **MSR traps 3/4/10: blocked on RE.** The model (`HvMsr`) and the MSRPM rule are done, but the user<->kernel value
     protocol is not recorded: how the framework's read_msr/write_msr use rw+0x7d0 and the valid bitmap at +0xc50,
     thread trap 7's argument for an MSR cache miss, what prepare_run does with pending bit 0x4, and the RO store-list
     page with the ro+0x58 positions (assignment, and compaction on trap 4). Needs an RE pass on AppleHV 3D8ED9BA and
     the framework E6A1094A before 2e's MSR part; VZ needs trap 10.
   - **Remaining:** slice e: the MSR traps (after the RE above; MSRPM via `hvMsrpmApply`, managed values into the
-    VMCB save fields and the manual swap list); the TPR threshold -> exit 43 (V_TPR/CR8); TSC (vm_sync_tsc task trap
+    VMCB save fields and the manual swap list); TSC (vm_sync_tsc task trap
     7, TSC-relative, suspend/resume). Then items 3-8: client policy and limits, mitigation sysctls and vm_create flag
     bits, production publishing `kern.hv_support`, HV os_log, `tools/hvcheck`, docs (ADR, INTERFACES.md,
     PROVENANCE.md). The production build still publishes nothing.

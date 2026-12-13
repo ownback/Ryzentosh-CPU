@@ -23,6 +23,13 @@ uint8_t hvVTprForEntry(uint64_t tpr);
 // The TPR register after the exit.
 uint64_t hvTprAfterExit(uint64_t tprAtEntry, uint8_t vTprAtExit);
 
+// VMX's TPR-threshold rule with the TPR shadow on (Intel SDM vol. 3 §30.1.2; ADR-0004 §4.8): exit 43 when the TPR's
+// priority class VTPR[7:4] is below the threshold's bits 3:0, checked right after VM entry and after a guest MOV to
+// CR8 (trap-like: RIP past the instruction). On SVM a non-zero threshold intercepts CR8 writes (HvSvmControls.h).
+bool hvTprBelowThreshold(uint64_t tpr, uint64_t threshold);
+// The TPR byte a guest MOV to CR8 leaves: CR8[3:0] is TPR[7:4], TPR[3:0] reads as 0.
+uint64_t hvTprFromCr8(uint64_t cr8);
+
 struct HvTprControls {
 	bool interceptCr8Read;
 	bool interceptCr8Write;

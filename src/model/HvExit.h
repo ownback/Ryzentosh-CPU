@@ -42,7 +42,7 @@ constexpr uint32_t kVmxExceptionNmi = 0, kVmxExternalInterrupt = 1, kVmxTripleFa
 constexpr uint32_t kVmxCpuid = 10, kVmxHlt = 12, kVmxInvd = 13, kVmxInvlpg = 14, kVmxRdpmc = 15, kVmxRdtsc = 16;
 constexpr uint32_t kVmxVmcall = 18, kVmxCrAccess = 28, kVmxMovDr = 29, kVmxIo = 30, kVmxRdmsr = 31, kVmxWrmsr = 32;
 constexpr uint32_t kVmxPause = 40, kVmxEptViolation = 48, kVmxRdtscp = 51, kVmxPreemptionTimer = 52;
-constexpr uint32_t kVmxWbinvd = 54, kVmxXsetbv = 55;
+constexpr uint32_t kVmxTprBelowThreshold = 43, kVmxWbinvd = 54, kVmxXsetbv = 55;
 constexpr uint32_t kVmxEntryFailure = 0x80000000u;
 
 // SVM exit codes.

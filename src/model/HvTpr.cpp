@@ -18,4 +18,8 @@ uint64_t hvTprAfterExit(uint64_t tprAtEntry, uint8_t vTprAtExit) {
 
 HvTprControls hvTprControls() { return {false, false, true}; }
 
+bool hvTprBelowThreshold(uint64_t tpr, uint64_t threshold) { return ((tpr >> 4) & 0xF) < (threshold & 0xF); }
+
+uint64_t hvTprFromCr8(uint64_t cr8) { return (cr8 & 0xF) << 4; }
+
 } // namespace RyzentoshCPUModel

@@ -84,3 +84,13 @@ TEST(hvtpr_register_and_v_tpr) {
 	CHECK(hvTprAfterExit(0x00, 0) == 0x00);
 	CHECK(hvTprAfterExit(0x20, 0) == 0x00);
 }
+
+TEST(hvtpr_threshold_rule) {
+	CHECK(!hvTprBelowThreshold(0x00, 0));    // threshold 0 never exits (VZ)
+	CHECK(hvTprBelowThreshold(0x20, 3));     // class 2 < 3
+	CHECK(!hvTprBelowThreshold(0x3F, 3));    // class 3, the low nibble ignored
+	CHECK(!hvTprBelowThreshold(0xF0, 0xF));
+	CHECK(hvTprBelowThreshold(0x10, 0xF2));  // only threshold bits 3:0 count
+	CHECK_EQ(hvTprFromCr8(0x5), 0x50u);
+	CHECK_EQ(hvTprFromCr8(0xFFFFFFFFFFFFFFF7ull), 0x70u);
+}

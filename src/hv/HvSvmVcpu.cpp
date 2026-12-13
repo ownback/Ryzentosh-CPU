@@ -129,7 +129,7 @@ constexpr uint32_t kVmxProcNmiWindowBit = 1u << 22;
 constexpr uint32_t kVmxNmiWindowReason = 8, kVmxInvalidState = kVmxEntryFailure | 33, kVmxInvpcidReason = 58;
 constexpr uint32_t kMsrFlushCmdL1d = 1;
 constexpr uint64_t kSvmExitIretCode = 0x74, kSvmExitSmiCode = 0x62, kSvmExitInitCode = 0x63;
-constexpr uint64_t kSvmExitCr0Write = 0x10, kSvmExitCr4Write = 0x14;
+constexpr uint64_t kSvmExitCr0Write = 0x10, kSvmExitCr4Write = 0x14, kSvmExitCr8Write = 0x18;
 constexpr uint32_t kExcDb = 1, kExcUd = 6, kExcAc = 17;
 constexpr uint64_t kInterruptibilityNmi = 1u << 3, kInterruptibilityMovSs = 1u << 1;
 constexpr uint64_t kCr4De = 1ull << 3;
@@ -337,6 +337,25 @@ Step crWrite(RunCtx &c, const vmcb::Control &ctl, uint32_t cr, HvVmxExit &x) {
 	return Step::Resume;
 }
 
+// MOV to CR8 under the TPR shadow with a non-zero threshold (the only case HvSvmControls intercepts it with the
+// shadow on): the TPR takes the class, RIP advances, and exit 43 follows when the class is below the threshold
+// (trap-like, as on VMX; HvTpr.h). Without the shadow the write is the client's CR-access exit.
+Step cr8Write(RunCtx &c, const vmcb::Control &ctl, HvVmxExit &x) {
+	uint64_t *vmcs = c.v->vmcs;
+	if ((vmcs[kProc] & kVmxProcTprShadow) == 0 || (gSvmFeatures & vmcb::kSvmFeatDecodeAssists) == 0 ||
+	    (ctl.exitInfo1 >> 63) == 0)
+		return Step::ToUser;
+	c.s->tpr = hvTprFromCr8(*gprRef(c, static_cast<uint32_t>(ctl.exitInfo1 & 0xF)));
+	vmcb::Control &live = c.s->vmcb->control;   // publish reads V_TPR back (hvTprAfterExit)
+	live.intCtl = (live.intCtl & ~vmcb::kIntCtlVTprMask) | hvVTprForEntry(c.s->tpr);
+	vmcs[kRip] = ctl.nextRip;
+	if (hvTprBelowThreshold(c.s->tpr, vmcs[kTprThreshold])) {
+		x = {kVmxTprBelowThreshold, 0, 0, 0, 0, 0, 0};
+		return Step::ToUser;
+	}
+	return Step::Resume;
+}
+
 // MOV-DR, always resolved (AppleHV handle_exit): DR0-3 and DR6 are the kernel's, DR7 the slot's; DR4/5 alias 6/7
 // without CR4.DE and raise #UD with it.
 Step movDr(RunCtx &c, const vmcb::Control &ctl, HvVmxExit &x) {
@@ -419,6 +438,8 @@ Step handleExit(RunCtx &c, const vmcb::Control &ctl, HvVmxExit &x, uint64_t now)
 	}
 	if (code == kSvmExitCr0Write || code == kSvmExitCr4Write)
 		return crWrite(c, ctl, code == kSvmExitCr0Write ? 0 : 4, x);
+	if (code == kSvmExitCr8Write)
+		return cr8Write(c, ctl, x);
 	if (code >= kSvmExitDrRead && code <= kSvmExitDrWrite + 0xF)
 		return movDr(c, ctl, x);
 	if (code == kSvmExitNpf) {
@@ -868,6 +889,13 @@ uint32_t svmRun(HvVcpu *v, bool until, uint64_t deadline) {
 		if ((static_cast<uint32_t>(v->vmcs[kProc]) & kVmxProcNmiWindowBit) != 0 &&
 		    (v->vmcs[kInterruptibility] & (kInterruptibilityNmi | kInterruptibilityMovSs)) == 0) {
 			x.reason = kVmxNmiWindowReason;
+			break;
+		}
+		// The TPR threshold right after entry (HvTpr.h); with an event to inject the guest enters first (an
+		// approximation: VMX would deliver it and then exit).
+		if ((static_cast<uint32_t>(v->vmcs[kProc]) & kVmxProcTprShadow) != 0 &&
+		    (v->vmcs[kEntryIntrInfo] & kVmxIntrValid) == 0 && hvTprBelowThreshold(s->tpr, v->vmcs[kTprThreshold])) {
+			x.reason = kVmxTprBelowThreshold;
 			break;
 		}
 		buildVmcb(c);
