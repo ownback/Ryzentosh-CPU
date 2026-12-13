@@ -1,6 +1,6 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-13 (A1 milestone M2a, by the Developer claude-opus-5-5/high), branch `feat/92-amdv-hv-backend`
+Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-5-5/high), branch `feat/92-amdv-hv-backend`
 (issue ownback/Ryzentosh#92, the A1 PR: CPU#14, https://github.com/ownback/Ryzentosh-CPU/pull/14, draft).
 
 ## 2026-12-09 — Workflow policy sync
@@ -49,7 +49,17 @@ Updated: 2026-12-13 (A1 milestone M2a, by the Developer claude-opus-5-5/high), b
     variant pass. No kext was loaded.
   - **Expected-missing at the M1 boot until M2:** `kern.hv.vmx_*`, VM creation, the policy and kdebug codes
     (ADR-0004 §12 "M1b").
-- **M2a (this PR, now): the M1 review's findings and the M2 core's tests, written first.**
+- **M2b (this PR, now): the M2 core, in the brief's item order.** Done so far:
+  - **Item 1, the model:** every M2a stub implemented, plus `src/model/HvMitigations` (O26, RE 2 item 6), all in
+    `HV_MODEL`. RE 2's facts: MSR index traps by state (`hvMsrManage`, `hvMsrSetAccess`, the 154-entry index table,
+    AMD's `msr_all_ids`), the PIO rules (ANY_SIZE skips size and value, only a plain OUT is offered, the full RAX),
+    `hv_vm_protect`/`unmap` plans and MAXPROT, guest-memory cuts/merges, the mitigation words. `make test`: 379
+    tests, 0 failed (77 M2a tests pass; two assertions tightened to RE 2's codes, one comment; 25 tests added).
+  - **Item 2, slice a:** the assembler rule, `src/hv/HvSvmRun.S`, `src/model/HvVmcb.h` and `src/hv/HvSvmCpu`
+    (refcounted EFER.SVME/VM_HSAVE_PA, the per-VMRUN ensure, the sleep epoch), from amdhv 627b9f1. Not called yet.
+  - **Remaining:** item 2 slices b-e (VM/vCPU objects and the shared pages, the trap wiring, map/NPT/pinning, the
+    run loop and exits, MSR/PIO/TPR/XCR0), items 3-8. The production build still publishes nothing.
+- **M2a: the M1 review's findings and the M2 core's tests, written first.**
   - **F1-F7** (ADR-0004 §12 "M2a"): thread trap 13 with no vCPU answers HV_NO_DEVICE; the Makefile refuses a
     publishing HV PlugIn under the production version and `package` with `VARIANT`, and `tools/ci.sh` builds the
     four HV variants; the unload gate goes through the tested `hvUnloadAllowed(HvTrapsGate)`; `start()` runs once per
