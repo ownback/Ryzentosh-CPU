@@ -183,11 +183,62 @@ bool hvMsrpmBit(uint32_t msr, uint32_t *byteOffset, uint32_t *bit) {
 	return true;
 }
 
+HvMsrSwitch hvMsrNativeSwitch(uint32_t msr, bool vSpecCtrl) {
+	switch (msr) {
+	case kMsrStar:
+	case kMsrLstar:
+	case kMsrCstar:
+	case kMsrSfmask:
+	case kMsrKernelGsBase:
+	case kMsrSysenterCs:
+	case kMsrSysenterEsp:
+	case kMsrSysenterEip:
+	case kMsrFsBase:
+	case kMsrGsBase:
+		return HvMsrSwitch::Vmload;
+	case kMsrSpecCtrl:
+		return vSpecCtrl ? HvMsrSwitch::Vmcb : HvMsrSwitch::Manual;
+	case kMsrTscAux:
+	case kMsrDebugctl:
+		return HvMsrSwitch::Manual;
+	case kMsrTsc:
+		return HvMsrSwitch::TscOffset;
+	case kMsrPredCmd:
+	case kMsrFlushCmd:
+	case kMsrArchCapabilitiesNum:
+		return HvMsrSwitch::Stateless;
+	default:
+		return HvMsrSwitch::Intercept;
+	}
+}
+
+uint32_t hvMsrManualSwapList(const HvMsrState &state, bool vSpecCtrl, bool rdtscpIntercepted, uint32_t *out,
+                             uint32_t max) {
+	uint32_t n = 0;
+	for (uint32_t index = 1; index <= kHvMsrIndexMax && n < max; index++) {
+		const uint32_t msr = hvMsrNumber(index);
+		if (hvMsrNativeSwitch(msr, vSpecCtrl) != HvMsrSwitch::Manual)
+			continue;
+		const bool needed = bitOf(state.managed, index) || bitOf(state.nativeRead, index) ||
+		                    bitOf(state.nativeWrite, index) || (msr == kMsrTscAux && !rdtscpIntercepted);
+		if (needed)
+			out[n++] = msr;
+	}
+	return n;
+}
+
 HvMsrPassthrough hvMsrPassthrough(uint32_t msr, bool wantRead, bool wantWrite) {
-	if (msr == kMsrEfer)
+	switch (hvMsrNativeSwitch(msr, false)) {
+	case HvMsrSwitch::Intercept:
 		return {false, false};
-	if (msr == kMsrTsc)   // a guest TSC write always exits to user space (RE 2 item 4)
+	case HvMsrSwitch::TscOffset:   // a guest TSC write always exits to user space (RE 2 item 4)
 		return {wantRead, false};
+	case HvMsrSwitch::Vmload:
+	case HvMsrSwitch::Vmcb:
+	case HvMsrSwitch::Manual:
+	case HvMsrSwitch::Stateless:
+		break;
+	}
 	return {wantRead, wantWrite};
 }
 

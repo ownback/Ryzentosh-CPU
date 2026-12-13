@@ -81,9 +81,9 @@ TEST(hvmsr_managed_msr_takes_the_index) {
 	CHECK_EQ(idx, 1u);
 	CHECK(hvDecodeManagedMsr(kHvMsrIndexMax, &idx) == kHvSuccess);
 	CHECK_EQ(idx, kHvMsrIndexMax);
-	// Above 0x99 is HV_BAD_ARGUMENT (RE 2 item 2); so is an MSR number passed by mistake (amdhv's old model).
-	CHECK(hvDecodeManagedMsr(kHvMsrIndexMax + 1, &idx) == kHvBadArgument);
-	CHECK(hvDecodeManagedMsr(kMsrLstar, &idx) == kHvBadArgument);
+	// Above 0x99 refuses (the code isn't recorded); so does an MSR number passed by mistake (amdhv's old model).
+	CHECK(hvDecodeManagedMsr(kHvMsrIndexMax + 1, &idx) != kHvSuccess);
+	CHECK(hvDecodeManagedMsr(kMsrLstar, &idx) != kHvSuccess);
 	CHECK(hvDecodeManagedMsr(kMsrTsc, &idx) == kHvSuccess);   // 0x10 is index 16 here, not the TSC
 	CHECK_EQ(idx, 0x10u);
 }
@@ -199,6 +199,9 @@ TEST(hvmsr_re2_manage_codes) {
 	HvMsrState st = {};
 	const HvMsrAllIds ids = amdIds();
 	CHECK(hvMsrManage(st, ids, kHvMsrIndexMax + 1, true) == kHvBadArgument);
+	uint32_t idx = 0;
+	CHECK(hvDecodeManagedMsr(kHvMsrIndexMax + 1, &idx) == kHvBadArgument);   // the code RE 2 records
+	CHECK(hvDecodeManagedMsr(kMsrLstar, &idx) == kHvBadArgument);             // an MSR number passed by mistake
 	CHECK(hvMsrManage(st, ids, 0x18, true) == kHvUnsupported);   // an Intel PMU MSR: not in this CPU's msr_all_ids
 	CHECK(hvMsrManage(st, ids, 0x18, false) == kHvUnsupported);
 	CHECK(hvMsrManage(st, ids, 0x97, true) == kHvUnsupported);   // no ARCH_CAPABILITIES here
@@ -251,7 +254,8 @@ TEST(hvmsr_re2_set_access_rules) {
 		CHECK(hvMsrManage(st, ids, i, true) == kHvSuccess);
 		CHECK(hvMsrSetAccess(st, ids, access(i, 1)) == kHvSuccess);
 		CHECK(hvMsrSetAccess(st, ids, access(i, 3)) == kHvBadArgument);
-		CHECK(hvMsrNativeOf(st, i).readNative);   // unchanged by the refused call
+		CHECK(((st.nativeRead[i / 64] >> (i % 64)) & 1) != 0);   // the client's bit, unchanged by the refused call
+		CHECK(!hvMsrNativeOf(st, i).readNative);                // an Intel PMU MSR: never native on the hardware
 	}
 	CHECK(hvMsrManage(st, ids, 0x25, true) == kHvSuccess);
 	CHECK(hvMsrSetAccess(st, ids, access(0x25, 3)) == kHvSuccess);
@@ -306,4 +310,55 @@ TEST(hvmsr_re2_all_ids_amd) {
 	const HvMsrAllIds all = hvMsrAllIdsAmd({true, true, true, true});
 	CHECK(hvMsrAllIdsHas(all, 7) && hvMsrAllIdsHas(all, 0x97) && hvMsrAllIdsHas(all, 0x98) && hvMsrAllIdsHas(all, 0x99));
 	CHECK(!hvMsrAllIdsHas(all, kHvMsrIndexMax + 1));
+}
+
+// ---- Native MSRs the hardware doesn't switch (Architect, security review of hvMsrPassthrough; added in M2b) ----------
+
+TEST(hvmsr_native_switch_classes) {
+	static const uint32_t kVmload[] = {kMsrStar, kMsrLstar, kMsrCstar, kMsrSfmask, kMsrKernelGsBase, kMsrSysenterCs,
+	                                   kMsrSysenterEsp, kMsrSysenterEip, kMsrFsBase, kMsrGsBase};
+	for (uint32_t msr : kVmload)
+		CHECK(hvMsrNativeSwitch(msr, false) == HvMsrSwitch::Vmload);
+	CHECK(hvMsrNativeSwitch(kMsrTscAux, true) == HvMsrSwitch::Manual);   // VMRUN/VMLOAD don't switch TSC_AUX
+	CHECK(hvMsrNativeSwitch(kMsrDebugctl, true) == HvMsrSwitch::Manual);
+	CHECK(hvMsrNativeSwitch(kMsrSpecCtrl, false) == HvMsrSwitch::Manual);
+	CHECK(hvMsrNativeSwitch(kMsrSpecCtrl, true) == HvMsrSwitch::Vmcb);
+	CHECK(hvMsrNativeSwitch(kMsrTsc, false) == HvMsrSwitch::TscOffset);
+	CHECK(hvMsrNativeSwitch(kMsrPredCmd, false) == HvMsrSwitch::Stateless);
+	CHECK(hvMsrNativeSwitch(kMsrFlushCmd, false) == HvMsrSwitch::Stateless);
+	CHECK(hvMsrNativeSwitch(kMsrArchCapabilitiesNum, false) == HvMsrSwitch::Stateless);
+	CHECK(hvMsrNativeSwitch(kMsrEfer, true) == HvMsrSwitch::Intercept);
+	// Every index of the table has a class; the Intel-only ranges 8..0x8F (but SPEC_CTRL, 7) are Intercept.
+	bool intelIntercepted = true;
+	for (uint32_t i = 8; i <= 0x8F; i++)
+		intelIntercepted = intelIntercepted && hvMsrNativeSwitch(hvMsrNumber(i), true) == HvMsrSwitch::Intercept;
+	CHECK(intelIntercepted);
+	// Index 6 (TSC_AUX) stays native-capable, as on Apple: its MSRPM bits clear when asked.
+	const HvMsrPassthrough aux = hvMsrPassthrough(kMsrTscAux, true, true);
+	CHECK(aux.readNative && aux.writeNative);
+	const HvMsrPassthrough pmu = hvMsrPassthrough(0x186, true, true);
+	CHECK(!pmu.readNative && !pmu.writeNative);
+}
+
+TEST(hvmsr_manual_swap_list) {
+	const HvMsrAllIds ids = amdIds();
+	HvMsrState st = {};
+	uint32_t out[8] = {};
+	// Nothing managed or native, RDTSCP intercepted: nothing to swap; RDTSCP not intercepted: TSC_AUX.
+	CHECK_EQ(hvMsrManualSwapList(st, false, true, out, 8), 0u);
+	CHECK_EQ(hvMsrManualSwapList(st, false, false, out, 8), 1u);
+	CHECK_EQ(out[0], kMsrTscAux);
+	// TSC_AUX made native (trap 3 then 10 on index 6): swapped whatever RDTSCP's intercept.
+	CHECK(hvMsrManage(st, ids, 6, true) == kHvSuccess);
+	CHECK(hvMsrSetAccess(st, ids, access(6, 3)) == kHvSuccess);
+	CHECK_EQ(hvMsrManualSwapList(st, false, true, out, 8), 1u);
+	CHECK_EQ(out[0], kMsrTscAux);
+	// SPEC_CTRL managed: by hand without V_SPEC_CTRL, by the VMCB with it.
+	CHECK(hvMsrManage(st, ids, 7, true) == kHvSuccess);
+	CHECK_EQ(hvMsrManualSwapList(st, false, true, out, 8), 2u);
+	CHECK_EQ(hvMsrManualSwapList(st, true, true, out, 8), 1u);
+	// DEBUGCTL read-native (0x96 needs no managed step).
+	CHECK(hvMsrSetAccess(st, ids, access(0x96, 1)) == kHvSuccess);
+	CHECK_EQ(hvMsrManualSwapList(st, true, true, out, 8), 2u);
+	CHECK_EQ(hvMsrManualSwapList(st, true, true, out, 1), 1u);   // never more than max
 }

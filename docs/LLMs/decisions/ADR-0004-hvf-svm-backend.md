@@ -1165,6 +1165,23 @@ task.
   - It is switched in on every entry and back on every exit.
   - The §4.9 validity rules apply on top.
 
+**Native MSRs the hardware doesn't switch (M2b; Architect, security review of `hvMsrPassthrough`).** A guest may make
+indices 1–6 and 0x91–0x99 native, and 1–0x8F once managed (RE 2 item 1). VMRUN/#VMEXIT switch only the VMCB save
+area and VMLOAD/VMSAVE only the segment/SYSCALL/SYSENTER set, so every native MSR has one of these outcomes
+(`hvMsrNativeSwitch`, `hvMsrManualSwapList`, host-tested in `test_hvmsr.cpp`):
+
+| MSR (index) | Outcome |
+|---|---|
+| STAR, LSTAR, CSTAR, SFMASK (1–4), KERNEL_GS_BASE (5), SYSENTER_CS/ESP/EIP (0x91–0x93), FS/GS base (0x94–0x95) | VMLOAD/VMSAVE switch them: native as asked |
+| TSC_AUX 0xC0000103 (6) | **manual swap**: native-capable as on Apple; the run loop saves the host value, loads the guest's before VMRUN and restores the host's right after #VMEXIT, interrupts still off, before any host code that could run RDTSCP. Also swapped whenever RDTSCP isn't intercepted, since RDTSCP reads it regardless of the MSRPM |
+| SPEC_CTRL 0x48 (7, managed) | VMCB SPEC_CTRL field when the CPU has V_SPEC_CTRL (Fn8000_000A EDX[20]), else a manual swap |
+| Intel PMU/LBR/uncore 8–0x8F (but 7) | not in AMD's `msr_all_ids` (traps 3/4/10 answer HV_UNSUPPORTED); never native even if offered |
+| TSC 0x10 (0x90) | reads native through TSC_OFFSET; writes always intercepted, exit to user space (RE 2 item 4) |
+| DEBUGCTL 0x1D9 (0x96) | WRITE never native (trap 10 refuses it); a native read needs the guest's value: manual swap |
+| ARCH_CAPABILITIES 0x10A (0x97) | offered only when CPUID.7.0:EDX[29]; read-only: a native read gives the hardware value, a write #GPs |
+| PRED_CMD 0x49 (0x98), FLUSH_CMD 0x10B (0x99) | write-only commands without state: native-safe; offered only when the CPU has them |
+| EFER and every MSR outside the table | always intercepted |
+
 ### 4.11 Commpage, sysctls
 
 - The clock commpage (+0x00 tsc_base, +0x08 tsc_clock_last, +0x10 generation ≥ 1) with AppleHV's update rules
