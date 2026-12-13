@@ -625,16 +625,21 @@ file is copied:
 
 ### 4.2 Lifecycle
 
-`probe()` returns NULL (AppleHV takes the slot, §3.1) unless, on the CPU it runs on, all of these hold:
-- vendor AMD and family 19h (the only family tested; others are declined like v0.1 does);
-- CPUID Fn8000_0001 ECX.SVM, and VM_CR (C001_0114) SVMDIS = 0;
+`probe()` returns NULL (AppleHV takes the slot, §3.1) unless, on the CPU it runs on, all of these hold. Every gate is
+hard and fails closed (ruling 2 on M1a); they are checked in this order and the first that fails names the reason
+(`hvProbeReasonString`, `src/model/HvProbe.h`):
+- vendor AMD and family 19h (the only family tested; others are declined like v0.1 does): `not-amd`, `family`;
+- CPUID Fn8000_0000 EAX ≥ 8000_000A, so the SVM leaves exist: `ext-leaves`;
+- CPUID Fn8000_0001 ECX.SVM: `no-svm`;
+- VM_CR (C001_0114) was read (`vm-cr-unreadable` otherwise), and SVMDIS = 0 (`svm-disabled`; `svm-disabled-locked`
+  when LOCK is also set: LOCK only names the reason);
 - every SVM feature the design uses, from Fn8000_000A:
   - EDX NP (bit 0);
   - LbrVirt (1; guest DEBUGCTL lives in the VMCB only with LBR virtualization on, §4.10);
   - NRIPS (3);
-  - VmcbClean (5, if the implementation uses clean bits);
+  - VmcbClean (5);
   - FlushByAsid (6), DecodeAssists (7), V_SPEC_CTRL (20) and VNMI (25);
-  - EBX ≥ 64 ASIDs.
+  - EBX ≥ 64 ASIDs (`few-asids`).
 
 Neither VERW_CLEAR (Fn8000_0021 EAX[5]) nor the microcode patch level is a gate. They only decide whether mitigation
 A is offered (§4.13). Family 19h includes Zen 3, which has no VNMI; this list declines it.
@@ -1184,7 +1189,8 @@ also carries, is checked by nothing on x86.
 
 ### 4.13 Mitigations
 
-AppleHV's per-VM mitigation word (A0b B7; boot-arg `hv_migs`, default 0x3f with 0x08 cleared) is exposed to clients
+AppleHV's per-VM mitigation word (A0b B7; boot-arg `hv_migs`, default 0x3f with 0x08 cleared; the bench baseline
+disagrees, open item O26) is exposed to clients
 only as the opaque `HV_VM_MITIGATION_A..E_ENABLE` flags (A0c Q4: bits 1–4 and 6, i.e. internal 0x01, 0x02, 0x04, 0x08,
 0x20). The backend keeps Apple's bit layout and gives each bit the AMD mechanism with the same purpose; the supported
 mask is computed from CPUID at start, as AppleHV computes it from Intel's bits:
@@ -1525,7 +1531,8 @@ whose `start()` follows the root mount runs as D, and T1 counts such boots (§3.
 | O19 | **The memory cap's value.** The cap stands. D5 is open until M2 (ruling 7): charging the task's user-wire accounting fails §4.7 (`munlock`). M2 decides between checking each pin against xnu's global wire limit without charging the task, and a documented fixed cap | Architect at M2 ([PR handoff, D5](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676061178); [rulings](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676485738)), before M2's memory code |
 | O23 | **Docker Desktop's own pre-checks before VZ.** Read amdhv `docs/DOCKER_DESKTOP.md` and AMDVirt `docs/TESTING.md` first | research, then T6 |
 | O24 | **The OpenCore Boot KC link proof** (`make kclink`). **kpi.private: answered at M1b** on the bench (25G241): the HV PlugIn links in the full pass and alone, every import resolved and every `hv_*` import nonzero (§12 "M1b"). Still open: the sandbox library (no import until M2's policy), and whether OpenCore resolves kernel externals that are in no KPI set, such as `_hv_support_available` (in none of the 9 sets, O11) | `make kclink` at M2 for the sandbox library; a probe symbol for the rest |
-| O25 | **The exact error for a `hv_vm_map` over an already-mapped gpa** (M: HV_ERROR) and the thread-trap answer for a NULL thread target (A0 records only task-trap answers) | RE, before M2's trap code |
+| O25 | **The exact error for a `hv_vm_map` over an already-mapped gpa** (M: HV_ERROR) and the thread-trap answer for a NULL thread target (A0 records only task-trap answers; thread trap 13 follows O13: HV_NO_DEVICE) | RE, before M2's trap code |
+| O26 | **The default mitigation word.** §4.13 gives AppleHV's default as 0x3f with 0x08 cleared (A0b B7). The [M1 baseline](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676952187) on the bench (25G241, AppleHV loaded) reads `kern.hv.vmx_mitigations` 1 and `kern.hv.vmx_supported_mitigations` 33 (0x21: A and E). Whether the default word is masked by the supported word before it is published, and so what RyzentoshCPUHV publishes on the bench, is open | RE of AppleHV `init_mitigations`, before M2's `kern.hv.vmx_*` leaves |
 
 Revision 5's table, kept as the record:
 
@@ -1877,7 +1884,8 @@ Lead; the delta re-check of the #17 edits by claude-fable-5-2/high (reviewer).
   1. The unwind stops at the task table (§4.2).
   2. SVMDIS is the gate, LOCK only names the reason; VmcbClean, leaf 8000_000A and a readable VM_CR are gates.
   3. NULL targets: task traps 1, 4 and 12 answer HV_NO_DEVICE (A0). The O25 rows refuse with a provisional code
-     until the RE answers O25: the other task traps (except 0) HV_NO_DEVICE, every thread trap HV_ERROR.
+     until the RE answers O25: the other task traps (except 0) HV_NO_DEVICE, every thread trap HV_ERROR. Amended at
+     M2a (reviewer F1): thread trap 13 answers HV_NO_DEVICE, as the O13 addendum records for a non-APIC vCPU.
   4. The kmod stop routine is a runtime gate (`RCPU_UNLOAD_GATE`, §4.2); `terminate()`/`requestTerminate()` refuse
      once the task table is registered. `RCPU_REFUSE_UNLOAD` is unchanged for the main kext and PM.
   5. `start()` ends at "registered, publish scheduled"; the publish runs from a thread call (§3.2, condition 1).
@@ -1909,3 +1917,16 @@ Lead; the delta re-check of the #17 edits by claude-fable-5-2/high (reviewer).
 
 Models: the A1 plan by the Architect (claude-opus-5-5/xhigh); this revision's text by the Developer
 (claude-opus-5-5/high). Not yet reviewed.
+
+**M2a (2026-12-13): the M1 review's non-blocking findings F1–F7.**
+- F1: thread trap 13 with no vCPU answers HV_NO_DEVICE (O13), pinned in `test_hvtraps.cpp`.
+- F2: `vm_create`'s client policy (§4.12) is M2 work: it needs `proc_sdk` and the sandbox library, which isn't
+  declared or kclink-proven yet (O24). M2a writes its failing host tests; until M2b, task trap 0 answers HV_ERROR to
+  every caller, as AppleHV does on this CPU.
+- F3: a publishing HV PlugIn can't be built under the production version (INTERFACES.md "Build variants").
+- F4: the unload gate is an `HvTrapsGate` asked through the host-tested `hvUnloadAllowed` (§4.2).
+- F5: TESTPLAN notes that the B1 sysctl rows need the main kext.
+- F6: §4.2's gate list follows `HvProbe.h` (ext-leaves, vm-cr-unreadable; VmcbClean unconditional); O26 records the
+  mitigation default against the bench baseline.
+- F7: `start()` runs once per boot (`hvStartOnce`): after a failure `probe()` declines, nothing is retried and the
+  fault line is logged once.

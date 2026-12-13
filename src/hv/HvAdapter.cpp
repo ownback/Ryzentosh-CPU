@@ -140,8 +140,11 @@ os_log_t gHvLog;
 // still empty (a no-go, until AppleHV's personality loads from the System KC) IOKit may probe this personality again.
 bool gProbeLogged;
 
-// The unload gate (ruling 4): set before hv_set_traps(TASK) is called, cleared only if that call failed.
-bool gTrapsRegistered;
+// The unload gate (ruling 4; reviewer F4): an HvTrapsGate, Registering from just before hv_set_traps(TASK) is called,
+// then hvTrapsGateAfter(the call's result). Every unload question goes through hvUnloadAllowed(HvTrapsGate).
+uint8_t gTrapsGate;
+// start() runs once per boot (reviewer F7): an HvStartLatch, through hvStartOnce and hvStartLatchAllowsProbe.
+uint8_t gStartLatch;
 // The thread table failed after the task table: every task trap answers HV_ERROR (§4.2).
 bool gTaskTrapsDisabled;
 
@@ -417,11 +420,10 @@ bool hookSetTaskTraps(void *) {
 	if (hvCheckTrapTable(kTaskTraps, kHvTrapCount, nullptr) != HvTrapTableCheck::Ok ||
 	    hvCheckTrapTable(kThreadTraps, kHvTrapCount, nullptr) != HvTrapTableCheck::Ok)
 		return false;
-	__atomic_store_n(&gTrapsRegistered, true, __ATOMIC_SEQ_CST);
-	if (hv_set_traps(kRcpuHvTaskTrap, kTaskTraps, kHvTrapCount) == KERN_SUCCESS)
-		return true;
-	__atomic_store_n(&gTrapsRegistered, false, __ATOMIC_SEQ_CST);
-	return false;
+	__atomic_store_n(&gTrapsGate, static_cast<uint8_t>(HvTrapsGate::Registering), __ATOMIC_SEQ_CST);
+	const bool ok = hv_set_traps(kRcpuHvTaskTrap, kTaskTraps, kHvTrapCount) == KERN_SUCCESS;
+	__atomic_store_n(&gTrapsGate, static_cast<uint8_t>(hvTrapsGateAfter(ok)), __ATOMIC_SEQ_CST);
+	return ok;
 }
 
 bool hookSetThreadTraps(void *) { return hv_set_traps(kRcpuHvThreadTrap, kThreadTraps, kHvTrapCount) == KERN_SUCCESS; }
@@ -549,6 +551,8 @@ HvCpuInfo readCpuInfo() {
 	return c;
 }
 
+bool probeAllowed() { return hvStartLatchAllowsProbe(&gStartLatch); }
+
 HvProbeReason probeHv() {
 	initHvLog();
 	const HvCpuInfo c = readCpuInfo();
@@ -570,14 +574,18 @@ bool startHv(IOService *service) {
 	HvCtx c = {service};
 	HvStartPlatform p;
 	makeStartPlatform(p, &c);
-	const HvStartResult r = hvStart(p);
+	const HvStartResult r = hvStartOnce(&gStartLatch, p);
+	if (r.skipped)
+		return false;   // an earlier start() this boot ran (and logged); nothing runs again
 	if (r.started && r.failed == HvStartStep::None)
 		RCPU_HV_LOG("started (%s build): callbacks, commpage, kern.hv.clock and both trap tables registered",
 		            kBuildName);
 	return r.started;
 }
 
-bool trapsRegistered() { return __atomic_load_n(&gTrapsRegistered, __ATOMIC_SEQ_CST); }
+bool trapsRegistered() {
+	return !hvUnloadAllowed(static_cast<HvTrapsGate>(__atomic_load_n(&gTrapsGate, __ATOMIC_SEQ_CST)));
+}
 
 } // namespace RcpuHv
 

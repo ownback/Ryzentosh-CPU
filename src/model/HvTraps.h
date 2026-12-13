@@ -12,7 +12,8 @@
 //  - Task trap 0 (vm_create) runs with a NULL target: there is no VM yet. Its policy and its one-VM-per-task rule
 //    are vm_create's own (§4.12), not this check.
 //  - A NULL target answers HV_NO_DEVICE in the rows A0 records: task traps 1 (vm_destroy), 4 (vm_map, step a of
-//    §4.3) and 12 (vcpu_create). The other rows' answer, and every thread trap's, isn't recorded (ADR-0004 O25).
+//    §4.3) and 12 (vcpu_create), and thread trap 13 (vcpu_request: HV_NO_DEVICE before any copyin when the target
+//    isn't an APIC vCPU, RE addendum O13). The other rows' answer isn't recorded (ADR-0004 O25).
 //  - If the thread table fails after the task table succeeded, the task table stays registered and every task trap
 //    returns HV_ERROR from then on (§4.2).
 //  - Error codes (§4.3): HV_ERROR 0xfae94001, HV_BUSY 02, HV_BAD_ARGUMENT 03, HV_NO_RESOURCES 05, HV_NO_DEVICE 06,

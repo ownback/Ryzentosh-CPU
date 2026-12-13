@@ -56,8 +56,8 @@ after an idle returns the pre-idle value.
 - **Traps** (`machdep` syscalls 0x3000000 | 0 and | 1): 14 task and 14 thread traps are registered (`hv_set_traps`),
   with the callbacks (`hv_set_callbacks`). At M1 they are stubs:
   - task trap 0 (`hv_vm_create`) answers HV_ERROR (0xfae94001), as AppleHV does on this CPU today;
-  - with no VM, task traps 1, 4 and 12 answer HV_NO_DEVICE (A0); the other task traps HV_NO_DEVICE and every thread
-    trap HV_ERROR (provisional, ADR-0004 O25);
+  - with no VM, task traps 1, 4 and 12 answer HV_NO_DEVICE (A0), and with no vCPU thread trap 13 does (O13); the
+    other task traps HV_NO_DEVICE and every other thread trap HV_ERROR (provisional, ADR-0004 O25);
   - if the thread table failed to register, every task trap answers HV_ERROR.
 - **`kern.hv_support`**: the production build leaves it 0. Only the `hv-publish` build (and the T16 builds, which
   refuse on purpose) run the ADR-0004 §3.2 publish, from a thread call entered at the end of `start()`.
@@ -132,6 +132,9 @@ No variant is selected by a boot-arg. `make <name>` (or `make VARIANT=<name> …
   refuses with `bounds`.
 - `make hv-t16c-guard` → `build/hv-t16c-guard/…` (`RCPU_HV_T16=3`): the thread call is entered 30 s after
   `start()`, after the root mount; refuses with `root-mounted`.
+- Guards (reviewer F3 on M1): only `VARIANT` sets `HV_DEFS` (set any other way, from the command line or the
+  environment, the Makefile stops); `make kext` fails if the HV binary imports `_hv_get_support` without a variant
+  suffix; `make package` refuses any `VARIANT`. `tools/ci.sh` builds all four on the macOS runner.
 
 **PM PlugIn (B1).**
 

@@ -107,4 +107,27 @@ HvPublishResult hvDeferredPublish(const HvStartPlatform &platform, const HvPubli
 
 bool hvUnloadAllowed(const HvStartResult &result) { return !result.trapsRegistered; }
 
+bool hvUnloadAllowed(HvTrapsGate gate) { return gate == HvTrapsGate::Open; }
+
+HvTrapsGate hvTrapsGateAfter(bool registered) { return registered ? HvTrapsGate::Registered : HvTrapsGate::Open; }
+
+bool hvStartLatchAllowsProbe(const uint8_t *latch) {
+	return __atomic_load_n(latch, __ATOMIC_ACQUIRE) == static_cast<uint8_t>(HvStartLatch::Fresh);
+}
+
+HvStartResult hvStartOnce(uint8_t *latch, const HvStartPlatform &platform) {
+	uint8_t expected = static_cast<uint8_t>(HvStartLatch::Fresh);
+	if (!__atomic_compare_exchange_n(latch, &expected, static_cast<uint8_t>(HvStartLatch::Running), false,
+	                                 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+		HvStartResult r = {};
+		r.failed = HvStartStep::None;
+		r.skipped = true;
+		return r;
+	}
+	const HvStartResult r = hvStart(platform);
+	__atomic_store_n(latch, static_cast<uint8_t>(r.started ? HvStartLatch::Started : HvStartLatch::Failed),
+	                 __ATOMIC_RELEASE);
+	return r;
+}
+
 } // namespace RyzentoshCPUModel

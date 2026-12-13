@@ -16,13 +16,18 @@ namespace RcpuHv {
 // CPUID and VM_CR on the current CPU (§4.2; VM_CR is read only when CPUID reports SVM).
 RyzentoshCPUModel::HvCpuInfo readCpuInfo();
 
+// probe(): false once start() ran this boot (reviewer F7): probe() then declines without a log line.
+bool probeAllowed();
+
 // probe(): the gates; returns the reason. The first call per boot logs one line (a fault on a no-go), later ones none.
 RyzentoshCPUModel::HvProbeReason probeHv();
 
-// start(): hvStart over the kernel. True when start() must return true.
+// start(): hvStartOnce over the kernel. True when start() must return true; false, with nothing run, after an earlier
+// start() this boot.
 bool startHv(IOService *service);
 
-// The task table was (or is being) registered: terminate, requestTerminate and the kmod stop must refuse.
+// The task table was (or is being) registered: terminate, requestTerminate and the kmod stop must refuse
+// (hvUnloadAllowed over the HvTrapsGate).
 bool trapsRegistered();
 
 } // namespace RcpuHv

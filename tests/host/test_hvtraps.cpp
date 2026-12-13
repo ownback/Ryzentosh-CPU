@@ -2,8 +2,8 @@
 // Copyright (c) 2026 ownback and the Ryzentosh contributors.
 //
 // ADR-0004 §4.2, §4.3 and criterion 4: the trap tables' shape (14 task and 14 thread entries, none NULL) and the
-// check every trap makes on its target. Only the NULL-target answers A0 records are pinned (task traps 1, 4, 12:
-// HV_NO_DEVICE); the others must refuse without pinning a code (ADR-0004 O25).
+// check every trap makes on its target. Only the NULL-target answers the RE records are pinned (task traps 1, 4, 12,
+// A0; thread trap 13, RE addendum O13: HV_NO_DEVICE); the others must refuse without pinning a code (ADR-0004 O25).
 
 #include "check.h"
 #include "../../src/model/HvTraps.h"
@@ -70,6 +70,10 @@ TEST(hvtraps_null_target_recorded_answers) {
 		CHECK(!v.proceed);
 		CHECK(v.result == kHvNoDevice);
 	}
+	// Thread trap 13 (vcpu_request) answers HV_NO_DEVICE before any copyin on a non-APIC vCPU (O13), so with none.
+	const HvTrapVerdict t = hvCheckTrap(HvTrapKind::Thread, 13, nullptr, false);
+	CHECK(!t.proceed);
+	CHECK(t.result == kHvNoDevice);
 }
 
 TEST(hvtraps_null_target_never_proceeds) {

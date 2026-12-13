@@ -11,7 +11,10 @@
 OSDefineMetaClassAndStructors(RyzentoshCPUHV, IOService)
 
 // A no-go returns NULL: IOKit then starts the next candidate in the category, AppleHV, as today (§3.1, T13).
+// After a start() this boot (reviewer F7) probe declines at once: a failed start isn't retried and logs once.
 IOService *RyzentoshCPUHV::probe(IOService *provider, SInt32 *score) {
+	if (!RcpuHv::probeAllowed())
+		return nullptr;
 	if (RcpuHv::probeHv() != RyzentoshCPUModel::HvProbeReason::None)
 		return nullptr;
 	return IOService::probe(provider, score);
@@ -21,7 +24,8 @@ bool RyzentoshCPUHV::start(IOService *provider) {
 	if (!IOService::start(provider))
 		return false;
 	if (!RcpuHv::startHv(this)) {
-		// A step before the task table failed and was undone: AppleHV can take the category.
+		// A step before the task table failed and was undone (or an earlier start() this boot already ran):
+		// AppleHV can take the category.
 		IOService::stop(provider);
 		return false;
 	}

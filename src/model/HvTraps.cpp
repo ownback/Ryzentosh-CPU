@@ -3,10 +3,10 @@
 //
 // The trap-table shape and the per-trap target check (ADR-0004 §4.2, §4.3; the facts are in HvTraps.h).
 //
-// NULL-target answers: only task traps 1, 4 and 12 are pinned (A0 Q1: HV_NO_DEVICE). The others are ADR-0004 O25,
-// open until the RE answers it; each refuses here without a pinned code:
+// NULL-target answers: task traps 1, 4 and 12 (A0 Q1) and thread trap 13 (RE addendum O13) are pinned:
+// HV_NO_DEVICE. The others are ADR-0004 O25, open until the RE answers it; each refuses here without a pinned code:
 //  - every other task trap but 0 answers HV_NO_DEVICE, A0's answer for "no VM" wherever it is recorded;
-//  - a thread trap without a vCPU on its thread answers HV_ERROR.
+//  - every other thread trap without a vCPU on its thread answers HV_ERROR.
 
 #include "HvTraps.h"
 
@@ -42,7 +42,7 @@ HvTrapVerdict hvCheckTrap(HvTrapKind kind, uint32_t index, const void *target, b
 		return {true, kHvSuccess};
 	}
 	if (target == nullptr)
-		return {false, kHvError};
+		return {false, index == 13 ? kHvNoDevice : kHvError};   // 13: vcpu_request (O13)
 	return {true, kHvSuccess};
 }
 

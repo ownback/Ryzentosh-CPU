@@ -272,6 +272,72 @@ TEST(hvstart_unload_allowed_only_before_the_tables) {
 	CHECK(!hvUnloadAllowed(ok));
 }
 
+// F4: the gate the adapter holds. Refused from the moment hv_set_traps(TASK) is called, before it returns.
+TEST(hvstart_unload_gate_states) {
+	HvTrapsGate gate = HvTrapsGate::Open;   // probe declined, or start() not yet at the tables
+	CHECK(hvUnloadAllowed(gate));
+	gate = HvTrapsGate::Registering;        // inside hv_set_traps(TASK): a trap may already run
+	CHECK(!hvUnloadAllowed(gate));
+	CHECK(hvTrapsGateAfter(true) == HvTrapsGate::Registered);
+	CHECK(!hvUnloadAllowed(hvTrapsGateAfter(true)));
+	CHECK(hvTrapsGateAfter(false) == HvTrapsGate::Open);   // the call failed: start() unwinds, unload allowed
+	CHECK(hvUnloadAllowed(hvTrapsGateAfter(false)));
+	// The same answer as the result-based gate.
+	reset(g);
+	const HvStartResult ok = start();
+	CHECK(hvUnloadAllowed(hvTrapsGateAfter(ok.trapsRegistered)) == hvUnloadAllowed(ok));
+	reset(g);
+	g.fail[SetTaskTraps] = true;
+	const HvStartResult bad = start();
+	CHECK(hvUnloadAllowed(hvTrapsGateAfter(bad.trapsRegistered)) == hvUnloadAllowed(bad));
+}
+
+// F7: a start that failed before the tables runs once per boot. A second probe declines and a second start calls no
+// hook: one fault line, one set of callbacks, commpage and sysctls, however often IOResources re-registers.
+TEST(hvstart_once_per_boot_after_failure) {
+	static const Call kFailAt[] = {AllocRegistries, SetCallbacks, AllocCommpage, RegisterSysctls, SetProperties,
+	                               SetTaskTraps};
+	for (Call at : kFailAt) {
+		reset(g);
+		g.fail[at] = true;
+		uint8_t latch = 0;
+		CHECK(hvStartLatchAllowsProbe(&latch));
+		const HvStartResult first = hvStartOnce(&latch, startPlatform(g));
+		CHECK(!first.started);
+		CHECK(!first.skipped);
+		CHECK_EQ(faultCount(g), 1);
+		const int seqAfterFirst = g.seqLen;
+		CHECK(!hvStartLatchAllowsProbe(&latch));
+		for (int again = 0; again < 3; again++) {
+			const HvStartResult r = hvStartOnce(&latch, startPlatform(g));
+			CHECK(!r.started);
+			CHECK(r.skipped);
+			CHECK(!r.trapsRegistered);
+		}
+		CHECK_EQ(g.seqLen, seqAfterFirst);   // no hook called again
+		CHECK_EQ(faultCount(g), 1);
+		CHECK_EQ(g.calls[AllocRegistries], 1);
+		CHECK(g.calls[SetCallbacks] <= 1);
+		CHECK(g.calls[AllocCommpage] <= 1);
+		CHECK(g.calls[RegisterSysctls] <= 1);
+	}
+}
+
+TEST(hvstart_once_per_boot_after_success) {
+	reset(g);
+	uint8_t latch = 0;
+	const HvStartResult first = hvStartOnce(&latch, startPlatform(g));
+	CHECK(first.started);
+	CHECK(!first.skipped);
+	CHECK(!hvStartLatchAllowsProbe(&latch));   // the category is taken; a second instance never starts
+	const int seqAfterFirst = g.seqLen;
+	const HvStartResult again = hvStartOnce(&latch, startPlatform(g));
+	CHECK(!again.started);
+	CHECK(again.skipped);
+	CHECK_EQ(g.seqLen, seqAfterFirst);
+	CHECK_EQ(g.calls[SetTaskTraps], 1);
+}
+
 TEST(hvstart_step_strings) {
 	static const char *const kNames[kHvStartStepCount] = {
 		"none", "registries", "callbacks", "commpage", "sysctls", "properties", "task-traps", "thread-traps",

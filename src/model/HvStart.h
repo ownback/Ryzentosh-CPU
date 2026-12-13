@@ -23,7 +23,14 @@
 //  - The deferred publish refuses (§3.2.2; T16 shape, bounds, root mounted) or its read-back fails: kern.hv_support
 //    is 0, HVSupportPublished = false with the reason (publishResult); both tables stay registered.
 // Once hv_set_traps(TASK) has succeeded, nothing is ever released: terminate()/requestTerminate() return false and the
-// kmod stop routine returns KERN_FAILURE (hvUnloadAllowed() is false; Architect ruling 4: a runtime gate).
+// kmod stop routine returns KERN_FAILURE (hvUnloadAllowed() is false; Architect ruling 4: a runtime gate). The adapter
+// keeps the gate as an HvTrapsGate, Registering from just before hv_set_traps(TASK) is called (a trap may run before
+// the call returns), and asks hvUnloadAllowed(HvTrapsGate) (reviewer F4 on M1).
+//
+// Once per boot (reviewer F7 on M1): every publishResource re-registers IOResources, so IOKit may probe and start this
+// personality again while the category is empty. hvStartOnce runs hvStart at most once per boot: after a failure
+// before the tables, later starts call no hook (no second fault line, no second set of callbacks, commpage or
+// sysctls) and hvStartLatchAllowsProbe makes probe() decline, so AppleHV keeps the category.
 
 #pragma once
 
@@ -62,6 +69,7 @@ struct HvStartPlatform {
 
 struct HvStartResult {
 	bool started;             // start()'s return value
+	bool skipped;             // hvStartOnce: an earlier start this boot already ran; no hook was called
 	HvStartStep failed;       // the step that failed, None if every step succeeded
 	bool trapsRegistered;     // hv_set_traps(TASK) succeeded: never released
 	bool taskTrapsDisabled;   // the thread table failed after the task table
@@ -76,5 +84,20 @@ HvPublishResult hvDeferredPublish(const HvStartPlatform &platform, const HvPubli
 
 // terminate(), requestTerminate() and the kmod stop routine: allowed only while no trap table is registered.
 bool hvUnloadAllowed(const HvStartResult &result);
+
+// The unload gate as the adapter holds it (F4). Open until hv_set_traps(TASK) is called; Registering during the call;
+// Registered once it succeeded, back to Open if it failed.
+enum class HvTrapsGate : uint8_t { Open, Registering, Registered };
+bool hvUnloadAllowed(HvTrapsGate gate);
+// The gate after hv_set_traps(TASK) returned.
+HvTrapsGate hvTrapsGateAfter(bool registered);
+
+// The once-per-boot start latch (F7), zero-initialized: Fresh. The adapter keeps one per boot (a global).
+enum class HvStartLatch : uint8_t { Fresh, Running, Started, Failed };
+// probe(): false once a start this boot failed (or is running, or succeeded: the category is taken either way).
+bool hvStartLatchAllowsProbe(const uint8_t *latch);
+// start(): claims the latch (Fresh -> Running) and runs hvStart, then records Started or Failed. If the latch wasn't
+// Fresh, returns {started = false, skipped = true} without calling any hook.
+HvStartResult hvStartOnce(uint8_t *latch, const HvStartPlatform &platform);
 
 } // namespace RyzentoshCPUModel

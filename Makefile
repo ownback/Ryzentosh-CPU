@@ -63,6 +63,16 @@ endif
 ifeq ($(VARIANT),c0)
 AUDIT_FLAGS := --c0
 endif
+# A release is never a test build: `package` refuses any VARIANT (the zip carries no variant suffix).
+ifneq ($(filter package,$(MAKECMDGOALS)),)
+$(error package builds the release; VARIANT=$(VARIANT) is a test build)
+endif
+else
+# Only VARIANT sets HV_DEFS, from the command line or the environment alike: a publishing HV PlugIn always carries
+# its variant's suffix, never the production name and version (the kext recipe checks the binary as well).
+ifneq ($(strip $(HV_DEFS)),)
+$(error HV_DEFS is set only by VARIANT=<one of: $(HV_VARIANTS)>)
+endif
 endif
 
 MODEL_SRCS := $(wildcard src/model/*.cpp)
@@ -212,6 +222,9 @@ $(KEXT): $(KOBJS) $(POBJS) $(MOBJS) $(HOBJS) src/kext/Info.plist src/mceblock/In
 	@! nm -u $(HVPLUGIN)/Contents/MacOS/RyzentoshCPUHV | grep -iE 'vsmc|virtualsmc|lilu' || { echo "kext: the HV PlugIn imports VirtualSMC/Lilu"; exit 1; }
 	@# The HV PlugIn never releases a trap table it registered (ADR-0004 §4.2).
 	@! nm -u $(HVPLUGIN)/Contents/MacOS/RyzentoshCPUHV | grep -E '_hv_release_traps$$' || { echo "kext: the HV PlugIn imports hv_release_traps"; exit 1; }
+	@# Only a test build publishes kern.hv_support (§3.2), and it carries its variant's suffix: an HV binary that
+	@# imports hv_get_support under the production version fails the build.
+	@[ -n "$(HV_SUFFIX)" ] || ! nm -u $(HVPLUGIN)/Contents/MacOS/RyzentoshCPUHV | grep -E '_hv_get_support$$' || { echo "kext: a publishing HV PlugIn without a variant suffix"; exit 1; }
 	@# kmod_info names: each binary carries its own bundle id, never the unexpanded macro name.
 	@strings -a $@/Contents/MacOS/RyzentoshCPU | grep -qx 'com.ryzentosh.cpu' || { echo "kext: kmod name of RyzentoshCPU"; exit 1; }
 	@strings -a $(PLUGIN)/Contents/MacOS/RyzentoshCPUMCEBlock | grep -qx 'com.ryzentosh.cpu.mceblock' || { echo "kext: kmod name of the PlugIn"; exit 1; }
@@ -313,6 +326,7 @@ PKG_TIME := $(shell TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%
 # Release zip: the kext plus licences (ours, and the BSD-3-Clause texts of the vendored SDK headers compiled into it);
 # sha256 next to it.
 package: $(KEXT)
+	@[ -z "$(VARIANT)" ] || { echo "package: VARIANT=$(VARIANT) is a test build"; exit 1; }
 	@rm -rf $(BUILD)/pkg && mkdir -p $(BUILD)/pkg/third_party
 	cp -R $(KEXT) $(BUILD)/pkg/
 	cp LICENSE NOTICE.md PROVENANCE.md $(BUILD)/pkg/
