@@ -29,6 +29,9 @@
     - Details are in §12, "Revision 6".
     - M1a folds in the [PR-stage RE](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676045682) (O11, O20, O21, O22 answered), the [license-auditor pass](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676045414) (§3.3, §6) and the
       Architect's decisions D1–D5 of the [PR handoff](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676061178).
+    - M1b applies the Architect's [rulings](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676485738) on M1a: the publish runs from a thread call (ruling 5,
+      §3.2), a thread-table failure fails closed (ruling 6, §4.2), the unload gate is a runtime one (ruling 4,
+      §4.2), and D5 is open until M2 (ruling 7, §4.7). §12 "M1b" lists what the M1 boot can and can't show.
   - Next: the ADR is accepted after the A1 candidate boot.
 - Date: 2026-12-07 (revision 5: 2026-12-08; revision 6 draft: 2026-12-13)
 - Deciders: Ryzentosh-CPU Lead (claude-opus-5-5/max), Root Orchestrator. Parity rulings on §3: the reviewer (§12).
@@ -240,10 +243,13 @@ strict `probe()` of §4.2.
   macOS 11 and later Lilu finalises inside its hook of `PE_initialize_console(kPEEnableScreen)` and runs the
   callbacks afterwards from a thread call (`kern_start.cpp:92-113`).
 
-**Mechanism.** One store, as the last step of `start()`. No waits, no other thread, no Lilu.
+**Mechanism.** One store, from a thread call that `start()` enters once every registration has succeeded. No waits,
+no Lilu.
 - **When.** Only after every registration has succeeded: callbacks, commpage, sysctls, and the trap tables last
-  (§4.2).
-- **Decode.** `start()` reads the first bytes of `hv_get_support` (the address the PlugIn was linked against). It
+  (§4.2). `start()` then enters a thread call (`thread_call_enter`, no delay) and goes on to `registerService()`.
+  The publish below runs on that thread call (the Architect's ruling 5 on M1a, [rulings](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676485738)). The
+  root-mount guard (steps 1 and 5) still proves on every boot that publishes that the store preceded user space.
+- **Decode.** The publish reads the first bytes of `hv_get_support` (the address the PlugIn was linked against). It
   accepts exactly two shapes, each a complete function:
   - the frame form `55 48 89 e5 8b 05 <disp32> 5d c3` (25G241);
   - the frameless form `8b 05 <disp32> c3`.
@@ -259,8 +265,8 @@ strict `probe()` of §4.2.
   4. checks that `hv_get_support()` returns 1, and that `sysctlbyname("kern.hv_support")` now reads 1 too. The
      second read goes through the OID's own pointer, so it shows that the decoded address is the variable the sysctl
      reports, on this boot. On any mismatch, an error or a wrong length it stores 0 back and logs a fault.
-     `sysctlbyname` takes only sleepable locks, and in a kernel thread `current_proc()` is `kernproc`. `start()`
-     calls it with interrupts on and no lock held (the re-check of revision 5);
+     `sysctlbyname` takes only sleepable locks, and in a kernel thread `current_proc()` is `kernproc`. The thread
+     call runs it with interrupts on and no lock held (the re-check of revision 5);
   5. calls `vfs_rootvnode()` again. NULL means the store became visible before the root was mounted, and so before
      launchd and every user-space reader (§3.2.1): `HVSupportOrdered = true`. A vnode (released at once) means the
      order isn't proven: `HVSupportOrdered = false` and a fault. The value stays 1, and T1 fails on that boot.
@@ -305,8 +311,9 @@ VMX), because Apple's test is vendor-specific code that never knew AMD.
   checked before approval (condition 7), and a mismatch fails closed to D.
 
 **Conditions the implementation must meet (checked in review):**
-1. Store once, as the last step of `start()`, only after the SVM probe passed and every registration succeeded (trap
-   tables last). Nothing waits and no other thread takes part.
+1. Store once, from the thread call `start()` enters only after the SVM probe passed and every registration
+   succeeded (trap tables last; ruling 5). Nothing waits, and no thread but that call takes part. A build that
+   can't create a VM yet (M1's production build) doesn't enter it at all.
 2. The address comes only from an exact match of one of the two whole-function shapes of `hv_get_support()` above.
    No partial match, no scanning, no other function.
 3. Before the store:
@@ -451,8 +458,8 @@ subsection does, and PHASE2-PLAN's A1 bullet now points here.
   - Lilu hands out the patcher only through `onPatcherLoad` callbacks, and `requestAccess` answers TooLate once Lilu
     has finalised (§3.2 facts).
   - The callback runs later, from a thread call. So A-L had two asynchronous steps and no code order before launchd.
-  - A is one step at the end of our own `start()`, and the root-mount guard proves its order on every boot that
-    publishes (§3.2.1).
+  - A is one step in our own thread call, entered at the end of `start()` (ruling 5), and the root-mount guard
+    proves its order on every boot that publishes (§3.2.1).
 - **The cost.** A gives up independence from the code's shape. The shape is fixed for the pinned build and checked
   before a build is approved (condition 7). A mismatch fails closed (below).
 
@@ -641,19 +648,23 @@ The PlugIn's kmod start does nothing; no hardware is touched before `probe()`.
 
 `start()` follows `AppleHV::start` (A0 Q2) except that the trap tables come last: allocate locks and the VM/vCPU
 registries (§4.5) → `hv_set_callbacks` → allocate the clock commpage → register `kern.hv.*` → set diagnostic
-properties → `hv_set_traps(HV_TASK_TRAP)` → `hv_set_traps(HV_THREAD_TRAP)` → publish `kern.hv_support` (§3.2) →
-`registerService()`. A failure before the first `hv_set_traps` undoes `start()`'s own steps in reverse and returns
-false, and AppleHV then takes the category as today. If the thread table fails after the task table succeeded, the
-task table stays registered and every task trap returns HV_ERROR from then on (a released table could still be
-executing on another CPU, below); one fault log. Nothing is published, so `kern.hv_support` stays 0, and `start()`
-still returns true, so the service keeps the category and stays loaded. Nothing in `start()` touches EFER or allocates
-per-CPU SVM state.
+properties → `hv_set_traps(HV_TASK_TRAP)` → `hv_set_traps(HV_THREAD_TRAP)` → enter the thread call that publishes
+`kern.hv_support` (§3.2; ruling 5) → `registerService()`. `start()` ends at "registered, publish scheduled". A
+failure before the first `hv_set_traps` undoes `start()`'s own steps in reverse and returns false, and AppleHV then
+takes the category as today (ruling 1: the unwind stops at the task table). If the thread table fails after the task
+table succeeded, the task table stays registered and every task trap returns HV_ERROR from then on (a released table
+could still be executing on another CPU, below). That fails closed (ruling 6): nothing is scheduled or published, so
+`kern.hv_support` stays 0; exactly one fault line; `HVSupportReason` is `thread-traps`. `start()` still returns true,
+so the service keeps the category and stays loaded. Every failure logs exactly one fault line. Nothing in `start()`
+touches EFER or allocates per-CPU SVM state.
 
 **No stop, no unload once registered.** `hv_release_traps` isn't synchronised with traps already executing on other
 CPUs (`hv_support_kext.c:158`), so the PlugIn never releases a table it registered. Once `hv_set_traps` has succeeded:
 the service refuses termination (its `terminate()` and `requestTerminate()` return false), so `stop()` is reached only
 when `start()` failed before the traps; and the kmod stop routine returns KERN_FAILURE, so `kextunload` fails. The
-backend lives until shutdown, as AppleHV does in practice.
+stop routine is a runtime gate (ruling 4): it asks the PlugIn, which refuses from the moment
+`hv_set_traps(HV_TASK_TRAP)` is called and allows the unload before (a declined `probe()`, or a `start()` that failed
+and was undone). The backend lives until shutdown, as AppleHV does in practice.
 
 ### 4.3 Trap ABI
 
@@ -843,11 +854,11 @@ a vCPU outlives its VM as an inert object until its thread dies.
       Revision 5 said HV_NO_RESOURCES.
     - **The cap stands** (decision D5, [PR handoff](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676061178)). xnu never calls `hv_callbacks.memory_pressure` on x86
       (O20, answered: [PR-stage RE](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676045682), item 1, H), so no kernel hook will ask an NPT backend to give memory back.
-    - **Its value is decided at M2** (§11, O19). The preferred direction is to charge pins to xnu's own user-wire
-      limits, `vm.global_user_wire_limit` and `vm.user_wire_limit`, not to a number of our own. That would reconcile
-      O15. M2 must also reconcile it with "Why not charge the task" and "What xnu checks that we don't" below, which
-      argue against task charging (the `munlock` refund) and leave the per-task limit unchecked. Until M2 decides,
-      the O15 check below is the bound.
+    - **D5 is open until M2** (ruling 7 on M1a, [rulings](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676485738); §11, O19). Charging pins to the task's
+      user-wire accounting fails this section's own argument: the task's `munlock` could then drop pages the NPT
+      still maps ("Why not charge the task" below). M2 decides between two options: check each pin against xnu's
+      global wire limit without charging the task, or a documented fixed cap. Either way the cap stands, because
+      `memory_pressure` is never called. Until M2 decides, the O15 check below is the bound.
   - **What could lift it later.** Eviction driven by `mach_vm_pressure_level_monitor` or `mach_vm_pressure_monitor`
     (kpi.mach, H): a backend thread could use them to evict its own pins (L). That is a follow-up, not A1 (D5); A3
     owns pageable guest memory (§8).
@@ -1458,7 +1469,7 @@ sandbox library), plus a read-only check that the build's KDK still has the §3.
 | T13 | SVM-off fallback: a test build whose `probe()` declines | AppleHV attaches as today, `kern.hv_support` 0, nothing else changes |
 | T14 | `EFER.SVME` clear on every CPU with no VM: a read-only diagnostic sysctl counts the CPUs with SVME set | 0 after boot and after the last VM exits |
 | T15 | Speed, after T5/T6 pass (§2 item 5). Every run is at most 5 minutes (owner rule; revision 6), so the workloads are rescaled to fit. One Linux guest image, the same vCPU count and RAM, run under VZ on the bench and under Linux KVM on the same machine (a bridge task). Workloads: CPU-bound (a kernel build); memory-bound (a large `memcpy`/page-touch run, which exercises lazy pinning); exit-heavy (`docker build` of a fixed Dockerfile with Docker Engine inside the same guest, so disk and network go through virtio). Recorded from AppleHV's kdebug codes (§4.1): exits per second by reason, nested page faults, and mean host cycles per exit; also the cost of D2's per-VMRUN reads of `EFER.SVME` and `VM_HSAVE_PA` (§4.6). KVM is the closest reference we can run, since no Intel Mac is available. | CPU-bound within 10% of KVM. The other two are recorded against KVM; a gap above 2× is analysed by exit reason and fixed or explained before A1 ships |
-| T16 | Fail closed (§3.2.2, condition 6). Three test-only builds, one boot each. They come from a compile-time switch the release build doesn't have, and their version string says so: (a) shape: the decoder expects one byte of the frame form changed, as a new macOS build would present; (b) bounds: the check is run against `__DATA,__data` instead of `__DATA,__common`; (c) guard: the publish runs from a thread call 30 s after `start()`, when the root is mounted on every boot, so the real `vfs_rootvnode()` returns a vnode at step 1. The value is captured with `hv_get_support()` before and after each publish attempt and logged by the test build | on each boot: `kern.hv_support` = 0, and the logged value is 0 before and after (nothing written); exactly one fault line naming the check (shape, bounds, root mounted); `HVSupportPublished` = false with that reason; RyzentoshCPUHV attached and AppleHV not attached; `kern.hv.*` present and T2's lifecycle subset passes for a client that skips the `kern.hv_support` check; T10's checks unchanged; no panic |
+| T16 | Fail closed (§3.2.2, condition 6). Three test-only builds, one boot each. They come from a compile-time switch the release build doesn't have, and their version string says so: (a) shape: the decoder expects one byte of the frame form changed, as a new macOS build would present; (b) bounds: the check is run against `__DATA,__data` instead of `__DATA,__common`; (c) guard: the publish thread call is entered 30 s after `start()` instead of at once, when the root is mounted on every boot, so the real `vfs_rootvnode()` returns a vnode at step 1. The value is captured with `hv_get_support()` before and after each publish attempt and logged by the test build | on each boot: `kern.hv_support` = 0, and the logged value is 0 before and after (nothing written); exactly one fault line naming the check (shape, bounds, root mounted); `HVSupportPublished` = false with that reason; RyzentoshCPUHV attached and AppleHV not attached; `kern.hv.*` present and T2's lifecycle subset passes for a client that skips the `kern.hv_support` check; T10's checks unchanged; no panic |
 
 ## 10. Rollback
 
@@ -1505,7 +1516,7 @@ whose `start()` follows the root mount runs as D, and T1 counts such boots (§3.
 
 | Id | Question | Closed by |
 |---|---|---|
-| O19 | **The memory cap's value.** The cap stands (D5). The preferred direction is to charge pins to xnu's own user-wire limits (`vm.global_user_wire_limit`, `vm.user_wire_limit`), not a number of our own; M2 reconciles that with §4.7's arguments against task charging | Architect at M2 ([PR handoff, D5](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676061178)), before M2's memory code |
+| O19 | **The memory cap's value.** The cap stands. D5 is open until M2 (ruling 7): charging the task's user-wire accounting fails §4.7 (`munlock`). M2 decides between checking each pin against xnu's global wire limit without charging the task, and a documented fixed cap | Architect at M2 ([PR handoff, D5](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676061178); [rulings](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676485738)), before M2's memory code |
 | O23 | **Docker Desktop's own pre-checks before VZ.** Read amdhv `docs/DOCKER_DESKTOP.md` and AMDVirt `docs/TESTING.md` first | research, then T6 |
 | O24 | **The OpenCore Boot KC link proof** (`make kclink`) for kpi.private and the sandbox library. Also: where it runs (dev box or bench), and whether OpenCore resolves kernel externals that are in no KPI set, such as `_hv_support_available` (in none of the 9 sets, O11) | `make kclink` at M1, with a probe symbol |
 | O25 | **The exact error for a `hv_vm_map` over an already-mapped gpa** (M: HV_ERROR) and the thread-trap answer for a NULL thread target (A0 records only task-trap answers) | RE, before M2's trap code |
@@ -1841,14 +1852,53 @@ Lead; the delta re-check of the #17 edits by claude-fable-5-2/high (reviewer).
   - **D3:** T11 and T12 are rescaled to at most 5 minutes (§9, already in this revision).
   - **D4:** 2 MiB pinning is decided at M2, under two hard constraints: the exit-48 contract stays exact, and every
     wired page counts against the cap (§4.7, §8).
-  - **D5:** the cap stands. Its value is decided at M2, preferably by charging xnu's own user-wire limits;
-    pressure-monitor eviction is a follow-up, not A1 (§4.7, §11 O19).
+  - **D5 (open, M2):** the cap stands; pressure-monitor eviction is a follow-up, not A1. M1a preferred charging
+    xnu's own user-wire limits; ruling 7 (M1b, below) reopened that (§4.7, §11 O19).
 - §4.3: HV_FAULT is no longer described as the code for every copyin fault.
 - §6: the audit's verdict and conditions are recorded: the header form, a PROVENANCE row per file,
   `third_party/amdhv/LICENSE`, numbers only from the Apple-derived tables, and `tools/hvf-smoke`. §3.3's condition 1
   now points there.
 - New open item: **O25.**
 - Nothing from amdhv is copied in M1a.
+
+**M1b (2026-12-13): the PlugIn skeleton, the Architect's [rulings](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676485738) on M1a applied.**
+- **Code.** `RyzentoshCPUHV` (`src/hv/`, bundle `com.ryzentosh.cpu.hv`) with the pure logic of `src/model/Hv*`:
+  the §4.2 probe gates, §4.2's start order (`hvStart`), the §3.2 publish (`hvPublishSupport`) and the trap check
+  (`hvCheckTrap`). The personality is §4.1's: IOResources, `IOResourceMatch` "IOKit", category "AppleHV",
+  `IOProbeScore` 1000. `make symbols` compares it with the KDK's AppleHV, which has the same provider and match keys
+  and no `IOProbeScore`. Nothing from amdhv is copied in M1.
+- **Rulings applied:**
+  1. The unwind stops at the task table (§4.2).
+  2. SVMDIS is the gate, LOCK only names the reason; VmcbClean, leaf 8000_000A and a readable VM_CR are gates.
+  3. NULL targets: task traps 1, 4 and 12 answer HV_NO_DEVICE (A0). The O25 rows refuse with a provisional code
+     until the RE answers O25: the other task traps (except 0) HV_NO_DEVICE, every thread trap HV_ERROR.
+  4. The kmod stop routine is a runtime gate (`RCPU_UNLOAD_GATE`, §4.2); `terminate()`/`requestTerminate()` refuse
+     once the task table is registered. `RCPU_REFUSE_UNLOAD` is unchanged for the main kext and PM.
+  5. `start()` ends at "registered, publish scheduled"; the publish runs from a thread call (§3.2, condition 1).
+  6. A thread-table failure schedules nothing, logs one fault line and sets `HVSupportReason` to `thread-traps`.
+     The reason is `hvStartStepString`'s, not a new publish reason (the five publish reasons stay §3.2.2's).
+  7. D5 is open until M2 (§4.7, O19).
+  8. The match category is covered by the plist check (`tools/kext/check_hv_plist.py`).
+- **Builds** (never a boot-arg; INTERFACES.md "Build variants"). The production build registers everything and never
+  publishes: no VM can be created before M2, so `kern.hv_support` stays 0. `make hv-publish` publishes (T1);
+  `make hv-t16a-shape`, `hv-t16b-bounds` and `hv-t16c-guard` are T16 (a)–(c).
+- **The link proof (O24, first part).** On the bench (25G241), `make kclink` links the HV PlugIn in the full pass and
+  alone (hv-alone), every import resolved and none to 0. The `hv_*` imports, all nonzero: `hv_set_traps`,
+  `hv_set_callbacks`, `hv_release_callbacks`, and in the publish builds `hv_get_support`. kpi.private therefore links
+  for a non-Apple kext. O24's second part, whether OpenCore resolves a kernel external that is in no KPI set
+  (`_hv_support_available`), wasn't probed: §3.2's decode stands.
+- **What `start()` publishes at M1:** the callbacks (dispatch, preempt, thread_destroy, task_destroy and
+  volatile_state do nothing, since M1 never sets a target; suspend and resume keep the clock commpage; memory_pressure
+  NULL); the clock commpage (§4.11, generation 1); `kern.hv`, `kern.hv.clock.tsc_base`, `.tsc_clock_last` and
+  `.generation`; the properties `HVBuild`, `HVSupportPublished`, `HVSupportReason` (and `HVSupportOrdered` after a
+  publish); the 14 task and 14 thread stub traps.
+- **Expected-missing at the M1 boot, until M2:**
+  - `kern.hv.vmx_mitigations` and `kern.hv.vmx_supported_mitigations` (§4.13: bit A needs the microcode check on
+    every CPU in §4.6's rendezvous, and the bits mean nothing before the run path exists);
+  - VM creation: task trap 0 answers HV_ERROR, as AppleHV does on this CPU today, so every other trap refuses;
+  - the client policy (§4.12), the commpage mapping into a VM task, the VM and vCPU registries' contents, the
+    per-VM callback work and AppleHV's kdebug codes (§4.1);
+  - `kern.hv_support: 1` in the production build (only `hv-publish` sets it), and T16's T2 lifecycle subset.
 
 Models: the A1 plan by the Architect (claude-opus-5-5/xhigh); this revision's text by the Developer
 (claude-opus-5-5/high). Not yet reviewed.

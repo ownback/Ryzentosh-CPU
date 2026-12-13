@@ -1,6 +1,6 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-13 (A1 milestone M1a, by the Developer claude-opus-5-5/high), branch `feat/92-amdv-hv-backend`
+Updated: 2026-12-13 (A1 milestone M1b, by the Developer claude-opus-5-5/high), branch `feat/92-amdv-hv-backend`
 (issue ownback/Ryzentosh#92, the A1 PR: CPU#14, https://github.com/ownback/Ryzentosh-CPU/pull/14, draft).
 
 ## 2026-12-09 — Workflow policy sync
@@ -35,9 +35,23 @@ Updated: 2026-12-13 (A1 milestone M1a, by the Developer claude-opus-5-5/high), b
     `tests/host/test_hv*.cpp` **fail on purpose until M1b implements them**, so `make test` (and so `tools/ci.sh`)
     is red on this branch in between. `make test` on the Dell: 273 tests; the 212 earlier ones pass, and the 61 new
     ones fail against the stubs. The match-category hold has no pure logic; M1b's plist check covers it.
+- **M1b (this PR, now):** the Architect's [rulings](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676485738) on M1a applied (ADR-0004 §12 "M1b").
+  - **The `RyzentoshCPUHV` PlugIn** (`src/hv/`, `com.ryzentosh.cpu.hv`) holds the AppleHV category (IOResources,
+    `IOProbeScore` 1000). It runs the §4.2 probe gates, and `start()` follows §4.2's order through `hvStart`. It
+    registers the callbacks, the clock commpage, `kern.hv` and `kern.hv.clock.*`, the properties, and the 14 + 14
+    stub traps (`vm_create` answers HV_ERROR). The unload gate is a runtime one (ruling 4).
+  - **The §3.2 publish** runs from a thread call (ruling 5), only in `make hv-publish` and the T16 builds
+    `hv-t16a-shape`, `hv-t16b-bounds` and `hv-t16c-guard`. The production build never publishes.
+  - **Tests.** `make test` on the Dell: 274 tests pass (clang++ and g++), the 61 M1a tests included. Test edits are
+    limited to rulings 5 and 6, and add one new test.
+  - **Bench** (a `/tmp` clone, removed afterwards): `make kext`, `analyze`, `symbols` (with the AppleHV plist
+    comparison), `kclink` (full, mceblock-alone, pm-alone, hv-alone; every `hv_*` import nonzero) and every named
+    variant pass. No kext was loaded.
+  - **Expected-missing at the M1 boot until M2:** `kern.hv.vmx_*`, VM creation, the policy and kdebug codes
+    (ADR-0004 §12 "M1b").
 - Next milestones:
-  - **M1:** the PlugIn skeleton, the build rules, the probe gates and the candidate boot. That boot proves the
-    link, T1, O8, O12 and T16.
+  - **M1 boots** (the Architect picks the builds; T1 needs `hv-publish`, T16 its three builds): they prove the link
+    at boot, T1, O8, O12 and T16.
   - **M2:** the core from amdhv 627b9f1, written tests first, plus `tools/hvcheck`. Its boot runs T2 and T4.
   - **M3:** VZ and Docker (T5, T6), T8 and T15 (each run ≤ 5 min), sleep where it can be reached, and the final
     ADR.
