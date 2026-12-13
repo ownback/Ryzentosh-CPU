@@ -4,9 +4,10 @@
 // The VM and vCPU objects, the vCPU interface and the traps (ADR-0004 §4.3-§4.5, §4.11-§4.13; A0 Q1, Q3, Q5; A1 RE
 // note Q3; criteria 4 and 5). Every answer comes from the model (src/model/Hv*.h); this file only asks the kernel.
 //
-// M2b item 2b: VM and vCPU creation and destruction, the regions and the info block, the address-space ids, the slot
-// cache traps (7, 11, 12), set_apic_address, the kick mask, and the callbacks. Guest memory (2c), the run loop (2d)
-// and the MSR, PIO and TSC traps (2e) answer HV_ERROR until their slice lands, so no guest can run yet.
+// M2b items 2b and 2c: VM and vCPU creation and destruction, the regions and the info block, the address spaces and
+// guest memory (HvMem.cpp), the slot cache traps (7, 11, 12), set_apic_address, invalidate_tlb, the kick mask, and the
+// callbacks. The run loop (2d) and the MSR, PIO and TSC traps (2e) answer HV_ERROR until their slice lands, so no
+// guest can run yet.
 //
 // Lifetime (§4.4, §4.5): a VM is the task's target. gTargetLock guards every VM's refs, inFlight and dying. A task
 // trap pins the VM it re-resolves from hv_get_task_target() (the target xnu passed may be stale); vm_destroy or
@@ -35,10 +36,12 @@
 #include "../kext/Platform.h"
 #include "../model/HvClientPolicy.h"
 #include "../model/HvLimits.h"
+#include "../model/HvMap.h"
 #include "../model/HvMsr.h"
 #include "../model/HvMitigations.h"
 #include "../model/HvVcpuIf.h"
 #include "../model/HvXcr0.h"
+#include "HvMem.h"
 #include "HvSvmCpu.h"
 
 using namespace RyzentoshCPUModel;
@@ -73,6 +76,7 @@ struct HvVcpu {
 	uint64_t apicGpa;
 	uint32_t apicSpace;
 	volatile uint8_t debugState;   // volatile_state(HV_DEBUG_STATE): the thread has host debug state
+	volatile uint8_t flushRequested;   // vcpu_invalidate_tlb: the next entry flushes this vCPU's ASID (HvNpt.h)
 	uint64_t vmcs[kHvSlotCount];   // the kernel's copy of every VMCS slot (2d keeps it in step with the VMCB)
 	uint64_t drs[5];               // DR0-3, DR6
 };
@@ -101,7 +105,9 @@ struct HvVm {
 	uint64_t vcpuUsed;
 	HvVcpu *vcpus[kHvVcpuMax];
 	uint64_t spaceFree;
+	HvSpaceMem *spaces[kHvMaxSpaces];   // [0] from creation; the others with their id
 	// Atomics.
+	volatile uint64_t guestCpus;   // CPUs that may be in guest mode for this VM (2d's run loop; HvMem.h)
 	uint64_t kickMask;   // task trap 13 (vm+0x28 on AppleHV): the run loop takes its bit (2d)
 };
 
@@ -162,6 +168,11 @@ void vmDrop(HvVm *vm) {
 // The regions, the table slot and the SVM reference: once per VM, after the last pinned trap left.
 void vmTeardown(HvVm *vm) {
 	__atomic_store_n(&gVms[vm->id], static_cast<HvVm *>(nullptr), __ATOMIC_RELEASE);
+	for (HvSpaceMem *&space : vm->spaces) {
+		if (space != nullptr)
+			memDestroy(space);
+		space = nullptr;
+	}
 	IOMemoryMap *maps[3] = {vm->commMap, vm->roMap, vm->rwMap};
 	for (IOMemoryMap *m : maps)
 		if (m != nullptr)
@@ -274,8 +285,11 @@ HvVm *vmBuild(uint32_t id, const HvVmCreateArgs &args, uint32_t mitigations) {
 		vm->rwMap = vm->rwMd->createMappingInTask(task, 0, kIOMapAnywhere);
 		vm->roMap = vm->roMd->createMappingInTask(task, 0, kIOMapAnywhere | kIOMapReadOnly);
 		vm->commMap = comm->createMappingInTask(task, 0, kIOMapAnywhere | kIOMapReadOnly);
+		vm->spaces[0] = memCreate(task, &vm->guestCpus);
 	}
-	if (vm->rwMap == nullptr || vm->roMap == nullptr || vm->commMap == nullptr) {
+	if (vm->rwMap == nullptr || vm->roMap == nullptr || vm->commMap == nullptr || vm->spaces[0] == nullptr) {
+		if (vm->spaces[0] != nullptr)
+			memDestroy(vm->spaces[0]);
 		IOMemoryMap *maps[3] = {vm->commMap, vm->roMap, vm->rwMap};
 		for (IOMemoryMap *m : maps)
 			if (m != nullptr)
@@ -400,12 +414,21 @@ uint32_t tSpaceCreate(HvVm *vm, uint64_t arg) {
 	IOLockLock(vm->lock);
 	uint32_t id = 0;
 	uint32_t r = hvSpaceCreate(&vm->spaceFree, &id);
+	if (r == kHvSuccess) {
+		vm->spaces[id] = memCreate(current_task(), &vm->guestCpus);
+		if (vm->spaces[id] == nullptr) {
+			(void)hvSpaceDestroy(&vm->spaceFree, id, false);
+			r = kHvNoResources;   // design: no memory for its tables (as a full table, A0)
+		}
+	}
 	IOLockUnlock(vm->lock);
 	if (r != kHvSuccess)
 		return r;
 	if (copyout(&id, static_cast<user_addr_t>(arg), sizeof id) != 0) {
 		IOLockLock(vm->lock);
 		(void)hvSpaceDestroy(&vm->spaceFree, id, false);
+		memDestroy(vm->spaces[id]);
+		vm->spaces[id] = nullptr;
 		IOLockUnlock(vm->lock);
 		return kHvError;   // design: the copyout fault (A0 records none)
 	}
@@ -418,6 +441,35 @@ uint32_t tSpaceDestroy(HvVm *vm, uint64_t arg) {
 	for (uint32_t i = 0; i < kHvVcpuMax; i++)
 		referenced = referenced || (vm->vcpus[i] != nullptr && vm->vcpus[i]->space == arg);
 	const uint32_t r = hvSpaceDestroy(&vm->spaceFree, arg, referenced);
+	if (r == kHvSuccess) {
+		memDestroy(vm->spaces[arg]);
+		vm->spaces[arg] = nullptr;
+	}
+	IOLockUnlock(vm->lock);
+	return r;
+}
+
+// ---- Guest memory (task traps 4, 5, 6; A0 Q1, RE 2 items 2 and 3) ---------------------------------------------------
+
+uint32_t tMemOp(HvVm *vm, uint32_t index, uint64_t arg) {
+	uint64_t raw[kHvMapItemBytes / 8] = {};
+	const bool copyinOk = copyin(static_cast<user_addr_t>(arg), raw, sizeof raw) == 0;
+	const HvMapItem item = {raw[0], raw[1], raw[2], raw[3], raw[4]};
+	IOLockLock(vm->lock);   // keeps the space alive: space_destroy takes it too
+	const HvMapFacts facts = {true, copyinOk, vm->spaceFree, false};
+	const HvMapPlan plan = index == 4 ? hvPlanMap(item, facts)
+	                     : index == 5 ? hvPlanUnmap(item, facts)
+	                                  : hvPlanProtect(item, facts);
+	uint32_t r = plan.result;
+	if (r == kHvSuccess) {
+		HvSpaceMem *space = vm->spaces[plan.space];
+		if (index == 4)
+			r = memMap(space, plan, hvMaxProtOf(item.flags));
+		else if (index == 5)
+			r = memUnmap(space, plan.gpa, plan.size);
+		else
+			r = memProtect(space, plan.gpa, plan.size, plan.prot, hvMaxProtOf(item.flags));
+	}
 	IOLockUnlock(vm->lock);
 	return r;
 }
@@ -586,6 +638,11 @@ uint32_t taskTrap(uint32_t index, uint64_t arg) {
 		case 3:
 			r = tSpaceDestroy(vm, arg);
 			break;
+		case 4:
+		case 5:
+		case 6:
+			r = tMemOp(vm, index, arg);
+			break;
 		case 12:
 			r = tVcpuCreate(vm, arg);
 			break;
@@ -593,7 +650,7 @@ uint32_t taskTrap(uint32_t index, uint64_t arg) {
 			r = tVcpuInterrupt(vm, arg);
 			break;
 		default:
-			r = kHvError;   // 4-9: guest memory (2c), TSC (2e), PIO notifiers (2e)
+			r = kHvError;   // 7-9: TSC and PIO notifiers (2e)
 			break;
 		}
 	}
@@ -616,6 +673,12 @@ uint32_t threadTrap(uint32_t index, HvVcpu *v, uint64_t arg) {
 		r = apic.result;
 	} else {
 		switch (index) {
+		case 2:
+			// AppleHV flushes every CPU now (mp_cpus_call); this vCPU's thread is out of guest mode here, and its ASID is
+			// only live on the CPU it last ran on, so flushing it at the next entry is the same (HvNpt.h).
+			__atomic_store_n(&v->flushRequested, static_cast<uint8_t>(1), __ATOMIC_RELEASE);
+			r = kHvSuccess;
+			break;
 		case 6:
 			r = tSetSpace(v, arg);
 			break;
@@ -635,7 +698,7 @@ uint32_t threadTrap(uint32_t index, HvVcpu *v, uint64_t arg) {
 			r = tCapWrite(v, arg);
 			break;
 		default:
-			r = kHvError;   // 0, 1 run (2d); 2 invalidate_tlb (2c); 3, 4, 10 MSRs (2e)
+			r = kHvError;   // 0, 1 run (2d); 3, 4, 10 MSRs (2e)
 			break;
 		}
 	}
