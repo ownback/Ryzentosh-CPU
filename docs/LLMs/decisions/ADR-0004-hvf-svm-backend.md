@@ -725,7 +725,7 @@ same step:
   down and the size rounded up (H). Unaligned arguments succeed.
 - Unknown flag bits are ignored.
 - Our own refusals stay distinct from Apple's table: EXEC without READ is HV_UNSUPPORTED, because NPT can't express
-  execute-only (§4.7, §8). That is a documented deviation, checked after step e.
+  execute-only (§4.7, §8). That is a documented deviation; where it sits in the order above is decided at M2.
 - Still open: the exact error for an already-mapped gpa (M above).
 
 ### 4.4 Callbacks
@@ -1028,9 +1028,9 @@ qualifications. The backend emulates a VMCS on a VMCB (RyzenHV's approach, kept 
     - STGI and the restore of the host IF come right after #VMEXIT, before any exit handling. A pending NMI is
       delivered at STGI (AMD APM, M);
     - an MC intercept re-raises #MC in host context;
-    - on an external-interrupt or NMI exit under `run_until`, the backend resumes the guest unless an AST is pending
-      or the kick bit is set, or, only if a guest PMU is exposed, the guest's counters overflowed. Then it exits to
-      user space as AppleHV does.
+    - on an external-interrupt exit under `run_until`, the backend resumes the guest unless an AST is pending or the
+      kick bit is set, or, only if a guest PMU is exposed, the guest's counters overflowed. Then it exits to user
+      space as AppleHV does. The RE ties this decision to `handle_irq` only; what an NMI exit does is not recorded.
 
 ### 4.9 Kernel-enforced isolation
 
@@ -1457,7 +1457,7 @@ sandbox library), plus a read-only check that the build's KDK still has the §3.
 | T12 | SMP migration stress: 8 vCPU threads unpinned across all 24 CPUs for 5 minutes while another thread maps, unmaps and protects | no stale-translation access (guest-side checksums), no panic |
 | T13 | SVM-off fallback: a test build whose `probe()` declines | AppleHV attaches as today, `kern.hv_support` 0, nothing else changes |
 | T14 | `EFER.SVME` clear on every CPU with no VM: a read-only diagnostic sysctl counts the CPUs with SVME set | 0 after boot and after the last VM exits |
-| T15 | Speed, after T5/T6 pass (§2 item 5). Every run is at most 5 minutes (owner rule; revision 6), so the workloads are rescaled to fit. One Linux guest image, the same vCPU count and RAM, run under VZ on the bench and under Linux KVM on the same machine (a bridge task). Workloads: CPU-bound (a kernel build); memory-bound (a large `memcpy`/page-touch run, which exercises lazy pinning); exit-heavy (`docker build` of a fixed Dockerfile with Docker Engine inside the same guest, so disk and network go through virtio). Recorded from AppleHV's kdebug codes (§4.1): exits per second by reason, nested page faults, and mean host cycles per exit. KVM is the closest reference we can run, since no Intel Mac is available. | CPU-bound within 10% of KVM. The other two are recorded against KVM; a gap above 2× is analysed by exit reason and fixed or explained before A1 ships |
+| T15 | Speed, after T5/T6 pass (§2 item 5). Every run is at most 5 minutes (owner rule; revision 6), so the workloads are rescaled to fit. One Linux guest image, the same vCPU count and RAM, run under VZ on the bench and under Linux KVM on the same machine (a bridge task). Workloads: CPU-bound (a kernel build); memory-bound (a large `memcpy`/page-touch run, which exercises lazy pinning); exit-heavy (`docker build` of a fixed Dockerfile with Docker Engine inside the same guest, so disk and network go through virtio). Recorded from AppleHV's kdebug codes (§4.1): exits per second by reason, nested page faults, and mean host cycles per exit; also the cost of D2's per-VMRUN reads of `EFER.SVME` and `VM_HSAVE_PA` (§4.6). KVM is the closest reference we can run, since no Intel Mac is available. | CPU-bound within 10% of KVM. The other two are recorded against KVM; a gap above 2× is analysed by exit reason and fixed or explained before A1 ships |
 | T16 | Fail closed (§3.2.2, condition 6). Three test-only builds, one boot each. They come from a compile-time switch the release build doesn't have, and their version string says so: (a) shape: the decoder expects one byte of the frame form changed, as a new macOS build would present; (b) bounds: the check is run against `__DATA,__data` instead of `__DATA,__common`; (c) guard: the publish runs from a thread call 30 s after `start()`, when the root is mounted on every boot, so the real `vfs_rootvnode()` returns a vnode at step 1. The value is captured with `hv_get_support()` before and after each publish attempt and logged by the test build | on each boot: `kern.hv_support` = 0, and the logged value is 0 before and after (nothing written); exactly one fault line naming the check (shape, bounds, root mounted); `HVSupportPublished` = false with that reason; RyzentoshCPUHV attached and AppleHV not attached; `kern.hv.*` present and T2's lifecycle subset passes for a client that skips the `kern.hv_support` check; T10's checks unchanged; no panic |
 
 ## 10. Rollback
@@ -1834,7 +1834,8 @@ Lead; the delta re-check of the #17 edits by claude-fable-5-2/high (reviewer).
   - `_hv_support_available` is in no KPI set, so §3.2 stands (O24 keeps the kclink probe).
 - Decisions:
   - **D1:** the `machdep.ryzentosh` sysctl parents are owned by the main kext's `RyzentoshCPUSysctl` service, which
-    the PlugIns find at run time (N1, ADR-0002 item 23). This ADR's own sysctls are under `kern.hv`, not there.
+    the PlugIns find at run time (N1, ADR-0002 item 23). AppleHV's sysctls stay under `kern.hv` (§4.11). Where
+    T14's read-only diagnostic sysctl lives isn't decided; if it goes under `machdep.ryzentosh.cpu`, D1 applies.
   - **D2:** `EFER.SVME` and `VM_HSAVE_PA` are read before every VMRUN and written only when they differ; T15
     measures the cost (§4.6).
   - **D3:** T11 and T12 are rescaled to at most 5 minutes (§9, already in this revision).
