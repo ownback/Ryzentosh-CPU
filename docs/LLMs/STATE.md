@@ -70,8 +70,24 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-
     `csproc_hardened_runtime`, `proc_sdk` in com.apple.kpi.private; kclink proof still owed.
   - **Native-MSR switch rule** (Architect, security review): `hvMsrNativeSwitch`/`hvMsrManualSwapList` in the model,
     the per-MSR table in ADR-0004 §4.10; TSC_AUX stays native-capable and is swapped by hand around VMRUN.
-  - **Remaining:** item 2 slices b-e (VM/vCPU objects and the shared pages, the trap wiring, map/NPT/pinning, the
-    run loop and exits, MSR/PIO/TPR/XCR0), items 3-8. The production build still publishes nothing.
+  - **Rulings 3 and 4 (M2b checkpoint) in the model:** AMD-only instructions raise #UD, VMCALL is exit 18 through a
+    #UD intercept (`hvUdAction`); the binding table is dynamic and merges (`kHvMaxBindings` 2^18, then
+    HV_NO_RESOURCES). RE 2: a NULL thread target in traps 3/4/10 answers HV_NO_DEVICE.
+  - **Item 2, slice b** (3b443bd, 431898c): `src/model/HvVcpuIf` (the layout, the 0x118 info block, the 17 capability
+    words from B9 minus the unimplemented bits, the 149-slot table re-derived from AppleHV) and `src/hv/HvCore`:
+    VM/vCPU objects, the regions and the read-only commpage mapped into the task, spaces, thread traps 7/8/9/11/12,
+    the kick mask, the callbacks (thread_destroy, task_destroy, volatile_state, suspend/resume). vm_create fails closed
+    without a TSC frequency.
+  - **Item 2, slice c** (4ab6884, ba3a0a7): `src/model/HvNpt` (NPT entries, the flush rule, per-CPU ASIDs) and
+    `src/hv/HvMem`: map/unmap/protect through the model, one NPT per space, 4 KiB pins from the task range with
+    `mach_vm_wire_level_monitor(1)` first (ruling 1 Option B; no object capture: no KPI pins from a memory entry, an
+    O17 deviation), unpin = clear, bump the generation, `mp_cpus_call(SYNC)` the VM's guest CPUs, then release.
+    `make test` 400 tests; bench kext/symbols/kclink green, HV 339 imports, none at 0.
+  - **No commit is an EFI candidate before 2d:** from 3b443bd a publishing variant can create a VM, but no vCPU can
+    run (traps 0/1 answer HV_ERROR). The first candidate is the first commit with the run loop.
+  - **Remaining:** item 2 slices d (the run loop and exits; it must synthesize exit 52, since the pin word offers the
+    preemption timer; dispatch/preempt and the run loop must pin the VM before touching an inert vCPU's slices) and e
+    (MSR/PIO/TPR/XCR0), items 3-8. The production build still publishes nothing.
 - **M2a: the M1 review's findings and the M2 core's tests, written first.**
   - **F1-F7** (ADR-0004 §12 "M2a"): thread trap 13 with no vCPU answers HV_NO_DEVICE; the Makefile refuses a
     publishing HV PlugIn under the production version and `package` with `VARIANT`, and `tools/ci.sh` builds the
