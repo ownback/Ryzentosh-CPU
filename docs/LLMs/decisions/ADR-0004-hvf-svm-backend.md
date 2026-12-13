@@ -1930,3 +1930,8 @@ Models: the A1 plan by the Architect (claude-opus-5-5/xhigh); this revision's te
   mitigation default against the bench baseline.
 - F7: `start()` runs once per boot (`hvStartOnce`): after a failure `probe()` declines, nothing is retried and the
   fault line is logged once.
+- Tests first for the M2 core (criteria 4-6): the interfaces in `src/model/Hv{ClientPolicy,Limits,Msr,Pio,Map,
+  GuestMem,Exit,Xcr0,SvmEnable,Tpr}.h` with deliberately wrong stubs, and 77 host tests that fail until M2b. The
+  vm_create order follows A0 Q3 and the RE note (HV_DENIED for `hv_disable` before the 64-bit check). The cap's value
+  (O19) and the pin unit (4 KiB or 2 MiB) stay parameters; the memory tests run with both. Three tests derive from
+  amdhv's (PROVENANCE.md); `third_party/amdhv/LICENSE` is the byte copy.

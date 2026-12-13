@@ -1,6 +1,6 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-13 (A1 milestone M1b, by the Developer claude-opus-5-5/high), branch `feat/92-amdv-hv-backend`
+Updated: 2026-12-13 (A1 milestone M2a, by the Developer claude-opus-5-5/high), branch `feat/92-amdv-hv-backend`
 (issue ownback/Ryzentosh#92, the A1 PR: CPU#14, https://github.com/ownback/Ryzentosh-CPU/pull/14, draft).
 
 ## 2026-12-09 — Workflow policy sync
@@ -49,7 +49,22 @@ Updated: 2026-12-13 (A1 milestone M1b, by the Developer claude-opus-5-5/high), b
     variant pass. No kext was loaded.
   - **Expected-missing at the M1 boot until M2:** `kern.hv.vmx_*`, VM creation, the policy and kdebug codes
     (ADR-0004 §12 "M1b").
+- **M2a (this PR, now): the M1 review's findings and the M2 core's tests, written first.**
+  - **F1-F7** (ADR-0004 §12 "M2a"): thread trap 13 with no vCPU answers HV_NO_DEVICE; the Makefile refuses a
+    publishing HV PlugIn under the production version and `package` with `VARIANT`, and `tools/ci.sh` builds the
+    four HV variants; the unload gate goes through the tested `hvUnloadAllowed(HvTrapsGate)`; `start()` runs once per
+    boot (`hvStartOnce`); TESTPLAN and §4.2 notes; O26 (the mitigation default). F2 (`vm_create`'s policy) is M2b's.
+    The adapter edits weren't compiled on the Dell (no macOS SDK).
+  - **Tests first for the M2 core.** `src/model/HvClientPolicy`, `HvLimits`, `HvMsr`, `HvPio`, `HvMap`,
+    `HvGuestMem`, `HvExit`, `HvXcr0`, `HvSvmEnable` and `HvTpr` declare the interfaces, with deliberately wrong stubs;
+    `tests/host/test_hv{policy,msr,pio,map,mem,exit,xcr0,svm}.cpp` hold 77 tests that **fail on purpose until M2b**,
+    so `make test` (and so `tools/ci.sh`) is red until then. The 277 other tests pass. Not in the kext yet
+    (`HV_MODEL` unchanged).
+  - **From amdhv 627b9f1** (licence-auditor conditions, PROVENANCE.md): `third_party/amdhv/LICENSE`, and three tests
+    derived from amdhv's (`test_hvpio.cpp` with the PIO block fixed, `test_hvxcr0.cpp`, `test_hvmsr.cpp`).
 - Next milestones:
+  - **M2b:** the Architect's answers on M2a's open points, then the implementation against these tests, the policy in
+    `vm_create`, the core in the adapter, `tools/hvcheck`; its boot runs T2 and T4.
   - **M1 boots** (the Architect picks the builds; T1 needs `hv-publish`, T16 its three builds): they prove the link
     at boot, T1, O8, O12 and T16.
   - **M2:** the core from amdhv 627b9f1, written tests first, plus `tools/hvcheck`. Its boot runs T2 and T4.
@@ -142,8 +157,8 @@ Updated: 2026-12-13 (A1 milestone M1b, by the Developer claude-opus-5-5/high), b
 - `machdep.cpu.signature` 0xA60F12 (19h/61h stepping 2); `machdep.cpu.microcode_version` 186 (AMD_Vanilla constant).
 
 ## Next steps
-1. A1 (ownback/Ryzentosh#92, CPU#14): M1b implements the M1 model against M1a's failing host tests, then adds the
-   PlugIn skeleton and kclink (O24), then the M1 candidate boot. Ask the owner to power on the dev Mac at the first
+1. A1 (ownback/Ryzentosh#92, CPU#14): the M1 candidate boots (a tester, on bcc1907's builds), then M2b implements
+   the M2 core against M2a's failing host tests. Ask the owner to power on the dev Mac at the first
    step that needs it. One EFI change at a time.
 2. A2 (ownback/Ryzentosh#93) owns MSI delivery and `HV_VM_ACCEL_APIC`. B1 leftovers: #91. B2: #94. B3: #95. SMU
    single owner: #96.
