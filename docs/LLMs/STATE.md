@@ -53,10 +53,15 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-
   - **Item 1, the model:** every M2a stub implemented, plus `src/model/HvMitigations` (O26, RE 2 item 6), all in
     `HV_MODEL`. RE 2's facts: MSR index traps by state (`hvMsrManage`, `hvMsrSetAccess`, the 154-entry index table,
     AMD's `msr_all_ids`), the PIO rules (ANY_SIZE skips size and value, only a plain OUT is offered, the full RAX),
-    `hv_vm_protect`/`unmap` plans and MAXPROT, guest-memory cuts/merges, the mitigation words. `make test`: 379
-    tests, 0 failed (77 M2a tests pass; two assertions tightened to RE 2's codes, one comment; 25 tests added).
+    `hv_vm_protect`/`unmap` plans and MAXPROT, guest-memory cuts/merges, the mitigation words. `make test`: 378
+    tests, 0 failed (77 M2a tests pass; two assertions tightened to RE 2's codes, one comment; 24 tests added).
   - **Item 2, slice a:** the assembler rule, `src/hv/HvSvmRun.S`, `src/model/HvVmcb.h` and `src/hv/HvSvmCpu`
-    (refcounted EFER.SVME/VM_HSAVE_PA, the per-VMRUN ensure, the sleep epoch), from amdhv 627b9f1. Not called yet.
+    (refcounted EFER.SVME/VM_HSAVE_PA, the per-VMRUN ensure, the sleep epoch), from amdhv 627b9f1, and
+    `test_hvvmcb` (379 tests). Not called yet. Bench: kext, analyze, symbols, kclink green (HV 310 imports, none at 0).
+  - **Found for slice c (guest memory, O17):** `mach_vm_remap`, `vm_map_create`, `vm_fault`,
+    `mach_vm_wire_level_monitor`, `vm_page_wire_count` and `thread_set_no_smt` are in com.apple.kpi.private;
+    `get_task_map`, `vm_map_wire`/`unwire`, `vm_protect`, `vm_map_deallocate`, `pmap_find_phys` and
+    `mach_make_memory_entry_64` in com.apple.kpi.unsupported (KDK symbol sets, 25G241).
   - **Remaining:** item 2 slices b-e (VM/vCPU objects and the shared pages, the trap wiring, map/NPT/pinning, the
     run loop and exits, MSR/PIO/TPR/XCR0), items 3-8. The production build still publishes nothing.
 - **M2a: the M1 review's findings and the M2 core's tests, written first.**

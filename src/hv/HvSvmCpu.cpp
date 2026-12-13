@@ -64,6 +64,15 @@ IOLock *svmLock() {
 
 // One 4 KiB page per CPU, physically contiguous, below 2^52, addressed by physical address only (kIOMemoryMapperNone:
 // never DMA-mapped, no wait for the system mapper).
+void freeHostSave(uint32_t count) {
+	for (uint32_t i = 0; i < count; i++) {
+		if (gHostSave[i] != nullptr)
+			gHostSave[i]->release();
+		gHostSave[i] = nullptr;
+		gHostSavePa[i] = 0;
+	}
+}
+
 bool allocHostSave() {
 	if (gHostSaveCount != 0)
 		return true;
@@ -74,19 +83,19 @@ bool allocHostSave() {
 		IOBufferMemoryDescriptor *md = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
 			kernel_task, kIODirectionInOut | kIOMemoryPhysicallyContiguous | kIOMemoryMapperNone, 4096,
 			0x000FFFFFFFFFF000ull);
-		if (md == nullptr)
-			return false;
-		bzero(md->getBytesNoCopy(), 4096);
 		IOByteCount len = 0;
-		const addr64_t pa = md->getPhysicalSegment(0, &len, kIOMemoryMapperNone);
-		if (pa == 0 || len < 4096 || (pa & 0xFFF) != 0) {
-			md->release();
+		const addr64_t pa = md != nullptr ? md->getPhysicalSegment(0, &len, kIOMemoryMapperNone) : 0;
+		if (md == nullptr || pa == 0 || len < 4096 || (pa & 0xFFF) != 0) {
+			if (md != nullptr)
+				md->release();
+			freeHostSave(i);   // a later VM retries from a clean table
 			return false;
 		}
+		bzero(md->getBytesNoCopy(), 4096);
 		gHostSave[i] = md;
 		gHostSavePa[i] = pa;
 	}
-	gHostSaveCount = n;
+	__atomic_store_n(&gHostSaveCount, n, __ATOMIC_RELEASE);
 	return true;
 }
 
