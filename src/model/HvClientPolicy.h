@@ -2,8 +2,7 @@
 // Copyright (c) 2026 ownback and the Ryzentosh contributors.
 //
 // vm_create (task trap 0): the client policy and the argument rules, in AppleHV's order (ADR-0004 §4.12; A0 Q3; A1
-// RE note Q3; criterion 4). Pure logic over an abstract platform, host-testable, kernel-safe. M2a (PR CPU#14): the
-// declarations and a deliberately wrong stub; the host tests (test_hvpolicy.cpp) fail until M2b implements it.
+// RE note Q3; criterion 4). Pure logic over an abstract platform, host-testable, kernel-safe.
 //
 // The order (AppleHV `TASK_TRAP_vm_create`, 25G241; each step runs only if every earlier one passed):
 //  1. no proc (proc_self() NULL)                                              -> HV_ERROR
@@ -16,7 +15,7 @@
 //  6. the task already has a VM (its hv target is set)                         -> HV_ERROR
 // Then the VM is allocated (HvLimits.h: a full 256-VM table is HV_ERROR). There is no root check. Steps 5 and 6 give
 // the same answer, so their relative order is not observable. The mitigation bits of `flags` (bit 0 and up, §4.13,
-// O26) are M2b's, with the entitlement check §4.12 gives for turning one off.
+// O26) are HvMitigations.h's, applied after this check passes, with the entitlement rule for turning one off.
 
 #pragma once
 

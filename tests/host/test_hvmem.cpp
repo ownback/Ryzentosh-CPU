@@ -302,3 +302,52 @@ TEST(hvmem_no_free_binding_is_hv_error) {
 		CHECK(mapRange(m, i * k2M, k2M) == kHvSuccess);
 	CHECK(mapRange(m, 9 * k2M, k2M) == kHvError);
 }
+
+// ---- PR-stage RE 2 item 2 (added in M2b) ---------------------------------------------------------------------------
+
+TEST(hvmem_re2_maxprot) {
+	HvGuestMem m = fresh(k4K);
+	// MAXPROT R: the max is lowered; the current RW exceeds it -> HV_ERROR, the binding kept, clipped to R.
+	CHECK(hvMemMapMax(m, kPlatform, planOf(0, k2M, 0x100000000ull, kRwx), {true, kHvMemRead}) == kHvError);
+	CHECK(hvMemFault(m, kPlatform, 0x1000, kW) == HvNpfResult::Protection);
+	CHECK(hvMemFault(m, kPlatform, 0x1000, kR) == HvNpfResult::Resolved);
+	// Raising the current protection over the max fails; so does raising the max.
+	CHECK(hvMemProtect(m, kPlatform, 0, k2M, kRwx) == kHvError);
+	CHECK(hvMemProtectMax(m, kPlatform, 0, k2M, kHvMemRead, {true, kRwx}) == kHvError);
+	CHECK(hvMemProtectMax(m, kPlatform, 0, k2M, 0, {true, 0}) == kHvSuccess);   // lowering is fine
+	CHECK(hvMemFault(m, kPlatform, 0x1000, kR) == HvNpfResult::Protection);
+	CHECK(consistent(m));
+	HvGuestMem n = fresh(k4K);
+	CHECK(hvMemMapMax(n, kPlatform, planOf(0, k2M, 0x100000000ull, kHvMemRead), {true, kRwx}) == kHvSuccess);
+}
+
+TEST(hvmem_re2_unmap_ignores_holes_protect_does_not) {
+	HvGuestMem m = fresh(k4K);
+	CHECK(hvMemUnmap(m, kPlatform, 0, k2M) == kHvSuccess);   // nothing mapped: the result is ignored (RE 2)
+	CHECK(mapRange(m, 0, k2M) == kHvSuccess);
+	CHECK(mapRange(m, 2 * k2M, k2M) == kHvSuccess);
+	CHECK(hvMemProtect(m, kPlatform, 0, 3 * k2M, kHvMemRead) == kHvError);   // a hole at [2M, 4M) (M)
+	CHECK(hvMemFault(m, kPlatform, 0x1000, kW) == HvNpfResult::Resolved);    // unchanged
+	CHECK(hvMemUnmap(m, kPlatform, 0, 3 * k2M) == kHvSuccess);
+	CHECK(hvMemFault(m, kPlatform, 2 * k2M, kR) == HvNpfResult::NotMapped);
+	CHECK(consistent(m));
+}
+
+TEST(hvmem_re2_protect_merges_back) {
+	// Per-page protect (a dirty-tracking client) cuts bindings; protecting back merges them, so slots aren't used up.
+	HvGuestMem m = fresh(k4K);
+	CHECK(mapRange(m, 0, k2M) == kHvSuccess);
+	// Every other page read-only: each cut takes two slots, so the 8-slot table holds four; the fifth is HV_ERROR.
+	bool asExpected = true;
+	for (uint64_t page = 0; page < 8; page++)
+		asExpected = asExpected &&
+		             hvMemProtect(m, kPlatform, page * k4K * 2, k4K, kHvMemRead) == (page < 4 ? kHvSuccess : kHvError);
+	CHECK(asExpected);
+	CHECK(hvMemProtect(m, kPlatform, 0, k2M, kRwx) == kHvSuccess);
+	uint32_t used = 0;
+	for (const HvBinding &b : gBindings)
+		used += b.used ? 1u : 0u;
+	CHECK_EQ(used, 1u);
+	CHECK(hvMemFault(m, kPlatform, 0x1000, kW) == HvNpfResult::Resolved);
+	CHECK(consistent(m));
+}

@@ -111,8 +111,70 @@ TEST(hvmap_f_unaligned_is_rounded) {
 }
 
 TEST(hvmap_unknown_flags_ignored) {
-	// HV_MEMORY_MAXPROT's bit isn't recorded (PR-stage RE item 3 g), so only a bit far above any flag is used here.
+	// A bit far above any flag (HV_MEMORY_MAXPROT, 0x10, is RE 2's: hvmap_re2_maxprot).
 	const HvMapPlan p = hvPlanMap(item(0x1000, 0, 0x1000, kHvMemRead | (1ull << 40)), kOk);
 	CHECK(p.result == kHvSuccess);
 	CHECK(p.prot == kHvMemRead);
+}
+
+// ---- PR-stage RE 2 item 2 (added in M2b) ---------------------------------------------------------------------------
+
+TEST(hvmap_re2_maxprot) {
+	HvMaxProt m = hvMaxProtOf(kHvMemRead | kHvMemWrite);
+	CHECK(!m.set);
+	m = hvMaxProtOf(kHvMemRead | kHvMemMaxprot | (kHvMemRead << 5));
+	CHECK(m.set);
+	CHECK(m.prot == kHvMemRead);
+	m = hvMaxProtOf(kHvMemMaxprot | (0x1Full << 5));   // not validated: (flags >> 5) & 0xF
+	CHECK(m.set);
+	CHECK(m.prot == 0xF);
+	// The plan's current protection is the low four bits only.
+	const HvMapPlan p = hvPlanMap(item(0x1000, 0, 0x1000, kHvMemRead | kHvMemMaxprot | (7ull << 5)), kOk);
+	CHECK(p.result == kHvSuccess);
+	CHECK(p.prot == kHvMemRead);
+}
+
+TEST(hvmap_re2_protect_order) {
+	// a-c as map; then UEXEC without MBE, gpa + size > 2^48, size > 2^47, wrap: each HV_BAD_ARGUMENT.
+	HvMapFacts f = kOk;
+	f.vmActive = false;
+	CHECK(hvPlanProtect(item(0, 0, 0x1000), f).result == kHvNoDevice);
+	f = kOk;
+	f.copyinOk = false;
+	CHECK(hvPlanProtect(item(0, 0, 0x1000), f).result == kHvError);
+	HvMapItem bad = item(0, 0, 0x1000);
+	bad.space = 5;
+	CHECK(hvPlanProtect(bad, kOk).result == kHvBadArgument);
+	CHECK(hvPlanProtect(item(0, 0, 0x1000, kHvMemUexec), kOk).result == kHvBadArgument);
+	f = kOk;
+	f.mbe = true;
+	CHECK(hvPlanProtect(item(0, 0, 0x1000, kHvMemUexec), f).result == kHvSuccess);
+}
+
+TEST(hvmap_re2_protect_bounds) {
+	CHECK(hvPlanProtect(item(0, kHvGpaLimit - 0x1000, 0x1000), kOk).result == kHvSuccess);   // == 2^48 allowed
+	CHECK(hvPlanProtect(item(0, kHvGpaLimit - 0x1000, 0x2000), kOk).result == kHvBadArgument);
+	CHECK(hvPlanProtect(item(0, 0, kHvUvaLimit), kOk).result == kHvSuccess);                // size == 2^47 allowed
+	CHECK(hvPlanProtect(item(0, 0, kHvUvaLimit + 0x1000), kOk).result == kHvBadArgument);   // size > 2^47
+	CHECK(hvPlanProtect(item(0, ~0ull - 0xfff, 0x2000), kOk).result == kHvBadArgument);   // wraps
+	// The uva of the item is not used.
+	const HvMapPlan p = hvPlanProtect(item(~0ull, 0x2345, 0x1000, kHvMemRead), kOk);
+	CHECK(p.result == kHvSuccess);
+	CHECK(p.gpa == 0x2000);
+	CHECK(p.size == 0x2000);
+	CHECK(p.prot == kHvMemRead);
+}
+
+TEST(hvmap_re2_unmap_plan) {
+	HvMapFacts f = kOk;
+	f.vmActive = false;
+	CHECK(hvPlanUnmap(item(0, 0, 0x1000), f).result == kHvNoDevice);
+	f = kOk;
+	f.copyinOk = false;
+	CHECK(hvPlanUnmap(item(0, 0, 0x1000), f).result == kHvError);
+	const HvMapPlan p = hvPlanUnmap(item(0, 0x1800, 0x1000), kOk);
+	CHECK(p.result == kHvSuccess);
+	CHECK(p.gpa == 0x1000);
+	CHECK(p.size == 0x2000);
+	CHECK(hvPlanUnmap(item(0, ~0ull - 0xfff, 0x2000), kOk).result == kHvSuccess);
 }

@@ -105,3 +105,52 @@ TEST(hvpio_field_limits) {
 	for (uint32_t flags : kBadFlags)
 		CHECK(decode(block(0x3F8, 1, 0, 0xA03, flags), &n) == kHvBadArgument);
 }
+
+// ---- PR-stage RE 2 item 3 (added in M2b) ---------------------------------------------------------------------------
+
+TEST(hvpio_re2_any_size_skips_size_and_value) {
+	HvPioNotifier n = {};
+	CHECK(decode(block(0x3F8, 1, 0x1234, 0xA03, kHvIonAnySize), &n) == kHvSuccess);   // value doesn't fit 1 byte
+	CHECK(decode(block(0x3F8, 0, ~0ull, 0xA03, kHvIonAnySize), &n) == kHvSuccess);
+	CHECK(decode(block(0x3F8, 1, 0x1234, 0xA03, 0), &n) == kHvBadArgument);
+}
+
+TEST(hvpio_re2_copyin_size_and_field_order) {
+	HvPioNotifier n = {};
+	const Block k = block(0x3F8, 1, 0, 0xA03, 0);
+	CHECK(hvDecodePioBlock(k.b, 0x20, &n) == kHvError);   // anything but the 0x24-byte copy-in: HV_ERROR
+	CHECK(hvDecodePioBlock(nullptr, kHvPioBlockBytes, &n) == kHvError);
+	CHECK(decode(block(0x10000, 3, 0, 0xA03, 1, 1), &n) == kHvBadArgument);
+}
+
+TEST(hvpio_re2_only_a_plain_out_is_offered) {
+	CHECK(hvPioNotifierEligible(false, false, false));    // OUT
+	CHECK(!hvPioNotifierEligible(true, false, false));    // IN to a notified port: always exit 30
+	CHECK(!hvPioNotifierEligible(false, true, false));    // OUTS
+	CHECK(!hvPioNotifierEligible(false, false, true));    // REP
+	CHECK(!hvPioNotifierEligible(true, true, true));
+}
+
+TEST(hvpio_re2_value_is_full_rax) {
+	CHECK(hvPioNotifierValue(0x1122334455667788ull) == 0x1122334455667788ull);   // not masked to the size
+	HvPioNotifier n = {0x3F8, 1, 0x88, 0xA03, 0};
+	CHECK(!hvPioNotifierMatches(n, 0x3F8, 1, hvPioNotifierValue(0x1122334455667788ull)));
+	CHECK(hvPioNotifierMatches(n, 0x3F8, 1, hvPioNotifierValue(0x88)));
+	n.flags = kHvIonAnyValue;
+	CHECK(hvPioNotifierMatches(n, 0x3F8, 1, 0x1122334455667788ull));
+	CHECK(!hvPioNotifierMatches(n, 0x3F9, 1, 0x88));
+	CHECK(!hvPioNotifierMatches(n, 0x3F8, 2, 0x88));
+	n.flags = kHvIonAnyValue | kHvIonAnySize;
+	CHECK(hvPioNotifierMatches(n, 0x3F8, 4, 0));
+}
+
+TEST(hvpio_re2_fire_outcome) {
+	CHECK(!hvPioSendFailed(HvPioSend::Sent, 0));
+	CHECK(!hvPioSendFailed(HvPioSend::QueueFull, 0));               // dropped, but handled
+	CHECK(hvPioSendFailed(HvPioSend::QueueFull, kHvIonExitFull));
+	CHECK(hvPioSendFailed(HvPioSend::Error, 0));
+	CHECK(hvPioFireResolves(1, 0));
+	CHECK(hvPioFireResolves(3, 0));
+	CHECK(!hvPioFireResolves(0, 0));   // no match: exit 30, RIP unchanged
+	CHECK(!hvPioFireResolves(2, 1));
+}

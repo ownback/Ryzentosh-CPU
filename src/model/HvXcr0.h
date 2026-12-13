@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 ownback and the Ryzentosh contributors.
 //
-// The guest's XCR0 (ADR-0004 §4.10; addendum O14; criterion 4). Pure logic, host-testable, kernel-safe. M2a (PR
-// CPU#14): declarations and deliberately wrong stubs; the host tests (test_hvxcr0.cpp) fail until M2b.
+// The guest's XCR0 (ADR-0004 §4.10; addendum O14; criterion 4). Pure logic, host-testable, kernel-safe.
 //
 // Facts (AppleHV `static_init`, `prepare_misc`, `load_guest_fp_state`, `load_host_fp_state`, 25G241):
 //  - With XSAVE and OSXSAVE, the guest may set CPUID.(0xD,0).EAX & 0xE7 (x87, SSE, AVX, the three AVX-512 states;

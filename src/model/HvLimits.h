@@ -2,8 +2,7 @@
 // Copyright (c) 2026 ownback and the Ryzentosh contributors.
 //
 // AppleHV's limits and the APIC answer before A2 (ADR-0004 §4.3, §4.5; A0 Q1; A1 RE note Q3; addendum O13;
-// criterion 4). Pure logic, host-testable, kernel-safe. M2a (PR CPU#14): declarations and deliberately wrong stubs; the
-// host tests (test_hvpolicy.cpp) fail until M2b.
+// criterion 4). Pure logic, host-testable, kernel-safe.
 //
 // Facts (25G241):
 //  - 256 VMs system-wide (AppleHV `vm_alloc`): a full table makes vm_create answer HV_ERROR.

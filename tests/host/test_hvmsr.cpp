@@ -81,9 +81,9 @@ TEST(hvmsr_managed_msr_takes_the_index) {
 	CHECK_EQ(idx, 1u);
 	CHECK(hvDecodeManagedMsr(kHvMsrIndexMax, &idx) == kHvSuccess);
 	CHECK_EQ(idx, kHvMsrIndexMax);
-	// Above 0x99 refuses (the code isn't recorded); so does an MSR number passed by mistake (amdhv's old model).
-	CHECK(hvDecodeManagedMsr(kHvMsrIndexMax + 1, &idx) != kHvSuccess);
-	CHECK(hvDecodeManagedMsr(kMsrLstar, &idx) != kHvSuccess);
+	// Above 0x99 is HV_BAD_ARGUMENT (RE 2 item 2); so is an MSR number passed by mistake (amdhv's old model).
+	CHECK(hvDecodeManagedMsr(kHvMsrIndexMax + 1, &idx) == kHvBadArgument);
+	CHECK(hvDecodeManagedMsr(kMsrLstar, &idx) == kHvBadArgument);
 	CHECK(hvDecodeManagedMsr(kMsrTsc, &idx) == kHvSuccess);   // 0x10 is index 16 here, not the TSC
 	CHECK_EQ(idx, 0x10u);
 }
@@ -152,4 +152,158 @@ TEST(hvmsr_vz_native_set_works) {
 	CHECK_EQ(countClear(gMap), 2u * 11u - 1u);
 	const HvMsrPassthrough efer = hvMsrPassthrough(kMsrEfer, true, true);
 	CHECK(!efer.readNative && !efer.writeNative);
+}
+
+// ---- PR-stage RE 2 items 1, 2 and 4 (added in M2b) ------------------------------------------------------------------
+
+namespace {
+
+// An AMD CPU with SPEC_CTRL and PRED_CMD (the bench's Zen 4) and one with every optional MSR.
+HvMsrAllIds amdIds(bool all = false) { return hvMsrAllIdsAmd({true, all, true, all}); }
+
+uint64_t access(uint32_t index, uint32_t flags) { return static_cast<uint64_t>(flags) << 32 | index; }
+
+} // namespace
+
+TEST(hvmsr_re2_index_table) {
+	static const struct {
+		uint32_t index;
+		uint32_t msr;
+	} kRows[] = {
+		{0x07, 0x48},  {0x08, 0xC1},  {0x0F, 0xC8},  {0x10, 0x4C1}, {0x17, 0x4C8}, {0x18, 0x186}, {0x1F, 0x18D},
+		{0x20, 0x309}, {0x23, 0x30C}, {0x24, 0x38D}, {0x29, 0x392}, {0x2A, 0x329}, {0x2B, 0x1C8}, {0x2C, 0x1C9},
+		{0x2D, 0x1DD}, {0x2E, 0x1DE}, {0x2F, 0x680}, {0x4E, 0x69F}, {0x4F, 0x6C0}, {0x6E, 0x6DF}, {0x6F, 0xDC0},
+		{0x8E, 0xDDF}, {0x8F, 0xDA0}, {0x90, kMsrTsc}, {0x91, kMsrSysenterCs}, {0x93, kMsrSysenterEip},
+		{0x94, kMsrFsBase}, {0x95, kMsrGsBase}, {0x96, 0x1D9}, {0x97, 0x10A}, {0x98, 0x49}, {0x99, 0x10B},
+	};
+	for (const auto &row : kRows)
+		CHECK_EQ(hvMsrNumber(row.index), row.msr);
+	uint32_t mapped = 0;
+	for (uint32_t i = 1; i <= kHvMsrIndexMax; i++)
+		mapped += hvMsrNumber(i) != 0 ? 1u : 0u;
+	CHECK_EQ(mapped, kHvMsrIndexMax);   // every index 1..0x99 names an MSR
+}
+
+TEST(hvmsr_re2_index_0_is_refused) {
+	uint32_t idx = 999;
+	CHECK(hvDecodeManagedMsr(0, &idx) == kHvBadArgument);
+	CHECK_EQ(idx, 999u);
+	HvMsrAccess a = {};
+	CHECK(hvDecodeMsrAccess(access(0, 3), &a) == kHvBadArgument);
+	HvMsrState st = {};
+	CHECK(hvMsrManage(st, amdIds(), 0, true) == kHvBadArgument);
+	CHECK(hvMsrSetAccess(st, amdIds(), access(0, 3)) == kHvBadArgument);
+}
+
+TEST(hvmsr_re2_manage_codes) {
+	HvMsrState st = {};
+	const HvMsrAllIds ids = amdIds();
+	CHECK(hvMsrManage(st, ids, kHvMsrIndexMax + 1, true) == kHvBadArgument);
+	CHECK(hvMsrManage(st, ids, 0x18, true) == kHvUnsupported);   // an Intel PMU MSR: not in this CPU's msr_all_ids
+	CHECK(hvMsrManage(st, ids, 0x18, false) == kHvUnsupported);
+	CHECK(hvMsrManage(st, ids, 0x97, true) == kHvUnsupported);   // no ARCH_CAPABILITIES here
+	CHECK(hvMsrManage(st, ids, 1, true) == kHvSuccess);
+	CHECK(hvMsrIsManaged(st, 1));
+	CHECK(hvMsrManage(st, ids, 1, true) == kHvSuccess);           // again: still one entry
+	CHECK_EQ(st.managedCount, 1u);
+	// Above 0x8F: successful no-ops.
+	CHECK(hvMsrManage(st, ids, 0x90, true) == kHvSuccess);
+	CHECK(!hvMsrIsManaged(st, 0x90));
+	CHECK(hvMsrManage(st, ids, 0x96, false) == kHvSuccess);
+	CHECK(hvMsrManage(st, ids, 1, false) == kHvSuccess);
+	CHECK(!hvMsrIsManaged(st, 1));
+	CHECK_EQ(st.managedCount, 0u);
+}
+
+TEST(hvmsr_re2_pmc_twin_is_busy) {
+	HvMsrAllIds ids = amdIds();
+	for (uint32_t i = 0x08; i <= 0x17; i++)
+		hvMsrAllIdsSet(ids, i);   // a CPU whose msr_all_ids has the counters
+	HvMsrState st = {};
+	CHECK(hvMsrManage(st, ids, 0x08, true) == kHvSuccess);
+	CHECK(hvMsrManage(st, ids, 0x10, true) == kHvBusy);
+	CHECK(hvMsrManage(st, ids, 0x17, true) == kHvSuccess);
+	CHECK(hvMsrManage(st, ids, 0x0F, true) == kHvBusy);
+}
+
+TEST(hvmsr_re2_store_list_full) {
+	HvMsrState st = {};
+	st.managedCount = kHvMsrStoreMax;   // the store list also holds the backend's own entries
+	CHECK(hvMsrManage(st, amdIds(), 2, true) == kHvNoResources);
+}
+
+TEST(hvmsr_re2_set_access_rules) {
+	HvMsrAllIds ids = amdIds(true);
+	for (uint32_t i = 0x18; i <= 0x26; i++)
+		hvMsrAllIdsSet(ids, i);
+	HvMsrState st = {};
+	CHECK(hvMsrSetAccess(st, ids, access(kHvMsrIndexMax + 1, 3)) == kHvBadArgument);
+	CHECK(hvMsrSetAccess(st, amdIds(), access(0x30, 1)) == kHvUnsupported);
+	CHECK(hvMsrSetAccess(st, ids, access(2, 3)) == kHvBadArgument);   // 1..0x8F must be managed first
+	CHECK(hvMsrManage(st, ids, 2, true) == kHvSuccess);
+	CHECK(hvMsrSetAccess(st, ids, access(2, 1)) == kHvSuccess);
+	CHECK(hvMsrNativeOf(st, 2).readNative && !hvMsrNativeOf(st, 2).writeNative);
+	CHECK(hvMsrSetAccess(st, ids, access(2, 2 | 0x80)) == kHvSuccess);   // unknown flags ignored
+	CHECK(!hvMsrNativeOf(st, 2).readNative && hvMsrNativeOf(st, 2).writeNative);
+	// WRITE refused on 0x18-0x1F, 0x24, 0x26 and 0x96, nothing changed.
+	static const uint32_t kNoWrite[] = {0x18, 0x1F, 0x24, 0x26};
+	for (uint32_t i : kNoWrite) {
+		CHECK(hvMsrManage(st, ids, i, true) == kHvSuccess);
+		CHECK(hvMsrSetAccess(st, ids, access(i, 1)) == kHvSuccess);
+		CHECK(hvMsrSetAccess(st, ids, access(i, 3)) == kHvBadArgument);
+		CHECK(hvMsrNativeOf(st, i).readNative);   // unchanged by the refused call
+	}
+	CHECK(hvMsrManage(st, ids, 0x25, true) == kHvSuccess);
+	CHECK(hvMsrSetAccess(st, ids, access(0x25, 3)) == kHvSuccess);
+	CHECK(hvMsrSetAccess(st, ids, access(0x96, 2)) == kHvBadArgument);
+	CHECK(hvMsrSetAccess(st, ids, access(0x96, 1)) == kHvSuccess);   // no managed step above 0x8F
+	// 0x91-0x99: READ and WRITE independent.
+	CHECK(hvMsrSetAccess(st, ids, access(0x97, 2)) == kHvSuccess);
+	CHECK(!hvMsrNativeOf(st, 0x97).readNative && hvMsrNativeOf(st, 0x97).writeNative);
+	// Trap 4 drops the native access too.
+	CHECK(hvMsrManage(st, ids, 2, false) == kHvSuccess);
+	CHECK(!hvMsrNativeOf(st, 2).readNative && !hvMsrNativeOf(st, 2).writeNative);
+}
+
+TEST(hvmsr_re2_tsc_write_never_native) {
+	// RE 2 item 4: trap 10 on the TSC (0x90) changes only the read bit; WRITE is ignored and the trap succeeds.
+	HvMsrState st = {};
+	CHECK(hvMsrSetAccess(st, amdIds(), access(kHvMsrIndexTsc, 3)) == kHvSuccess);
+	CHECK(hvMsrNativeOf(st, kHvMsrIndexTsc).readNative);
+	CHECK(!hvMsrNativeOf(st, kHvMsrIndexTsc).writeNative);
+	CHECK(hvMsrSetAccess(st, amdIds(), access(kHvMsrIndexTsc, 2)) == kHvSuccess);
+	CHECK(!hvMsrNativeOf(st, kHvMsrIndexTsc).readNative);
+	uint32_t idx = 0;
+	CHECK(!hvMsrIndexOf(0x3B, &idx));   // TSC_ADJUST is not managed: guest accesses exit
+}
+
+TEST(hvmsr_re2_vz_enable_native_flow) {
+	// hv_vcpu_enable_native_msr(msr, true) = trap 3 then trap 10 with flags 3, for each of VZ's 11 (O16, RE 2 item 4).
+	HvMsrState st = {};
+	const HvMsrAllIds ids = amdIds();
+	for (uint32_t msr : kVzNative) {
+		uint32_t idx = 0;
+		CHECK(hvMsrIndexOf(msr, &idx));
+		CHECK(hvMsrManage(st, ids, idx, true) == kHvSuccess);
+		CHECK(hvMsrSetAccess(st, ids, access(idx, 3)) == kHvSuccess);
+		const HvMsrPassthrough p = hvMsrNativeOf(st, idx);
+		CHECK(p.readNative);
+		CHECK(p.writeNative == (msr != kMsrTsc));
+	}
+}
+
+TEST(hvmsr_re2_all_ids_amd) {
+	const HvMsrAllIds none = hvMsrAllIdsAmd({false, false, false, false});
+	for (uint32_t i = 0; i <= 6; i++)
+		CHECK(hvMsrAllIdsHas(none, i));
+	for (uint32_t i = 0x90; i <= 0x96; i++)
+		CHECK(hvMsrAllIdsHas(none, i));
+	uint32_t others = 0;
+	for (uint32_t i = 7; i < 0x90; i++)
+		others += hvMsrAllIdsHas(none, i) ? 1u : 0u;
+	CHECK_EQ(others, 0u);
+	CHECK(!hvMsrAllIdsHas(none, 0x97) && !hvMsrAllIdsHas(none, 0x98) && !hvMsrAllIdsHas(none, 0x99));
+	const HvMsrAllIds all = hvMsrAllIdsAmd({true, true, true, true});
+	CHECK(hvMsrAllIdsHas(all, 7) && hvMsrAllIdsHas(all, 0x97) && hvMsrAllIdsHas(all, 0x98) && hvMsrAllIdsHas(all, 0x99));
+	CHECK(!hvMsrAllIdsHas(all, kHvMsrIndexMax + 1));
 }

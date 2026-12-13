@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 ownback and the Ryzentosh contributors.
 //
-// The TPR (ADR-0004 §4.8; A1 RE note Q4; A0 Q5, Q7; criterion 4). Pure logic, host-testable, kernel-safe. M2a (PR
-// CPU#14): declarations and deliberately wrong stubs; the host tests (test_hvsvm.cpp) fail until M2b.
+// The TPR (ADR-0004 §4.8; A1 RE note Q4; A0 Q5, Q7; criterion 4). Pure logic, host-testable, kernel-safe.
 //
 // Facts:
 //  - VZ needs TPR-shadow semantics (proc bit 21, TPR threshold 0) but never supplies a virtual-APIC page: AppleHV keeps

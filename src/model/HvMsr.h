@@ -1,25 +1,30 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 ownback and the Ryzentosh contributors.
 //
-// The MSR traps and the MSR permission map (ADR-0004 §4.3, §4.10; A0 Q1, Q5; A1 RE note Q4; addendum O16;
-// criterion 4). Pure logic, host-testable, kernel-safe. M2a (PR CPU#14): declarations and deliberately wrong stubs;
-// the host tests (test_hvmsr.cpp) fail until M2b.
+// The MSR traps and the MSR permission map (ADR-0004 §4.3, §4.10; A0 Q1, Q5; A1 RE note Q4; addendum O16; PR-stage
+// RE 2 items 1, 2 and 4; criterion 4). Pure logic, host-testable, kernel-safe.
 //
-// Facts:
-//  - Thread traps 3 and 4 (managed MSR on/off) take the framework's MSR index (msr_addr_to_id(msr) >> 16), not the MSR
-//    number; AppleHV accepts an index <= 0x99. Thread trap 10 (set_msr_access) takes (flags << 32) | index, with
-//    READ (1) and WRITE (2) separate bits. hv_vcpu_enable_native_msr(msr, true) is thread trap 3, then thread trap 10
-//    with flags 3; false is thread trap 4 (RE note Q4).
-//  - The index -> MSR table is AppleHV's msr_rlut order (A0 Q5), numbers only (PROVENANCE.md). Indices 1..6 are
-//    STAR, LSTAR, CSTAR, SFMASK, KERNEL_GS_BASE, TSC_AUX (A0 Q5, agreeing with amdhv's re-derived table). The order
-//    of the entries after 0xda0 (TSC, SYSENTER_CS/ESP/EIP, FS/GS base, DEBUGCTL, 0x10a, 0x49, 0x10b) is A0's listing
-//    order, not yet confirmed index by index: the tests check only that each has an index and maps back.
-//  - VZ makes exactly these native (O16): 0xc0000081-84, 0xc0000100-102, 0x174-176 and 0x10.
+// Facts (AppleHV 3D8ED9BA, PR-stage RE 2):
+//  - Thread traps 3 and 4 (managed MSR on/off) take the framework's MSR index, not the MSR number. Thread trap 10
+//    (set_msr_access) takes (flags << 32) | index, with READ (1) and WRITE (2) separate bits; unknown flags are
+//    ignored. hv_vcpu_enable_native_msr(msr, true) is thread trap 3, then thread trap 10 with flags 3; false is
+//    thread trap 4 (RE note Q4).
+//  - The index -> MSR table is AppleHV's msr_rlut (154 entries; numbers only, PROVENANCE.md). Index 0 is a sentinel
+//    and is refused.
+//  - Traps 3/4: index 0 or above 0x99 -> HV_BAD_ARGUMENT; not in msr_all_ids -> HV_UNSUPPORTED; above 0x8F a
+//    successful no-op; trap 3 with the PMC twin (index +- 8 within 8..0x17) managed -> HV_BUSY; more than 0xFD stored
+//    entries -> HV_NO_RESOURCES. The order of the msr_all_ids check and the no-op above 0x8F is not recorded (M).
+//  - Trap 10: index 0 or above 0x99 -> HV_BAD_ARGUMENT; not in msr_all_ids -> HV_UNSUPPORTED; 1..0x8F must be
+//    managed, else HV_BAD_ARGUMENT; WRITE on 0x18-0x1F, 0x24, 0x26 or 0x96 -> HV_BAD_ARGUMENT, nothing changed;
+//    0x90 (TSC): only the read bit changes, WRITE ignored, success; 0x91-0x99: READ and WRITE independent.
+//  - msr_all_ids: indices 0-6 and 0x90-0x96 always; the others depend on CPUID. AppleHV's rules are Intel's; on AMD
+//    the backend offers only the MSRs this CPU has (design): SPEC_CTRL (7), ARCH_CAPABILITIES (0x97), PRED_CMD
+//    (0x98), FLUSH_CMD (0x99) when enumerated, and none of the Intel PMU/LBR/uncore ranges (8..0x8F otherwise).
+//  - VZ makes exactly these native (O16): 0xc0000081-84, 0xc0000100-102, 0x174-176 and 0x10. A guest TSC write is
+//    never native: it always exits to user space (RE 2 item 4), and SVM applies TSC_OFFSET to reads only.
 //  - MSRPM (AMD APM vol. 2 §15.11): 8 KiB, two bits per MSR (read intercept, then write intercept) in three 2 KiB
-//    ranges: 0000_0000-0000_1FFF at 0x000, C000_0000-C000_1FFF at 0x800, C001_0000-C001_1FFF at 0x1000.
-//  - SVM applies TSC_OFFSET to reads only, so a guest WRMSR to the TSC that isn't intercepted would write the host's
-//    TSC: a TSC write stays intercepted even when the client makes the TSC native (host safety). EFER is always
-//    intercepted (the VMCB holds the guest's).
+//    ranges: 0000_0000-0000_1FFF at 0x000, C000_0000-C000_1FFF at 0x800, C001_0000-C001_1FFF at 0x1000. EFER is
+//    always intercepted (the VMCB holds the guest's).
 
 #pragma once
 
@@ -31,6 +36,11 @@ constexpr uint32_t kHvMsrIndexMax = 0x99;
 constexpr uint32_t kHvMsrAccessRead = 1;
 constexpr uint32_t kHvMsrAccessWrite = 2;
 constexpr uint32_t kHvMsrpmBytes = 0x2000;
+constexpr uint32_t kHvMsrIndexManagedMax = 0x8F;   // traps 3/4 are no-ops above it
+constexpr uint32_t kHvMsrIndexTsc = 0x90;
+constexpr uint32_t kHvMsrIndexDebugctl = 0x96;
+constexpr uint32_t kHvMsrStoreMax = 0xFD;
+constexpr uint32_t kHvMsrWords = (kHvMsrIndexMax + 64) / 64;   // one bit per index 0..0x99
 
 constexpr uint32_t kMsrTsc = 0x10;
 constexpr uint32_t kMsrSysenterCs = 0x174, kMsrSysenterEsp = 0x175, kMsrSysenterEip = 0x176;
@@ -45,25 +55,57 @@ uint32_t hvMsrNumber(uint32_t index);
 // MSR number -> the framework's index; false if it has none.
 bool hvMsrIndexOf(uint32_t msr, uint32_t *index);
 
-// Thread traps 3 and 4: kHvSuccess and *index, or a refusal for an index above 0x99 (code not recorded, O25 style).
+// Thread traps 3 and 4's argument: kHvSuccess and *index, or HV_BAD_ARGUMENT for index 0 or above 0x99.
 uint32_t hvDecodeManagedMsr(uint64_t arg, uint32_t *index);
-
-struct HvMsrAccess {
-	uint32_t index;
-	bool read;    // READ: guest RDMSR passes through
-	bool write;   // WRITE: guest WRMSR passes through
-};
-// Thread trap 10.
-uint32_t hvDecodeMsrAccess(uint64_t arg, HvMsrAccess *out);
-
-// The MSRPM byte and the read-intercept bit of `msr` (the write-intercept bit is *bit + 1); false outside the ranges.
-bool hvMsrpmBit(uint32_t msr, uint32_t *byteOffset, uint32_t *bit);
 
 // What the backend applies for a client's pass-through request (host safety above).
 struct HvMsrPassthrough {
 	bool readNative;
 	bool writeNative;
 };
+
+struct HvMsrAccess {
+	uint32_t index;
+	bool read;    // READ: guest RDMSR passes through
+	bool write;   // WRITE: guest WRMSR passes through
+};
+// Thread trap 10's argument: HV_BAD_ARGUMENT for index 0 or above 0x99.
+uint32_t hvDecodeMsrAccess(uint64_t arg, HvMsrAccess *out);
+
+// msr_all_ids: one bit per index.
+struct HvMsrAllIds {
+	uint64_t bits[kHvMsrWords];
+};
+bool hvMsrAllIdsHas(const HvMsrAllIds &ids, uint32_t index);
+void hvMsrAllIdsSet(HvMsrAllIds &ids, uint32_t index);
+// What this AMD CPU has (the adapter reads CPUID: SPEC_CTRL from 8000_0008.EBX IBRS/SSBD or 7.0.EDX[26],
+// ARCH_CAPABILITIES from 7.0.EDX[29], PRED_CMD from 8000_0008.EBX[12] or 7.0.EDX[26], FLUSH_CMD from 7.0.EDX[28]).
+struct HvMsrCpuFacts {
+	bool specCtrl;
+	bool archCapabilities;
+	bool predCmd;
+	bool flushCmd;
+};
+HvMsrAllIds hvMsrAllIdsAmd(const HvMsrCpuFacts &facts);
+
+// One vCPU's managed set and native-access bits, zero-initialized at vcpu_create.
+struct HvMsrState {
+	uint64_t managed[kHvMsrWords];
+	uint64_t nativeRead[kHvMsrWords];
+	uint64_t nativeWrite[kHvMsrWords];
+	uint32_t managedCount;
+};
+// Thread trap 3 (enable true) and 4 (enable false). Trap 4 also drops the index's native access.
+uint32_t hvMsrManage(HvMsrState &state, const HvMsrAllIds &ids, uint64_t arg, bool enable);
+// Thread trap 10.
+uint32_t hvMsrSetAccess(HvMsrState &state, const HvMsrAllIds &ids, uint64_t arg);
+bool hvMsrIsManaged(const HvMsrState &state, uint32_t index);
+// The native access an index has now, after hvMsrPassthrough's host-safety rule.
+HvMsrPassthrough hvMsrNativeOf(const HvMsrState &state, uint32_t index);
+
+// The MSRPM byte and the read-intercept bit of `msr` (the write-intercept bit is *bit + 1); false outside the ranges.
+bool hvMsrpmBit(uint32_t msr, uint32_t *byteOffset, uint32_t *bit);
+
 HvMsrPassthrough hvMsrPassthrough(uint32_t msr, bool wantRead, bool wantWrite);
 
 // Applies hvMsrPassthrough to an MSRPM (a set bit intercepts). False if the MSR is outside the map.

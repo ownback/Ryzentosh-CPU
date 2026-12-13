@@ -2,8 +2,7 @@
 // Copyright (c) 2026 ownback and the Ryzentosh contributors.
 //
 // When SVM is on (ADR-0004 §4.6; A1 RE note Q3; Architect decision 2 at M0; criterion 5). Pure logic, host-testable,
-// kernel-safe. M2a (PR CPU#14): declarations and deliberately wrong stubs; the host tests (test_hvsvm.cpp) fail until
-// M2b.
+// kernel-safe.
 //
 // Facts and rules:
 //  - AppleHV turns VMX on in hv_vmx_vm_t::init and off in deinit: a global refcount over VM lifetime, not lazy per

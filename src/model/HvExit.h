@@ -3,8 +3,7 @@
 //
 // Exits: the SVM exit as the VMX exit the framework expects, and which exits the kernel resolves (ADR-0004 §4.8,
 // §4.10; A1 RE note Q3; addendum O4 and O17; PR-stage RE item 4 (O22); criterion 4). Pure logic, host-testable,
-// kernel-safe. M2a (PR CPU#14): declarations and deliberately wrong stubs; the host tests (test_hvexit.cpp) fail
-// until M2b.
+// kernel-safe.
 //
 // Resolved in the kernel, and only these (AppleHV `handle_exit`, 25G241); every other exit goes to user space with
 // its VMX reason, qualification and GPA, and the run returns HV_SUCCESS:
@@ -22,7 +21,10 @@
 // the kick bit.
 //
 // The translation (AMD APM vol. 2 appendix C exit codes and §15.7 EXITINFO; Intel SDM vol. 3 appendix C basic exit
-// reasons and table 28-x qualifications). Covered here: the exits the tests name; the rest of the table is M2b's.
+// reasons and table 28-x qualifications). Design, not RE (ruling 4 on PR CPU#14): VMRUN refused the state, and any SVM
+// code without a VMX twin, -> 0x80000000 | 33; VINTR -> 7 (interrupt window); IRET -> 8 (NMI window); the SVM-only
+// instructions (VMRUN 20, VMLOAD 21, VMSAVE 22, STGI/CLGI/SKINIT/INVLPGA 18) -> the nearest VMX instruction exit, which
+// clients answer with #UD.
 
 #pragma once
 

@@ -91,6 +91,9 @@ PM_MODEL   := src/model/PmGate.cpp src/model/CStateTable.cpp src/model/CpuJoin.c
 # The model code the HV PlugIn links (ADR-0004 §3.2, §4.2, §4.3): the probe gates, the start order, the publish and
 # the trap checks, with KernelShape's slide and bounds arithmetic and the CPU identity decoder.
 HV_MODEL   := src/model/HvProbe.cpp src/model/HvStart.cpp src/model/HvSupportPublish.cpp src/model/HvTraps.cpp \
+              src/model/HvClientPolicy.cpp src/model/HvLimits.cpp src/model/HvMsr.cpp src/model/HvPio.cpp \
+              src/model/HvMap.cpp src/model/HvGuestMem.cpp src/model/HvExit.cpp src/model/HvXcr0.cpp \
+              src/model/HvSvmEnable.cpp src/model/HvTpr.cpp src/model/HvMitigations.cpp \
               src/model/KernelShape.cpp src/model/Sha256.cpp src/model/CpuIdentity.cpp
 KEXT_HDRS  := $(wildcard src/kext/*.h) $(wildcard src/mceblock/*.h) $(wildcard src/pm/*.h) $(wildcard src/hv/*.h) \
               $(wildcard third_party/VirtualSMCSDK/*) \

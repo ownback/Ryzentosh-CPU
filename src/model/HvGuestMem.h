@@ -2,9 +2,8 @@
 // Copyright (c) 2026 ownback and the Ryzentosh contributors.
 //
 // Guest memory: bind at hv_vm_map, pin on the first NPT fault, unpin on unmap, protect and destroy, under a cap
-// (ADR-0004 §4.7, §8; addendum O17; PR-stage RE items 1 and 3; Architect rulings 7 and D4/D5; criterion 6). Pure
-// logic over an abstract platform, host-testable, kernel-safe. M2a (PR CPU#14): declarations and deliberately wrong
-// stubs; the host tests (test_hvmem.cpp) fail until M2b.
+// (ADR-0004 §4.7, §8; addendum O17; PR-stage RE items 1 and 3, RE 2 items 2 and 5; Architect rulings 7, D4 and D5;
+// criterion 6). Pure logic over an abstract platform, host-testable, kernel-safe.
 //
 // The model:
 //  - hvMemMap binds: the task's pages at [uva, uva + size) are shared at [gpa, gpa + size) as mach_vm_remap with
@@ -17,9 +16,18 @@
 //    Apple's "other kr" path).
 //  - hvMemUnmap, hvMemProtect and hvMemDestroy unpin every pinned page in their range (protect: the next fault pins
 //    again with the new protection).
-// Open parameters (the tests hold for any value): the cap's value and accounting (O19, D5, ruling 7), and the pin
-// unit, 4 KiB or 2 MiB (decided in M2b, D4). Whatever the unit, a pin never covers a GPA outside the binding (the
-// exit-48 contract stays exact for unmapped GPAs and MMIO) and every pinned byte counts against the cap.
+//  - A fault on a unit that is already (partly) pinned releases those pages first and pins the unit again, so the
+//    count stays exact whatever the unit (the kernel's NPT never faults on a present page but for a vCPU race).
+//  - Bindings: map makes one; unmap and protect of a sub-range cut it (design); protect merges neighbours that name
+//    contiguous task memory with the same protection. A cut that needs a slot the table doesn't have -> HV_ERROR
+//    (design: the table's capacity). Protect over a hole -> HV_ERROR (vm_protect's rule, M); unmap ignores holes
+//    (RE 2: the deallocation's result is ignored). MAXPROT (RE 2 item 2): the max can only be lowered and the
+//    current protection never exceeds it, else HV_ERROR (vm_protect's rule, M).
+// The pin unit is 4 KiB in the kernel (ruling 5 on PR CPU#14; any unit works here). The cap (D5, decided after RE 2
+// item 5): the kernel sets capBytes to UINT64_MAX and its pin hook checks each pin with XNU's
+// mach_vm_wire_level_monitor(pages) first; a refusal makes the pin fail (Failed: the run returns HV_ERROR). Pins are
+// not charged to the task's wire accounting, so the task's munlock can't drop them. Whatever the unit, a pin never
+// covers a GPA outside the binding (the exit-48 contract stays exact for unmapped GPAs and MMIO).
 
 #pragma once
 
@@ -40,6 +48,7 @@ struct HvBinding {
 	uint64_t uva;    // the task VA at map time
 	uint64_t size;
 	uint64_t prot;   // kHvMemRead/Write/Exec/Uexec
+	uint64_t maxProt;   // the max protection (HV_MEMORY_MAXPROT), kHvMemProtMask unless lowered
 };
 
 enum class HvBindResult : uint8_t { Ok, RemapFailed, ProtectFailed };
@@ -60,17 +69,24 @@ struct HvGuestMem {
 	HvBinding *bindings;
 	uint32_t capacity;
 	uint64_t pinnedBytes;
-	uint64_t capBytes;   // open (O19)
-	uint64_t pinUnit;    // open: 4 KiB or 2 MiB (M2b)
+	uint64_t capBytes;   // UINT64_MAX in the kernel (D5: XNU's wire limit, checked in the pin hook)
+	uint64_t pinUnit;    // 4 KiB in the kernel
 };
 
 // Step f-g of hv_vm_map for a plan that passed hvPlanMap: overlap with a binding -> HV_ERROR; RemapFailed -> HV_ERROR;
 // ProtectFailed -> HV_ERROR with the binding kept; no free binding -> HV_ERROR.
 uint32_t hvMemMap(HvGuestMem &mem, const HvMemPlatform &platform, const HvMapPlan &plan);
+// The same with HV_MEMORY_MAXPROT (HvMap.h hvMaxProtOf): a current protection above the new max -> HV_ERROR, the
+// binding kept with the protection clipped to the max.
+uint32_t hvMemMapMax(HvGuestMem &mem, const HvMemPlatform &platform, const HvMapPlan &plan, const HvMaxProt &max);
 // Task trap 5 (gpa and size rounded as hv_vm_map's). Any sub-range of a binding.
 uint32_t hvMemUnmap(HvGuestMem &mem, const HvMemPlatform &platform, uint64_t gpa, uint64_t size);
 // Task trap 6.
 uint32_t hvMemProtect(HvGuestMem &mem, const HvMemPlatform &platform, uint64_t gpa, uint64_t size, uint64_t prot);
+uint32_t hvMemProtectMax(HvGuestMem &mem, const HvMemPlatform &platform, uint64_t gpa, uint64_t size, uint64_t prot,
+                         const HvMaxProt &max);
+// The binding that holds gpa, or NULL.
+const HvBinding *hvMemFind(const HvGuestMem &mem, uint64_t gpa);
 // VM destroy and task_destroy.
 void hvMemDestroy(HvGuestMem &mem, const HvMemPlatform &platform);
 // An NPT fault at gpa with `access` (kHvAccess* bits).
