@@ -60,6 +60,8 @@ constexpr const char *kEntAppSandbox = "com.apple.security.app-sandbox";
 
 struct HvVm;
 
+// Once its VM is torn down a vCPU's rw, ro and roPage point into freed regions: anything that touches them (the
+// thread traps here; dispatch, preempt and the run loop in 2d) must pin the VM first (vcpuPin) or check dying.
 struct HvVcpu {
 	HvVm *vm;
 	uint32_t id;
@@ -311,6 +313,11 @@ uint32_t tVmCreate(uint64_t arg) {
 		proc_rele(c.proc);
 	if (r != kHvSuccess)
 		return r;
+	if (gTimerHz == 0) {
+		// No TSC frequency: the info block would advertise a 0 Hz preemption timer (+0xb0). Fail closed.
+		RCPU_HV_LOG("vm_create: machdep.tsc.frequency unavailable, no VM");
+		return kHvError;
+	}
 
 	uint32_t id = 0;
 	IOLockLock(gTargetLock);
@@ -339,11 +346,14 @@ uint32_t tVmCreate(uint64_t arg) {
 	r = hvVmCreateCopyoutResult(copyout(info, static_cast<user_addr_t>(args.infoUptr), sizeof info) == 0);
 	if (r == kHvSuccess) {
 		// Another thread of the task may have published a VM meanwhile: one VM per task, the loser answers HV_ERROR.
+		// gVms[id] goes in under the lock too: once the target is set another thread's vm_destroy may free the VM.
 		IOLockLock(gTargetLock);
-		if (hv_get_task_target() == nullptr)
+		if (hv_get_task_target() == nullptr) {
+			__atomic_store_n(&gVms[id], vm, __ATOMIC_RELEASE);
 			hv_set_task_target(vm);
-		else
+		} else {
 			r = kHvError;
+		}
 		IOLockUnlock(gTargetLock);
 	}
 	if (r != kHvSuccess) {
@@ -352,7 +362,6 @@ uint32_t tVmCreate(uint64_t arg) {
 		vmFreeStruct(vm);
 		return r;
 	}
-	__atomic_store_n(&gVms[id], vm, __ATOMIC_RELEASE);
 	return kHvSuccess;
 }
 
