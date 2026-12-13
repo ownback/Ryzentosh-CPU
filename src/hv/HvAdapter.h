@@ -16,7 +16,7 @@ namespace RcpuHv {
 // CPUID and VM_CR on the current CPU (§4.2; VM_CR is read only when CPUID reports SVM).
 RyzentoshCPUModel::HvCpuInfo readCpuInfo();
 
-// probe(): the gates; logs exactly one line (a fault on a no-go) and returns the reason.
+// probe(): the gates; returns the reason. The first call per boot logs one line (a fault on a no-go), later ones none.
 RyzentoshCPUModel::HvProbeReason probeHv();
 
 // start(): hvStart over the kernel. True when start() must return true.

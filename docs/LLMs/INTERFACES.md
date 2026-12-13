@@ -106,8 +106,9 @@ come with M2 (§4.13).
 - The PM PlugIn: subsystem `com.ryzentosh.cpu`, category `pm` (OS_LOG_DEFAULT until `start()` created it), each line
   prefixed `RyzentoshCPUPM:`. A refusal is exactly one `os_log_fault` line, `refused: <reason> (check <check>); the
   kernel's hlt idle stays`, without the check for `thread-start` and `worker-memory`.
-- The HV PlugIn: subsystem `com.ryzentosh.cpu`, category `hv`, each line prefixed `RyzentoshCPUHV:`. `probe()` logs
-  one line: `probe: SVM usable (NASID …, SVM EDX …, VM_CR …)`, or on a no-go one `os_log_fault`,
+- The HV PlugIn: subsystem `com.ryzentosh.cpu`, category `hv`, each line prefixed `RyzentoshCPUHV:`. The first
+  `probe()` of a boot logs one line: `probe: SVM usable (NASID …, SVM EDX …, VM_CR …)`, or on a no-go one
+  `os_log_fault`,
   `probe declined: <reason> (VM_CR …, read …); AppleHV takes the category`. Every start or publish failure is exactly
   one fault line (`start failed at <step>…`, `the thread trap table didn't register…`, `kern.hv_support not
   published: <reason>…`, or the step-5 `…root was mounted by step 5…`). The publish builds also log the kernel header

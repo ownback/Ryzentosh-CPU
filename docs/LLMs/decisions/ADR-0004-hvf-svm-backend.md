@@ -287,7 +287,7 @@ VMX), because Apple's test is vendor-specific code that never knew AMD.
 **Alternatives.**
 | | Mechanism | Verdict |
 |---|---|---|
-| A | Store from `start()` after the trap tables, through the address decoded from Apple's exported `hv_get_support()`, bounds-checked and verified through it (above) | **Chosen.** One data store; truthful (only after the backend exists and the CPU can run it); before user space by §3.2.1; one step, in our own code |
+| A | Store from a thread call that `start()` enters after the trap tables (ruling 5 at M1b), through the address decoded from Apple's exported `hv_get_support()`, bounds-checked and verified through it (above) | **Chosen.** One data store; truthful (only after the backend exists and the CPU can run it); before user space by §3.2.1; one step, in our own code |
 | A-L | The same store through `_hv_support_available` resolved by name with Lilu's `KernelPatcher::solveSymbol`, made by whichever of Lilu's `onPatcherLoad` callback and `start()` finished second (the first revision after review 1) | Doesn't depend on the code's shape, but needs Lilu. `requestAccess` answers TooLate if Lilu finalised first, which couldn't be ruled out. The callback runs from Lilu's thread call at the end of the PCI configuration, a second step with no code order before launchd. Superseded by A, which removes both |
 | B | OpenCore kernel patch of `vmx_hv_support()`/`hv_support_init()` | Patches Apple code; reports 1 even when our kext didn't load or SVM is off (a lie). Worse than first written: `vmx_hv_support()` also feeds `pmap_ept_support_ad`, which is followed by a read of a VMX capability MSR (`osfmk/x86_64/pmap.c`, around line 949), so forcing it to 1 would likely fault in `pmap_init` (review 1) |
 | C | Unregister xnu's `kern.hv_support` OID and register ours | Needs the unexported OID symbol anyway; rewrites the kernel's sysctl tree; races with readers |
@@ -361,7 +361,8 @@ publishes proves its own order (§3.2.1), and every other boot is D with a fault
 #### 3.2.1 Ordering before the first reader
 
 Review 1 accepted the store only if it is ordered before the first reader by argument, with no wait in `start()`
-(§12). With A, the store is the last step of our own `start()`; no other kext or thread takes part.
+(§12). With A, the store runs on our own thread call, which `start()` enters with no delay once the trap tables are
+registered (ruling 5 at M1b); no other kext takes part and nothing waits.
 
 **Facts (code order).**
 1. The PlugIn's personality matches IOResources with `IOResourceMatch` "IOKit", like AppleHV's (§4.1). xnu publishes
@@ -398,7 +399,8 @@ PlugIn's own start time is first measured by T1 on the first candidate boot.
 reaches our `start()`. IOResources jobs go to the head of the queue and always get a config thread
 (`IOService.cpp:6140-6151`). But `probeCandidates` starts each category's winner one after another on that thread
 (`IOService.cpp:4187-4254`), so a slow `start()` of another IOResources/"IOKit" driver delays ours. So does loading
-our libraries; Sandbox is the only one that isn't already loaded at that point (§4.1).
+our libraries; Sandbox is the only one that isn't already loaded at that point (§4.1). Since ruling 5 the store also
+waits for a thread-call thread to pick the call up: scheduling latency, with no dependency on another kext.
 
 **Per-boot proof (condition 8): the root-mount guard.**
 - xnu's `bsd_init()` sets `rootvnode` when it mounts the root, and only later starts launchd, the first user process.
@@ -421,7 +423,8 @@ our libraries; Sandbox is the only one that isn't already loaded at that point (
 - No kernel reader exists (the sweep, fact 4).
 
 This proof doesn't depend on remoted being the first reader, and it holds on every boot, not only on tested ones. A
-`start()` that runs late finds the root mounted at step 1 and takes D, visibly, instead of publishing late. If the root
+publish that runs late (a late `start()`, or a thread call picked up late) finds the root mounted at step 1 and takes
+D, visibly, instead of publishing late. If the root
 appears between steps 1 and 5, `HVSupportOrdered = false` records it. This replaces the old root-mount idea, which was
 rejected only under A-L's timing: there the store ran from a thread call queued at the end of the PCI configuration, 50
 ms before the root mount. A guard on launchd's existence (`proc_find(1)`) stays rejected: before `procinit()` the smr
@@ -457,9 +460,10 @@ subsection does, and PHASE2-PLAN's A1 bullet now points here.
 - **No TooLate case.**
   - Lilu hands out the patcher only through `onPatcherLoad` callbacks, and `requestAccess` answers TooLate once Lilu
     has finalised (§3.2 facts).
-  - The callback runs later, from a thread call. So A-L had two asynchronous steps and no code order before launchd.
-  - A is one step in our own thread call, entered at the end of `start()` (ruling 5), and the root-mount guard
-    proves its order on every boot that publishes (§3.2.1).
+  - The callback runs later, from Lilu's thread call at the end of the PCI configuration. So A-L had two
+    asynchronous steps, one of them another kext's, and no code order before launchd.
+  - A is one step on our own thread call, entered at once at the end of `start()` (ruling 5). Nothing can refuse it
+    as TooLate, and the root-mount guard proves its order on every boot that publishes (§3.2.1).
 - **The cost.** A gives up independence from the code's shape. The shape is fixed for the pinned build and checked
   before a build is approved (condition 7). A mismatch fails closed (below).
 
@@ -603,6 +607,8 @@ file is copied:
   - The sandbox library is new for this repo.
   - kpi.private isn't: the PM PlugIn already links it (`src/pm/Info.plist`, B1). Revision 6 corrects this; earlier
     revisions called it new.
+  - M1 declares and imports no sandbox symbol: the library arrives with M2's `vm_create` policy (§4.12) and gets
+    its `make kclink` proof then (§12 "M1b").
   - The RE reads OpenCore's KC mode as linking it for a non-Apple kext (medium confidence). The proof is still open
     (§11, O24).
 - Load order of the sandbox library. Sandbox is in the Boot KC, has no personality and depends on AMFI. The 25G241
@@ -1387,8 +1393,8 @@ both names in the notice.
   - If a future build changes that shape or moves the variable out of `__DATA,__common`, nothing is written: the
     backend still works and `kern.hv_support` stays 0, visibly (fail closed, T16). The per-build check (condition 7)
     finds the change before the build is approved.
-  - Each publish proves its own order (§3.2.1, condition 8). A boot whose `start()` comes after the root mount runs as
-    D, which the Orchestrator accepted, with T1 counting such boots (O15).
+  - Each publish proves its own order (§3.2.1, condition 8). A boot whose publish thread call runs after the root
+    mount runs as D, which the Orchestrator accepted, with T1 counting such boots (O15).
 - **No unload.** Once the trap tables are registered the PlugIn can't be stopped or unloaded until shutdown (§4.2);
   updating it needs a reboot, like any boot kext.
 - **CPU vulnerabilities the firmware leaves open.**
@@ -1518,7 +1524,7 @@ whose `start()` follows the root mount runs as D, and T1 counts such boots (§3.
 |---|---|---|
 | O19 | **The memory cap's value.** The cap stands. D5 is open until M2 (ruling 7): charging the task's user-wire accounting fails §4.7 (`munlock`). M2 decides between checking each pin against xnu's global wire limit without charging the task, and a documented fixed cap | Architect at M2 ([PR handoff, D5](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676061178); [rulings](https://github.com/ownback/Ryzentosh-CPU/pull/14#issuecomment-7676485738)), before M2's memory code |
 | O23 | **Docker Desktop's own pre-checks before VZ.** Read amdhv `docs/DOCKER_DESKTOP.md` and AMDVirt `docs/TESTING.md` first | research, then T6 |
-| O24 | **The OpenCore Boot KC link proof** (`make kclink`) for kpi.private and the sandbox library. Also: where it runs (dev box or bench), and whether OpenCore resolves kernel externals that are in no KPI set, such as `_hv_support_available` (in none of the 9 sets, O11) | `make kclink` at M1, with a probe symbol |
+| O24 | **The OpenCore Boot KC link proof** (`make kclink`). **kpi.private: answered at M1b** on the bench (25G241): the HV PlugIn links in the full pass and alone, every import resolved and every `hv_*` import nonzero (§12 "M1b"). Still open: the sandbox library (no import until M2's policy), and whether OpenCore resolves kernel externals that are in no KPI set, such as `_hv_support_available` (in none of the 9 sets, O11) | `make kclink` at M2 for the sandbox library; a probe symbol for the rest |
 | O25 | **The exact error for a `hv_vm_map` over an already-mapped gpa** (M: HV_ERROR) and the thread-trap answer for a NULL thread target (A0 records only task-trap answers) | RE, before M2's trap code |
 
 Revision 5's table, kept as the record:
@@ -1885,8 +1891,9 @@ Lead; the delta re-check of the #17 edits by claude-fable-5-2/high (reviewer).
 - **The link proof (O24, first part).** On the bench (25G241), `make kclink` links the HV PlugIn in the full pass and
   alone (hv-alone), every import resolved and none to 0. The `hv_*` imports, all nonzero: `hv_set_traps`,
   `hv_set_callbacks`, `hv_release_callbacks`, and in the publish builds `hv_get_support`. kpi.private therefore links
-  for a non-Apple kext. O24's second part, whether OpenCore resolves a kernel external that is in no KPI set
-  (`_hv_support_available`), wasn't probed: §3.2's decode stands.
+  for a non-Apple kext. Not covered yet: the sandbox library of §4.1, which M1 neither declares nor imports (it comes
+  with M2's `vm_create` policy, §4.12, and its kclink proof then), and whether OpenCore resolves a kernel external
+  that is in no KPI set (`_hv_support_available`), which wasn't probed: §3.2's decode stands.
 - **What `start()` publishes at M1:** the callbacks (dispatch, preempt, thread_destroy, task_destroy and
   volatile_state do nothing, since M1 never sets a target; suspend and resume keep the clock commpage; memory_pressure
   NULL); the clock commpage (§4.11, generation 1); `kern.hv`, `kern.hv.clock.tsc_base`, `.tsc_clock_last` and

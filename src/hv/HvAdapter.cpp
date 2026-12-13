@@ -136,6 +136,9 @@ constexpr uint32_t kPublishDelaySeconds = RCPU_HV_T16 == 3 ? 30 : 0;   // T16 (c
 // ---- State ----------------------------------------------------------------------------------------------------------
 
 os_log_t gHvLog;
+// probe()'s line is logged once per boot: every publishResource re-registers IOResources, and while the category is
+// still empty (a no-go, until AppleHV's personality loads from the System KC) IOKit may probe this personality again.
+bool gProbeLogged;
 
 // The unload gate (ruling 4): set before hv_set_traps(TASK) is called, cleared only if that call failed.
 bool gTrapsRegistered;
@@ -550,6 +553,9 @@ HvProbeReason probeHv() {
 	initHvLog();
 	const HvCpuInfo c = readCpuInfo();
 	const HvProbeReason reason = hvProbe(c);
+	bool expected = false;
+	if (!__atomic_compare_exchange_n(&gProbeLogged, &expected, true, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+		return reason;
 	if (reason == HvProbeReason::None)
 		RCPU_HV_LOG("probe: SVM usable (NASID %u, SVM EDX 0x%08x, VM_CR 0x%llx); taking the AppleHV category",
 		            c.svmEbx, c.svmEdx, c.vmCr);
