@@ -6,7 +6,8 @@
 //
 // RyzentoshCPU refuses the unload (_antimain fails, and libkmodc++'s _stop honours that): VirtualSMC keeps our key
 // objects (and so our vtables and code) for the life of the system, the same reason VirtualSMC's own plugins refuse
-// to stop. The MCE block PlugIn holds no such references and unloads normally.
+// to stop. It also owns the machdep.ryzentosh sysctl parents, which the PlugIns' nodes hang under and which are never
+// unregistered (RyzentoshCPUSysctl.cpp). The MCE block PlugIn holds no such references and unloads normally.
 
 #include <mach/mach_types.h>
 

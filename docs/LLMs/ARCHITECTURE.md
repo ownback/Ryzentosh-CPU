@@ -15,6 +15,7 @@ One kext, **RyzentoshCPU.kext** (`com.ryzentosh.cpu`), with two PlugIns, both ke
 | `src/model/CpuIdentity.*` | CPUID vendor/family/model decode, the family-19h gate, CCD register offset table | pure, host-tested |
 | `src/model/RefreshPolicy.*` | Read-triggered refresh delay, the single power follow-up, when to submit to VirtualSMC | pure, host-tested |
 | `src/kext/RyzentoshCPU.*` | IOService on PCI 00:00.0 (AMD root complex): SMN access, refresh, VirtualSMC plugin (single-owner claim) | kernel |
+| `src/kext/RyzentoshCPUSysctl.*`, `SysctlParents.h` | The `machdep.ryzentosh` and `.cpu` sysctl parents (IOResources service) and how a PlugIn finds them at run time (INTERFACES.md, sysctl) | kernel |
 | `src/kext/SensorKeys.*` | The never-freed sensor cache and the `VirtualSMCValue` subclass behind TCXc/PCPT | kernel (readAccess in any context) |
 | `src/mceblock/RyzentoshCPUMCEBlock.*`, `Info.plist` | The PlugIn: holds the `AppleIntelMCEInterruptController` match category on IOPlatformExpertDevice (AMD only) | kernel |
 | `src/kext/Platform.h` | CPUID, `rdmsr_carefully`, clocks (absolute + time asleep), `os_log` | kernel |
@@ -31,7 +32,8 @@ One kext, **RyzentoshCPU.kext** (`com.ryzentosh.cpu`), with two PlugIns, both ke
 
 - **Bundle:** `RyzentoshCPU.kext/Contents/PlugIns/RyzentoshCPUPM.kext`, `com.ryzentosh.cpu.pm`. Its own OpenCore
   entry, so it can be disabled alone (rollback, §9). Kernel KPIs and IOACPIFamily only; it never imports Lilu or
-  VirtualSMC, and it shares no code or state at run time with the sensor kext or the MCE PlugIn. The kmod refuses to
+  VirtualSMC, and it shares no code or state with the sensor kext or the MCE PlugIn. Its one run-time contact with the
+  main kext is the sysctl parent, found over IOKit (INTERFACES.md, sysctl). The kmod refuses to
   unload: a registered dispatch table can't be withdrawn.
 - **Start:** the personality matches IOResources. `start()` takes the single-instance claim, publishes
   `CStatesPhase` "waiting for platform" and starts one kernel thread. Everything else runs on that thread.
@@ -52,6 +54,7 @@ One kext, **RyzentoshCPU.kext** (`com.ryzentosh.cpu`), with two PlugIns, both ke
 
 - `RyzentoshCPU::probe/start` (personality `RyzentoshCPU`: IOPCIDevice, host-bridge class, vendor 1022, bus/dev/fn 0,
   AMD family 19h).
+- `RyzentoshCPUSysctl::start` (personality `RyzentoshCPUSysctl`: IOResources) and its `callPlatformFunction`.
 - `RyzentoshCPUMCEBlock::probe/start` (personality `RyzentoshCPUMCEBlock`: IOPlatformExpertDevice, category
   `AppleIntelMCEInterruptController`, score 1000).
 - `RyzentoshCPUPM::start` (personality `RyzentoshCPUPM`: IOResources) and its worker, `RyzentoshCPUPM::workerMain`.

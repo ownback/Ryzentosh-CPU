@@ -18,6 +18,8 @@ after an idle returns the pre-idle value.
 - `RyzentoshCPU` on `GNBD@0` (IOPCIDevice 1022:14d8 here), registered. Properties: `SMCKeys` (string, the keys served;
   set once VirtualSMC accepted the plugin),
   `CCDTemperatureSensors` (number, diagnostic for the topology work).
+- `RyzentoshCPUSysctl` (main kext, `com.ryzentosh.cpu`) on `IOResources`, category `RyzentoshCPUSysctl`, registered.
+  No properties. It owns the `machdep.ryzentosh` sysctl parents (see sysctl below).
 - `RyzentoshCPUMCEBlock` (PlugIn `com.ryzentosh.cpu.mceblock`) on `IOPlatformExpertDevice`, category
   `AppleIntelMCEInterruptController`, AMD only. Not registered. Needs no other kext.
 - `RyzentoshCPUPM` (PlugIn `com.ryzentosh.cpu.pm`, B1) on `IOResources`, category `RyzentoshCPUPM`. Needs no other
@@ -35,8 +37,32 @@ after an idle returns the pre-idle value.
 
 Read-only strings under `machdep.ryzentosh.cpu.cstate`, created only after a registration (ADR-0002 §12 item 23):
 `states` (each shared table: type, method, address, exit latency), `usage` (entries per state, summed over CPUs) and
-`time_ns` (time per state in ns, summed over CPUs). The PM PlugIn creates the `machdep.ryzentosh` and `.cpu` nodes
-for now; they move to the main kext before A1 (review N1).
+`time_ns` (time per state in ns, summed over CPUs).
+
+**The parents (review N1, done in A1, ownback/Ryzentosh#92).** The main kext owns the `machdep.ryzentosh` and
+`machdep.ryzentosh.cpu` nodes (same names, flags and descriptions as B1's). Its `RyzentoshCPUSysctl` service registers
+them once in `start()` and then publishes itself. The PlugIns register only their own node under `.cpu`. B1's
+`cstate` node and its three leaves keep their names, types, access and handlers.
+
+- **Mechanism: a runtime lookup over IOKit, with no link dependency** (`src/kext/SysctlParents.h`).
+  - A PlugIn installs a first-publish notification for `RyzentoshCPUSysctl`, which fires now or later, so load order
+    doesn't matter.
+  - In the handler it calls `callPlatformFunction("RyzentoshCPUSysctlCpuList", …)` to get the `.cpu` children list.
+  - It sets its node's `oid_parent` to that list and registers the node and leaves, once (a compare-and-swap).
+- **Why not the alternatives:**
+  - *Symbol export* would mean an OSBundleLibraries dependency on `com.ryzentosh.cpu`. That pulls in VirtualSMC and
+    Lilu, which the PlugIns must not need (ADR-0001 §5, ADR-0002 §5.1). It would also break `make kclink`'s
+    PlugIn-alone links.
+  - *Walking `sysctl__machdep_children` by name* runs without xnu's sysctl lock and depends on xnu's private list
+    layout.
+  - *Publishing the pointer as a property* would show a kernel address in `ioreg`.
+- **Absent parents fail closed.** If the main kext isn't loaded or its service never starts, the PM PlugIn logs one
+  line (`… the cstate sysctls wait for it`) and registers nothing. The parents can't already be present twice: a
+  PlugIn never registers a parent.
+- **Unload rule.** The main kext never unregisters a parent: there is no `stop`/`free` path, and the kmod refuses to
+  unload (`RCPU_REFUSE_UNLOAD=1`, Makefile `kmod_cpu.o`). So the parents outlive every child. A PlugIn that can unload
+  must unregister its own children first. The PM PlugIn never unloads (`RCPU_REFUSE_UNLOAD=1`, Makefile:122).
+- The main kext links `com.apple.kpi.bsd` for `sysctl_register_oid` and `sysctl__machdep_children`.
 
 ## Logging
 

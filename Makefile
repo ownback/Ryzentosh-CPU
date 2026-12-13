@@ -41,7 +41,7 @@ endif
 
 MODEL_SRCS := $(wildcard src/model/*.cpp)
 MODEL_HDRS := $(wildcard src/model/*.h)
-KEXT_SRCS  := src/kext/RyzentoshCPU.cpp src/kext/SensorKeys.cpp
+KEXT_SRCS  := src/kext/RyzentoshCPU.cpp src/kext/RyzentoshCPUSysctl.cpp src/kext/SensorKeys.cpp
 MCE_SRCS   := src/mceblock/RyzentoshCPUMCEBlock.cpp
 PM_SRCS    := $(wildcard src/pm/*.cpp)
 # The model code the sensor kext links: decoders, the power meter, the refresh policy and the SMC encoding; nothing
