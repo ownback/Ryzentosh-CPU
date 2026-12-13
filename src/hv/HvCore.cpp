@@ -6,8 +6,8 @@
 //
 // M2b items 2b and 2c: VM and vCPU creation and destruction, the regions and the info block, the address spaces and
 // guest memory (HvMem.cpp), the slot cache traps (7, 11, 12), set_apic_address, invalidate_tlb, the kick mask, and the
-// callbacks. The run loop (2d) and the MSR, PIO and TSC traps (2e) answer HV_ERROR until their slice lands, so no
-// guest can run yet.
+// callbacks. 2d: thread traps 0 and 1 run the vCPU (HvSvmVcpu.cpp, whose objects are built before the vCPU is
+// published and freed with it). The MSR, PIO and TSC traps (2e) answer HV_ERROR until their slice lands.
 //
 // Lifetime (§4.4, §4.5): a VM is the task's target. gTargetLock guards every VM's refs, inFlight and dying. A task
 // trap pins the VM it re-resolves from hv_get_task_target() (the target xnu passed may be stale); vm_destroy or
@@ -35,6 +35,7 @@
 
 #include "../kext/Platform.h"
 #include "../model/HvClientPolicy.h"
+#include "../model/HvDeadline.h"
 #include "../model/HvLimits.h"
 #include "../model/HvMap.h"
 #include "../model/HvMsr.h"
@@ -42,7 +43,9 @@
 #include "../model/HvVcpuIf.h"
 #include "../model/HvXcr0.h"
 #include "HvMem.h"
+#include "HvObjects.h"
 #include "HvSvmCpu.h"
+#include "HvSvmVcpu.h"
 
 using namespace RyzentoshCPUModel;
 
@@ -61,60 +64,9 @@ namespace {
 constexpr const char *kEntDisableMitigations = "com.apple.developer.vm.disable-mitigations";
 constexpr const char *kEntAppSandbox = "com.apple.security.app-sandbox";
 
-struct HvVm;
-
-// Once its VM is torn down a vCPU's rw, ro and roPage point into freed regions: anything that touches them (the
-// thread traps here; dispatch, preempt and the run loop in 2d) must pin the VM first (vcpuPin) or check dying.
-struct HvVcpu {
-	HvVm *vm;
-	uint32_t id;
-	uint8_t *rw;   // this vCPU's RW slot (kernel address)
-	uint8_t *ro;   // its RO slot
-	uint8_t *roPage;
-	uint64_t options;
-	uint32_t space;
-	uint64_t apicGpa;
-	uint32_t apicSpace;
-	volatile uint8_t debugState;   // volatile_state(HV_DEBUG_STATE): the thread has host debug state
-	volatile uint8_t flushRequested;   // vcpu_invalidate_tlb: the next entry flushes this vCPU's ASID (HvNpt.h)
-	uint64_t vmcs[kHvSlotCount];   // the kernel's copy of every VMCS slot (2d keeps it in step with the VMCB)
-	uint64_t drs[5];               // DR0-3, DR6
-};
-
-struct HvVm {
-	// gTargetLock.
-	uint32_t refs;
-	uint32_t inFlight;
-	bool dying;
-	bool tornDown;
-	// Set at creation, read-only after.
-	uint32_t id;
-	IOLock *lock;
-	IOBufferMemoryDescriptor *rwMd;
-	IOBufferMemoryDescriptor *roMd;
-	IOMemoryMap *rwMap;
-	IOMemoryMap *roMap;
-	IOMemoryMap *commMap;
-	uint8_t *rw;
-	uint8_t *ro;
-	HvVcpuIfLayout layout;
-	uint64_t caps[kHvCapCount];
-	uint64_t flags;
-	uint32_t mitigations;
-	// lock.
-	uint64_t vcpuUsed;
-	HvVcpu *vcpus[kHvVcpuMax];
-	uint64_t spaceFree;
-	uint64_t spaceReserved;   // ids a space_create holds until its copyout is done (hvSpaceReserve)
-	HvSpaceMem *spaces[kHvMaxSpaces];   // [0] from creation; the others with their id
-	// Atomics.
-	volatile uint64_t guestCpus;   // CPUs that may be in guest mode for this VM (2d's run loop; HvMem.h)
-	uint64_t kickMask;   // task trap 13 (vm+0x28 on AppleHV): the run loop takes its bit (2d)
-};
-
 IOLock *gTargetLock;
 HvVmTable gVmTable;            // gTargetLock
-HvVm *gVms[kHvMaxVms];         // published with release stores; the suspend/resume walk reads them (2d)
+HvVm *gVms[kHvMaxVms];         // published with release stores; the suspend/resume walk reads them (2e)
 uint32_t gMitSupported;
 uint32_t gMitGlobal;           // kern.hv.vmx_mitigations (item 4 publishes it)
 uint64_t gTimerHz;
@@ -333,6 +285,8 @@ uint32_t tVmCreate(uint64_t arg) {
 		RCPU_HV_LOG("vm_create: machdep.tsc.frequency unavailable, no VM");
 		return kHvError;
 	}
+	if (!svmRunReady())
+		return kHvError;   // svmRunInit logged why (no NPT, NRIP save or XSAVE)
 
 	uint32_t id = 0;
 	IOLockLock(gTargetLock);
@@ -531,10 +485,12 @@ uint32_t tVcpuCreate(HvVm *vm, uint64_t arg) {
 		IOFree(v, sizeof(HvVcpu));
 		return r;
 	}
-	if (copyout(&id, static_cast<user_addr_t>(a[0]), sizeof id) != 0) {
+	v->svm = svmStateAlloc(v);   // the reserved slot's FP areas are this reservation's alone
+	if (v->svm == nullptr || copyout(&id, static_cast<user_addr_t>(a[0]), sizeof id) != 0) {
 		IOLockLock(vm->lock);
 		hvVcpuSlotFree(&vm->vcpuUsed, id);
 		IOLockUnlock(vm->lock);
+		svmStateFree(v->svm);
 		IOFree(v, sizeof(HvVcpu));   // never published
 		return kHvError;
 	}
@@ -549,8 +505,12 @@ uint32_t tVcpuCreate(HvVm *vm, uint64_t arg) {
 }
 
 uint32_t tVcpuInterrupt(HvVm *vm, uint64_t mask) {
-	// A non-APIC VM: set each vCPU's kick bit (AppleHV vm+0x28); the run loop exits with reason 1 (2d sends the IPI).
+	// A non-APIC VM: set each vCPU's kick bit (AppleHV vm+0x28), then interrupt the ones in guest mode; the run loop
+	// reads the bit after it published its CPU, so a vCPU about to enter sees it (HvSvmVcpu.cpp).
+	IOLockLock(vm->lock);
 	(void)__atomic_fetch_or(&vm->kickMask, mask, __ATOMIC_SEQ_CST);
+	svmKick(vm, mask);
+	IOLockUnlock(vm->lock);
 	return kHvSuccess;
 }
 
@@ -564,6 +524,7 @@ void vcpuDetachAndFree(HvVcpu *v) {
 		hvVcpuSlotFree(&vm->vcpuUsed, v->id);
 	}
 	IOLockUnlock(vm->lock);
+	svmStateFree(v->svm);   // waits out the deadline callout
 	IOFree(v, sizeof(HvVcpu));
 	vmDrop(vm);
 }
@@ -689,6 +650,12 @@ uint32_t threadTrap(uint32_t index, HvVcpu *v, uint64_t arg) {
 		r = apic.result;
 	} else {
 		switch (index) {
+		case 0:
+			r = svmRun(v, false, kHvDeadlineForever);
+			break;
+		case 1:
+			r = svmRun(v, true, arg);
+			break;
 		case 2:
 			// AppleHV flushes every CPU now (mp_cpus_call); this vCPU's thread is out of guest mode here, and its ASID is
 			// only live on the CPU it last ran on, so flushing it at the next entry is the same (HvNpt.h).
@@ -714,7 +681,7 @@ uint32_t threadTrap(uint32_t index, HvVcpu *v, uint64_t arg) {
 			r = tCapWrite(v, arg);
 			break;
 		default:
-			r = kHvError;   // 0, 1 run (2d); 3, 4, 10 MSRs (2e)
+			r = kHvError;   // 3, 4, 10 MSRs (2e)
 			break;
 		}
 	}
@@ -749,10 +716,16 @@ bool coreAlloc() {
 	if (sysctlbyname("machdep.tsc.frequency", &tscHz, &len, nullptr, 0) != 0 || tscHz <= 0)
 		tscHz = 0;
 	gTimerHz = hvPreemptionTimerHz(static_cast<uint64_t>(tscHz));
+	if (!svmRunInit(static_cast<uint64_t>(tscHz))) {
+		IOLockFree(gTargetLock);
+		gTargetLock = nullptr;
+		return false;
+	}
 	return true;
 }
 
 void coreFree() {
+	svmRunFree();
 	IOLockFree(gTargetLock);
 	gTargetLock = nullptr;
 }
