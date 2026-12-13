@@ -594,8 +594,12 @@ uint32_t tReadDrs(HvVcpu *v) {
 uint32_t tSetSpace(HvVcpu *v, uint64_t arg) {
 	IOLockLock(v->vm->lock);
 	const bool ok = hvSpaceValid(v->vm->spaceFree, arg);
-	if (ok)
-		v->space = static_cast<uint32_t>(arg);   // 2c: the space's nCR3 and a fresh ASID
+	if (ok && v->space != arg) {
+		v->space = static_cast<uint32_t>(arg);
+		// Another space's translations under the same ASID: flush at the next entry (generations of two spaces may
+		// be equal, so the NPT generation alone can't tell).
+		__atomic_store_n(&v->flushRequested, static_cast<uint8_t>(1), __ATOMIC_RELEASE);
+	}
 	IOLockUnlock(v->vm->lock);
 	return ok ? kHvSuccess : kHvBadArgument;
 }

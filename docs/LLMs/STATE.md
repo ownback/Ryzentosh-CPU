@@ -81,7 +81,7 @@ Updated: 2026-12-13 (A1 milestone M2b in progress, by the Developer claude-opus-
   - **Item 2, slice c** (4ab6884, ba3a0a7): `src/model/HvNpt` (NPT entries, the flush rule, per-CPU ASIDs) and
     `src/hv/HvMem`: map/unmap/protect through the model, one NPT per space, 4 KiB pins from the task range with
     `mach_vm_wire_level_monitor(1)` first (ruling 1 Option B; no object capture: no KPI pins from a memory entry, an
-    O17 deviation), unpin = clear, bump the generation, `mp_cpus_call(SYNC)` the VM's guest CPUs, then release.
+    O17 deviation), unpin = clear, bump the generation, `mp_cpus_call(SYNC = 0, checked in the KDK)` the VM's guest CPUs, then release.
     `make test` 400 tests; bench kext/symbols/kclink green, HV 339 imports, none at 0.
   - **No commit is an EFI candidate before 2d:** from 3b443bd a publishing variant can create a VM, but no vCPU can
     run (traps 0/1 answer HV_ERROR). The first candidate is the first commit with the run loop.

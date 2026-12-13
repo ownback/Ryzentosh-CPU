@@ -20,7 +20,9 @@
 // Facts (25G241; KDK symbol sets): IOMemoryDescriptor::withAddressRange(addr, len, options, task) and
 // IOBufferMemoryDescriptor::inTaskWithPhysicalMask in com.apple.kpi.iokit; mp_cpus_call and
 // mach_vm_wire_level_monitor in com.apple.kpi.private. Their prototypes are xnu's (osfmk/i386/mp.h,
-// osfmk/vm/vm_user.c; studied only): mp_sync_t SYNC is 2, cpumask_t a 64-bit mask.
+// osfmk/vm/vm_user.c; studied only): mp_sync_t SYNC is 0 (checked in the KDK kernel: mode 2 takes the untracked
+// NOSYNC path, mode 0 waits), cpumask_t a 64-bit mask. mach_vm_wire_level_monitor(int64 pages) answers 0, or 6
+// (KERN_RESOURCE_SHORTAGE) over vm_global_user_wire_limit (KDK disassembly).
 
 #include "HvMem.h"
 
@@ -43,7 +45,7 @@ namespace RcpuHv {
 
 namespace {
 
-constexpr uint32_t kMpSync = 2;
+constexpr uint32_t kMpSync = 0;   // mp_sync_t {SYNC, ASYNC, NOSYNC}: mp_cpus_call1 skips the wait for 2
 
 struct NptNode {
 	uint64_t *table;
