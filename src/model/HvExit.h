@@ -56,15 +56,29 @@ constexpr uint64_t kSvmExitInvalid = ~0ull;
 
 struct HvSvmExit {
 	uint64_t code;
-	uint64_t info1;   // EXITINFO1
-	uint64_t info2;   // EXITINFO2
+	uint64_t info1;     // EXITINFO1
+	uint64_t info2;     // EXITINFO2
+	uint64_t rip;       // the guest RIP the exit saved
+	uint64_t nextRip;   // NRIP (0: not saved for this exit)
 };
 
+// The exit as the VMCS's exit-information slots (81..91) report it.
 struct HvVmxExit {
 	uint32_t reason;
 	uint64_t qualification;
 	uint64_t gpa;
+	uint32_t intrInfo;    // exit interruption information (exceptions, NMI): valid 31, error code 11, type 10:8, vector
+	uint32_t intrError;   // its error code
+	uint32_t instrLen;    // NRIP - RIP when the exit saved NRIP
+	uint64_t linear;      // guest linear address (#PF)
 };
+
+// VMX interruption-information bits and types (Intel SDM vol. 3 §25.9.2).
+constexpr uint32_t kVmxIntrValid = 1u << 31, kVmxIntrErrorCode = 1u << 11;
+constexpr uint32_t kVmxIntrTypeExternal = 0, kVmxIntrTypeNmi = 2, kVmxIntrTypeHwException = 3;
+constexpr uint32_t kVmxIntrTypeSwInterrupt = 4, kVmxIntrTypePrivSwException = 5, kVmxIntrTypeSwException = 6;
+// Whether exception `vector` pushes an error code (#DF, #TS, #NP, #SS, #GP, #PF, #AC, #CP).
+bool hvVectorHasErrorCode(uint32_t vector);
 
 HvVmxExit hvTranslateExit(const HvSvmExit &exit);
 

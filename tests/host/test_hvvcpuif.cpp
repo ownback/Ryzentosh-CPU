@@ -123,7 +123,7 @@ TEST(hvvcpuif_other_words_are_design) {
 	hvVmxCapWords(c);
 	CHECK(c[kHvCapBasic] == 0x0098100000000001ull);   // revision 1, 4 KiB, write-back, TRUE controls
 	CHECK((c[kHvCapMisc] & 0x1f) == kHvPreemptionTimerRate);
-	CHECK((c[kHvCapMisc] & (1u << 6)) != 0);         // HLT activity state
+	CHECK((c[kHvCapMisc] & (7u << 6)) == 0);         // no HLT, shutdown or wait-for-SIPI activity state (2d)
 	CHECK(((c[kHvCapMisc] >> 16) & 0x1ff) == 0);     // no CR3-target values
 	CHECK(c[kHvCapCr0Fixed0] == 0x20 && c[kHvCapCr0Fixed1] == 0xffffffffull);
 	CHECK(c[kHvCapCr4Fixed0] == 0 && (c[kHvCapCr4Fixed1] & (1u << 13)) == 0);

@@ -41,7 +41,7 @@ bool fails(uint32_t reason, const HvExitContext &c) {
 	return d.action == HvExitAction::Error && d.result == kHvError;
 }
 
-HvVmxExit tr(uint64_t code, uint64_t info1 = 0, uint64_t info2 = 0) { return hvTranslateExit({code, info1, info2}); }
+HvVmxExit tr(uint64_t code, uint64_t info1 = 0, uint64_t info2 = 0) { return hvTranslateExit({code, info1, info2, 0, 0}); }
 
 } // namespace
 
@@ -254,4 +254,32 @@ TEST(hvexit_vmcall_is_exit_18_through_ud) {
 	CHECK(hvUdAction(false, ud2, 3, true) == HvUdAction::ExceptionExit);
 	// An AMD-only instruction's exit is never decoded as a VMCALL.
 	CHECK(hvUdAction(true, vmcall, 3, false) == HvUdAction::InjectUd);
+}
+
+TEST(hvexit_exception_interruption_info) {
+	// #GP with its error code: VMX type 3 (hardware exception), bit 11, the code from EXITINFO1.
+	HvVmxExit e = hvTranslateExit({kSvmExitException + 13, 0x18, 0, 0, 0});
+	CHECK_EQ(e.reason, kVmxExceptionNmi);
+	CHECK_EQ(e.intrInfo, kVmxIntrValid | kVmxIntrErrorCode | kVmxIntrTypeHwException << 8 | 13u);
+	CHECK_EQ(e.intrError, 0x18u);
+	// #PF: the address is the qualification and the linear address.
+	e = hvTranslateExit({kSvmExitException + 14, 0x2, 0xdead000, 0, 0});
+	CHECK_EQ(e.linear, 0xdead000u);
+	CHECK_EQ(e.qualification, 0xdead000u);
+	// #BP: a software exception, no error code.
+	e = hvTranslateExit({kSvmExitException + 3, 0, 0, 0, 0});
+	CHECK_EQ(e.intrInfo, kVmxIntrValid | kVmxIntrTypeSwException << 8 | 3u);
+	// #UD for an AMD-only instruction (ruling 3).
+	e = hvTranslateExit({0x81, 0, 0, 0, 0});
+	CHECK_EQ(e.intrInfo, kVmxIntrValid | kVmxIntrTypeHwException << 8 | 6u);
+	// NMI.
+	e = hvTranslateExit({kSvmExitNmi, 0, 0, 0, 0});
+	CHECK_EQ(e.intrInfo, kVmxIntrValid | kVmxIntrTypeNmi << 8 | 2u);
+	CHECK(hvVectorHasErrorCode(8) && hvVectorHasErrorCode(17) && !hvVectorHasErrorCode(6) && !hvVectorHasErrorCode(16));
+}
+
+TEST(hvexit_instruction_length_from_nrip) {
+	CHECK_EQ(hvTranslateExit({kSvmExitCpuid, 0, 0, 0x1000, 0x1002}).instrLen, 2u);
+	CHECK_EQ(hvTranslateExit({kSvmExitNpf, 0, 0, 0x1000, 0}).instrLen, 0u);      // NRIP not saved
+	CHECK_EQ(hvTranslateExit({kSvmExitHlt, 0, 0, 0x1000, 0x1100}).instrLen, 0u);   // not an instruction length
 }

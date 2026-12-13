@@ -36,7 +36,8 @@
 //    (RDSEED exiting), 22 (mode-based execute), 25 (TSC scaling); exit 12 and entry 13 (IA32_PERF_GLOBAL_CTRL). The
 //    VMX-preemption timer (pin 6, exit 22) stays: the run loop synthesizes exit 52 from it (ruling 5).
 //  - The TRUE words equal the restricted words. BASIC: revision 1, a 4 KiB VMCS, write-back, TRUE controls. MISC:
-//    timer rate 5 (the timer counts at the TSC frequency >> 5), EFER.LMA stored, HLT activity, no CR3-target values.
+//    timer rate 5 (the timer counts at the TSC frequency >> 5), EFER.LMA stored, no CR3-target values, and no
+//    activity state but active (2d: SVM has no HLT entry state; HvVmcsState.h).
 //    CR0 fixed0 NE, fixed1 all; CR4 fixed0 none (VMXE means nothing on AMD), fixed1 bits 0-23 but VMXE. VMCS_ENUM
 //    highest index 0x2e. EPT_VPID_CAP a 4-level walk with write-back. +0xb0 = the TSC frequency >> 5. msr_info zero.
 //  - Thread trap 12 for slots 1..5 answers the control's capability word; for the other slots 0 / ~0.

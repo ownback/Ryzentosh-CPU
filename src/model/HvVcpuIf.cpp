@@ -43,7 +43,7 @@ constexpr uint64_t kExit = restrict(kHvB9Exit, kHvDefault1Exit, kHvNotImplExit);
 constexpr uint64_t kEntry = restrict(kHvB9Entry, kHvDefault1Entry, kHvNotImplEntry);
 
 constexpr uint64_t kBasic = 1ull | 0x1000ull << 32 | 6ull << 50 | 1ull << 55;
-constexpr uint64_t kMisc = kHvPreemptionTimerRate | 1u << 5 | 1u << 6;
+constexpr uint64_t kMisc = kHvPreemptionTimerRate | 1u << 5;   // no HLT activity state (bit 6): HvVmcsState.h
 constexpr uint64_t kEptVpid = 1u << 6 | 1u << 14;
 
 } // namespace

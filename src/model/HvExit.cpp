@@ -23,18 +23,20 @@ constexpr uint64_t kSvmExitStgi = 0x84, kSvmExitClgi = 0x85, kSvmExitSkinit = 0x
 constexpr uint64_t kSvmExitInvlpga = 0x7a, kSvmExitMonitor = 0x8a, kSvmExitMwait = 0x8b, kSvmExitMwaitCond = 0x8c;
 constexpr uint64_t kSvmExitRdpru = 0x8e, kSvmExitInvpcid = 0xa2;
 
-HvVmxExit simple(uint32_t reason) { return {reason, 0, 0}; }
+HvVmxExit mk(uint32_t reason, uint64_t q, uint64_t gpa) { return {reason, q, gpa, 0, 0, 0, 0}; }
+
+HvVmxExit simple(uint32_t reason) { return mk(reason, 0, 0); }
 
 // VMX CR-access qualification: 3:0 CR, 5:4 type (0 MOV to CR, 1 MOV from CR), 11:8 GPR (when decode assists gave it).
 HvVmxExit crAccess(uint32_t cr, bool toCr, uint64_t info1) {
 	const uint64_t gpr = ((info1 >> 63) & 1) != 0 ? (info1 & 0xF) : 0;
-	return {kVmxCrAccess, cr | (toCr ? 0u : 1u) << 4 | gpr << 8, 0};
+	return mk(kVmxCrAccess, cr | (toCr ? 0u : 1u) << 4 | gpr << 8, 0);
 }
 
 // VMX MOV-DR qualification: 2:0 DR, bit 4 direction (0 MOV to DR, 1 MOV from DR), 11:8 GPR.
 HvVmxExit drAccess(uint32_t dr, bool toDr, uint64_t info1) {
 	const uint64_t gpr = ((info1 >> 63) & 1) != 0 ? (info1 & 0xF) : 0;
-	return {kVmxMovDr, (dr & 7u) | (toDr ? 0u : 1u) << 4 | gpr << 8, 0};
+	return mk(kVmxMovDr, (dr & 7u) | (toDr ? 0u : 1u) << 4 | gpr << 8, 0);
 }
 
 HvVmxExit io(uint64_t info1) {
@@ -47,7 +49,7 @@ HvVmxExit io(uint64_t info1) {
 		size = 1;
 	const uint64_t q = size | (info1 & 1) << 3 | ((info1 >> 2) & 1) << 4 | ((info1 >> 3) & 1) << 5 |
 	                   (info1 & 0xFFFF0000ull);
-	return {kVmxIo, q, 0};
+	return mk(kVmxIo, q, 0);
 }
 
 HvVmxExit npf(uint64_t info1, uint64_t gpa) {
@@ -67,12 +69,10 @@ HvVmxExit npf(uint64_t info1, uint64_t gpa) {
 		if (((info1 >> 32) & 1) != 0)
 			q |= 1u << 8;
 	}
-	return {kVmxEptViolation, q, gpa};
+	return mk(kVmxEptViolation, q, gpa);
 }
 
-} // namespace
-
-HvVmxExit hvTranslateExit(const HvSvmExit &e) {
+HvVmxExit translateCore(const HvSvmExit &e) {
 	const uint64_t c = e.code;
 	if (c <= kSvmExitCrRead + 0xF)
 		return crAccess(static_cast<uint32_t>(c - kSvmExitCrRead), false, e.info1);
@@ -85,7 +85,7 @@ HvVmxExit hvTranslateExit(const HvSvmExit &e) {
 	if (c >= kSvmExitException && c <= kSvmExitException + 0x1F) {
 		// Exception or NMI; the vector goes to the exit-interruption-info slot. #PF: the qualification is the address.
 		const uint64_t vector = c - kSvmExitException;
-		return {kVmxExceptionNmi, vector == 14 ? e.info2 : 0, 0};
+		return mk(kVmxExceptionNmi, vector == 14 ? e.info2 : 0, 0);
 	}
 	if (c >= kSvmExitIdtrRead && c <= kSvmExitTrWrite) {
 		// IDTR, GDTR, LDTR, TR reads 0x66-0x69 and writes 0x6a-0x6d.
@@ -122,13 +122,13 @@ HvVmxExit hvTranslateExit(const HvSvmExit &e) {
 	case kSvmExitHlt:
 		return simple(kVmxHlt);
 	case kSvmExitInvlpg:
-		return {kVmxInvlpg, e.info1, 0};
+		return mk(kVmxInvlpg, e.info1, 0);
 	case kSvmExitIoio:
 		return io(e.info1);
 	case kSvmExitMsr:
 		return simple((e.info1 & 1) != 0 ? kVmxWrmsr : kVmxRdmsr);
 	case kSvmExitTaskSwitch:
-		return {kVmxTaskSwitch, e.info1 & 0xFFFF, 0};
+		return mk(kVmxTaskSwitch, e.info1 & 0xFFFF, 0);
 	case kSvmExitShutdown:
 		return simple(kVmxTripleFault);
 	case kSvmExitVmrun:
@@ -163,6 +163,35 @@ HvVmxExit hvTranslateExit(const HvSvmExit &e) {
 	}
 	// VMEXIT_INVALID (VMRUN refused the state), VMEXIT_BUSY and any code without a VMX twin (design).
 	return simple(kVmxEntryInvalidState);
+}
+
+} // namespace
+
+bool hvVectorHasErrorCode(uint32_t v) { return v == 8 || (v >= 10 && v <= 14) || v == 17 || v == 21; }
+
+// The instruction length, the interruption information and the #PF linear address (amdhv memory/VmxMap.hpp
+// translateExit @ 627b9f1, PROVENANCE.md).
+HvVmxExit hvTranslateExit(const HvSvmExit &e) {
+	HvVmxExit x = translateCore(e);
+	if (e.nextRip > e.rip && e.nextRip - e.rip <= 15)
+		x.instrLen = static_cast<uint32_t>(e.nextRip - e.rip);
+	const uint64_t c = e.code;
+	if (c >= kSvmExitException && c <= kSvmExitException + 0x1F) {
+		const uint32_t vector = static_cast<uint32_t>(c - kSvmExitException);
+		const uint32_t type = vector == 3 || vector == 4 ? kVmxIntrTypeSwException : kVmxIntrTypeHwException;
+		x.intrInfo = kVmxIntrValid | type << 8 | vector;
+		if (hvVectorHasErrorCode(vector)) {
+			x.intrInfo |= kVmxIntrErrorCode;
+			x.intrError = static_cast<uint32_t>(e.info1);
+		}
+		if (vector == 14)
+			x.linear = e.info2;
+	} else if (c == kSvmExitNmi) {
+		x.intrInfo = kVmxIntrValid | kVmxIntrTypeNmi << 8 | 2;
+	} else if (hvSvmExitIsAmdOnly(c)) {
+		x.intrInfo = kVmxIntrValid | kVmxIntrTypeHwException << 8 | 6;   // #UD (ruling 3)
+	}
+	return x;
 }
 
 bool hvIrqResume(bool astPending, bool kickPending, bool pmuExposed, bool guestPmi) {

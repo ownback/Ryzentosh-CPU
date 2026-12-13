@@ -96,7 +96,8 @@ HV_MODEL   := src/model/HvProbe.cpp src/model/HvStart.cpp src/model/HvSupportPub
               src/model/HvClientPolicy.cpp src/model/HvLimits.cpp src/model/HvMsr.cpp src/model/HvPio.cpp \
               src/model/HvMap.cpp src/model/HvGuestMem.cpp src/model/HvExit.cpp src/model/HvXcr0.cpp \
               src/model/HvSvmEnable.cpp src/model/HvTpr.cpp src/model/HvMitigations.cpp src/model/HvVcpuIf.cpp \
-              src/model/HvNpt.cpp src/model/HvSvmControls.cpp \
+              src/model/HvNpt.cpp src/model/HvSvmControls.cpp src/model/HvVmcsState.cpp src/model/HvFpu.cpp \
+              src/model/HvDeadline.cpp \
               src/model/KernelShape.cpp src/model/Sha256.cpp src/model/CpuIdentity.cpp
 KEXT_HDRS  := $(wildcard src/kext/*.h) $(wildcard src/mceblock/*.h) $(wildcard src/pm/*.h) $(wildcard src/hv/*.h) \
               $(wildcard third_party/VirtualSMCSDK/*) \
