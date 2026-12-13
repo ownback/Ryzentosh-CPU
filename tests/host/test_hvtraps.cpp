@@ -89,6 +89,16 @@ TEST(hvtraps_null_target_never_proceeds) {
 	}
 }
 
+TEST(hvtraps_re2_null_thread_target_msr_traps_no_device) {
+	// RE 2 item 2: a NULL thread target in traps 3, 4 or 10 answers HV_NO_DEVICE (part of O25).
+	static const uint32_t kMsrTraps[] = {3, 4, 10};
+	for (uint32_t i : kMsrTraps) {
+		const HvTrapVerdict v = hvCheckTrap(HvTrapKind::Thread, i, nullptr, false);
+		CHECK(!v.proceed);
+		CHECK_EQ(v.result, kHvNoDevice);
+	}
+}
+
 TEST(hvtraps_target_proceeds) {
 	for (uint32_t i = 0; i < kHvTrapCount; i++) {
 		CHECK(hvCheckTrap(HvTrapKind::Task, i, kTarget, false).proceed);

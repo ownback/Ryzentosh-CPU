@@ -42,7 +42,7 @@ HvTrapVerdict hvCheckTrap(HvTrapKind kind, uint32_t index, const void *target, b
 		return {true, kHvSuccess};
 	}
 	if (target == nullptr)
-		return {false, index == 13 ? kHvNoDevice : kHvError};   // 13: vcpu_request (O13)
+		return {false, index == 3 || index == 4 || index == 10 || index == 13 ? kHvNoDevice : kHvError};   // O13; RE 2
 	return {true, kHvSuccess};
 }
 
