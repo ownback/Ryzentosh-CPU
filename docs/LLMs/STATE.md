@@ -1,7 +1,7 @@
 # STATE: Ryzentosh-CPU
 
-Updated: 2026-12-13 (A1 milestone M0, by the Developer claude-opus-5-5/high), branch `feat/92-amdv-hv-backend`
-(issue ownback/Ryzentosh#92, the A1 PR).
+Updated: 2026-12-13 (A1 milestone M1a, by the Developer claude-opus-5-5/high), branch `feat/92-amdv-hv-backend`
+(issue ownback/Ryzentosh#92, the A1 PR: CPU#14, https://github.com/ownback/Ryzentosh-CPU/pull/14, draft).
 
 ## 2026-12-09 — Workflow policy sync
 
@@ -12,7 +12,7 @@ Updated: 2026-12-13 (A1 milestone M0, by the Developer claude-opus-5-5/high), br
 
 ## Phase
 **Phase 2, A1 under way: the AMD-V backend for Hypervisor.framework** (ownback/Ryzentosh#92, branch
-`feat/92-amdv-hv-backend`, one PR in milestones M0–M3).
+`feat/92-amdv-hv-backend`, PR CPU#14, one PR in milestones M0–M3).
 - **B1 is done.** CPU#10 merged on 2026-12-12 (9ab1fe6) after the candidate boot and the owner's sleep/wake test.
   The A1 gate ("A1 code only after B1 has passed its candidate boot") is met.
 - **M0 (this PR so far):**
@@ -24,7 +24,12 @@ Updated: 2026-12-13 (A1 milestone M0, by the Developer claude-opus-5-5/high), br
     PHASE2-PLAN A1 amendment (MSI delivery moves to A2).
   - **Checks.** `make test` passes: 212 tests on the Dell. `tools/ci.sh` passes on the bench dev install
     (2026-12-13, an rsync clone in `/tmp`, removed afterwards). `symbols` and `kclink` were not run for M0.
-  - **Still to do in M0:** the license-auditor pass on amdhv, and kclink feasibility. No amdhv code is copied yet.
+  - **License-auditor pass on amdhv: done** (CPU#14): copy allowed with conditions, recorded in ADR-0004 §6.
+    kclink feasibility is still open (O24). No amdhv code is copied yet.
+- **M1a (this PR, now):**
+  - **Docs.** ADR-0004 revision 6 takes in the PR-stage RE (O11, O20, O21 and O22 answered), the audit's
+    conditions, and the Architect's decisions D1–D5 (§12, "M1a"). ADR-0002 item 23 and §5.1 now name the main
+    kext as the owner of the sysctl parents. A0 Q1 now gives thread traps 3, 4 and 10 by MSR index.
 - Next milestones:
   - **M1:** the PlugIn skeleton, the build rules, the probe gates and the candidate boot. That boot proves the
     link, T1, O8, O12 and T16.
@@ -118,8 +123,9 @@ Updated: 2026-12-13 (A1 milestone M0, by the Developer claude-opus-5-5/high), br
 - `machdep.cpu.signature` 0xA60F12 (19h/61h stepping 2); `machdep.cpu.microcode_version` 186 (AMD_Vanilla constant).
 
 ## Next steps
-1. A1 (ownback/Ryzentosh#92): finish M0 (the license-auditor pass on amdhv, kclink feasibility), then M1 with its
-   candidate boot. Ask the owner to power on the dev Mac at the first step that needs it. One EFI change at a time.
+1. A1 (ownback/Ryzentosh#92, CPU#14): M1b implements the M1 model against M1a's failing host tests, then adds the
+   PlugIn skeleton and kclink (O24), then the M1 candidate boot. Ask the owner to power on the dev Mac at the first
+   step that needs it. One EFI change at a time.
 2. A2 (ownback/Ryzentosh#93) owns MSI delivery and `HV_VM_ACCEL_APIC`. B1 leftovers: #91. B2: #94. B3: #95. SMU
    single owner: #96.
 3. Control plane follow-up: `upstreams.yaml:47` pins amdhv 923cb26, but the A1 base is 627b9f1 (ADR-0004 §3.3).

@@ -80,14 +80,14 @@ write (u8@+0xc); 0x78/0x79 ATPIC get/put state (0x14 B, a&1 selects primary/seco
 | 0 | `THREAD_TRAP_vcpu_run` (0x3c88) | - | HV_ERROR on a vcpua (APIC VMs must use run_until); `prepare_run` then `run(-1,0)` (vtable +0x118) |
 | 1 | `vcpu_run_until` (0x3d3a) | u64 absolute mach deadline | deadline != -1 needs preemption-timer cap (pin bit 6) else HV_UNSUPPORTED; toggles pin bit 6, caches pin at rw+0x10 |
 | 2 | `vcpu_invalidate_tlb` (0x3e38) | - | `mp_cpus_call(all, tlb_flush_ipi)` |
-| 3 | `vcpu_enable_managed_msr` (0x3e66) | u32 MSR | adds to the VM-exit MSR store list |
-| 4 | `vcpu_disable_managed_msr` (0x3e82) | u32 MSR | |
+| 3 | `vcpu_enable_managed_msr` (0x3e66) | u32 MSR **index** (the framework's `msr_addr_to_id(msr) >> 16`, ≤ 0x99), not the MSR number (corrected by the A1 [RE note](https://github.com/ownback/Ryzentosh/issues/92#issuecomment-7675330175) Q4; ADR-0004 §4.3) | adds to the VM-exit MSR store list |
+| 4 | `vcpu_disable_managed_msr` (0x3e82) | u32 MSR index, as trap 3 | |
 | 5 | `vcpu_destroy` (0x3e9a) | - | vtable +0x128 |
 | 6 | `vcpu_set_addrspace` (0x3eb4) | u32 asid | `addrspace_release_acquire`, vmwrite EPTP (0x201a) |
 | 7 | `THREAD_TRAP_vmx_vcpu_read_vmcs` (0xfae6) | **slot index** 1..92 (not a field encoding) | `vmread(vmcs_rlut[slot])` -> rw+8+8*slot, set rw.valid bit, add slot to the prefetch list (vcpu+0x208, count +0x37c) |
 | 8 | `vmx_vcpu_set_shadow_access` (0xfc0a) | u64: low32 slot 1..148, bit32 read, bit33 write | needs VMCS shadowing; allocates shadow VMCS; rw+0 \|= 2 |
 | 9 | `vmx_vcpu_set_apic_address` (0xfdcc) | uptr -> `{u64 gpa (page aligned); u32 asid}` | `addrspace_set_apic_access`; asid 0 also updates vcpu+0xa8 |
-| 10 | `vmx_vcpu_set_msr_access` (0x3f22) | u64: low32 MSR, high32 flags | MSR bitmap pass-through |
+| 10 | `vmx_vcpu_set_msr_access` (0x3f22) | u64: `(flags << 32) \| index`, the low 32 bits the MSR index as trap 3 (≤ 0x99); READ and WRITE are separate flag bits | MSR bitmap pass-through |
 | 11 | `vmx_vcpu_read_drs` (0x3f40) | - | DR0–3 -> rw+0xdc8..0xde0, DR6 -> rw+0xdf8; ro+0xe8 \|= 1 |
 | 12 | `vmx_vcpu_get_cap_write_vmcs` (0xfe60) | slot 1..92 | allowed0 -> ro+0xf1+8*slot, allowed1 -> ro+0x3d9+8*slot; sets the bit in **rw+0x2f0** (see anomaly) |
 | 13 | `hv_vmx_vcpua_t::THREAD_TRAP_vmx_vcpu_request` (0x115a6) | uptr -> packed 0x29-B `{u8 op; ...}` | ops below |
