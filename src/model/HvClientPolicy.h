@@ -54,4 +54,8 @@ struct HvVmCreatePlatform {
 // kHvSuccess: the VM may be allocated, *args holds the copied-in arguments. Otherwise the answer above.
 uint32_t hvVmCreateCheck(const HvVmCreatePlatform &platform, HvVmCreateArgs *args);
 
+// After the VM exists: the copyout of the 0x118-byte info block to args.infoUptr faulted -> HV_FAULT (A0 Q1: 0x08 for
+// vm_create's copyin and copyout faults), and the VM is freed again.
+uint32_t hvVmCreateCopyoutResult(bool copyoutOk);
+
 } // namespace RyzentoshCPUModel

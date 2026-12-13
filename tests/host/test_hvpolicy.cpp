@@ -324,3 +324,16 @@ TEST(hvlimits_apic_traps_on_a_non_apic_vm) {
 	// Task trap 13 (hv_vcpu_interrupt) works on a non-APIC VM: it sets the kick bit (O13).
 	CHECK(hvCheckApicTrap(HvTrapKind::Task, 13, false).proceed);
 }
+
+// ---- M2b item 2b: the rest of vm_create and vm_destroy ------------------------------------------------------------
+
+TEST(hvpolicy_info_copyout_fault_is_hv_fault) {
+	CHECK_EQ(hvVmCreateCopyoutResult(false), kHvFault);   // A0 Q1: 0x08 (amdhv answers HV_ERROR)
+	CHECK_EQ(hvVmCreateCopyoutResult(true), kHvSuccess);
+}
+
+TEST(hvpolicy_vm_destroy_with_vcpus_is_hv_error) {
+	CHECK_EQ(hvVmDestroyCheck(1), kHvError);   // A0 Q1 (amdhv answers HV_BUSY)
+	CHECK_EQ(hvVmDestroyCheck(64), kHvError);
+	CHECK_EQ(hvVmDestroyCheck(0), kHvSuccess);
+}

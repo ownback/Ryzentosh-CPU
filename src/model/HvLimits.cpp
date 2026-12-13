@@ -86,6 +86,8 @@ uint32_t hvSpaceDestroy(uint64_t *freeMask, uint64_t id, bool referenced) {
 
 bool hvSpaceValid(uint64_t freeMask, uint64_t id) { return id < kHvMaxSpaces && ((freeMask >> id) & 1) == 0; }
 
+uint32_t hvVmDestroyCheck(uint32_t liveVcpus) { return liveVcpus != 0 ? kHvError : kHvSuccess; }
+
 HvTrapVerdict hvCheckApicTrap(HvTrapKind kind, uint32_t index, bool apicVm) {
 	const bool apicTrap = (kind == HvTrapKind::Task && (index == 10 || index == 11)) ||
 	                      (kind == HvTrapKind::Thread && index == 13);

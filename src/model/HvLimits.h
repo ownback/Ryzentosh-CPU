@@ -54,6 +54,9 @@ uint32_t hvSpaceDestroy(uint64_t *freeMask, uint64_t id, bool referenced);
 // vm_map step c (HvMap.h): id < 64 and allocated (space 0 always is).
 bool hvSpaceValid(uint64_t freeMask, uint64_t id);
 
+// vm_destroy (task trap 1, A0 Q1): a VM that still has vCPUs -> HV_ERROR (no VM is hvCheckTrap's HV_NO_DEVICE).
+uint32_t hvVmDestroyCheck(uint32_t liveVcpus);
+
 // O13, checked after hvCheckTrap: proceed, or HV_NO_DEVICE for task traps 10 and 11 and thread trap 13 on a non-APIC VM.
 HvTrapVerdict hvCheckApicTrap(HvTrapKind kind, uint32_t index, bool apicVm);
 

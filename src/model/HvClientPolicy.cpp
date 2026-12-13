@@ -47,4 +47,6 @@ uint32_t hvVmCreateCheck(const HvVmCreatePlatform &platform, HvVmCreateArgs *arg
 	return kHvSuccess;
 }
 
+uint32_t hvVmCreateCopyoutResult(bool copyoutOk) { return copyoutOk ? kHvSuccess : kHvFault; }
+
 } // namespace RyzentoshCPUModel
